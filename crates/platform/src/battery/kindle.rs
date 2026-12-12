@@ -1,12 +1,16 @@
-// Kindle battery (Titos). Paths from KOReader's Kindle Oasis 3 entry.
+// Kindle battery (Titos). Paths from KOReader's Kindle Oasis 3 and PaperWhite 6 entries:
+// the Oasis 3 has a MAX77796 PMIC, the Paperwhite 12 a ROHM BD71827.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use anyhow::{Error, Context};
 use super::{Battery, Status};
 
-const BATTERY_CAPACITY: &str = "/sys/class/power_supply/max77796-battery/capacity";
-const CHARGER_STATUS: &str = "/sys/class/power_supply/max77796-charger/status";
+// (capacity, charging status), the first whose files exist.
+const PATHS: [(&str, &str); 2] = [
+    ("/sys/class/power_supply/max77796-battery/capacity", "/sys/class/power_supply/max77796-charger/status"),
+    ("/sys/class/power_supply/bd71827_bat/capacity", "/sys/class/power_supply/bd71827_bat/status"),
+];
 
 pub struct KindleBattery {
     capacity: File,
@@ -15,10 +19,13 @@ pub struct KindleBattery {
 
 impl KindleBattery {
     pub fn new() -> Result<KindleBattery, Error> {
-        let capacity = File::open(BATTERY_CAPACITY)
-                            .with_context(|| format!("can't open {}", BATTERY_CAPACITY))?;
-        let status = File::open(CHARGER_STATUS)
-                          .with_context(|| format!("can't open {}", CHARGER_STATUS))?;
+        let (capacity_path, status_path) = PATHS.iter().copied()
+                                               .find(|(c, _)| std::path::Path::new(c).exists())
+                                               .unwrap_or(PATHS[0]);
+        let capacity = File::open(capacity_path)
+                            .with_context(|| format!("can't open {}", capacity_path))?;
+        let status = File::open(status_path)
+                          .with_context(|| format!("can't open {}", status_path))?;
         Ok(KindleBattery { capacity, status })
     }
 }

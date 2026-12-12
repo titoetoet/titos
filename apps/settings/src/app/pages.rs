@@ -220,7 +220,7 @@ impl SettingsApp {
             },
             Page::About => {
                 let mut rows = vec![
-                    info("Model", "Kindle Oasis (10th Gen)"),
+                    info("Model", CURRENT_DEVICE.marketing_name()),
                     info("Firmware", sys::firmware()),
                     info("Launcher", titos_version()),
                     info("Battery", d.battery.level.map_or("?".to_string(), |l| format!("{}%", l))),
@@ -454,7 +454,10 @@ impl SettingsApp {
             rows.push(nav("sun", &format!("Morning at {}", c.night_time(1)), None, None, Action::Open(Page::NightTime(1))));
         }
         rows.push(section("Day"));
-        rows.push(toggle("sun-auto", "Auto brightness", Some("The light follows the room's"), self.data.light.auto, Action::ToggleAutoBrightness));
+        // powerd's automatic brightness needs the light sensor (only the Signature Edition of the Paperwhite 12).
+        if CURRENT_DEVICE.has_lightsensor() {
+            rows.push(toggle("sun-auto", "Auto brightness", Some("The light follows the room's"), self.data.light.auto, Action::ToggleAutoBrightness));
+        }
         if warm {
             rows.push(nav("sun", &format!("Back to normal at {}", c.warmth_schedule_time(2)), Some("The warmth goes back to 0".to_string()),
                           None, Action::Open(Page::ScheduleTime(2))));
@@ -773,7 +776,7 @@ impl SettingsApp {
         rows.extend([
             nav("rotate-cw", "Restart Titos", Some("Reload launcher and apps".to_string()), None, Action::RestartTitos),
             nav("power", "Restart the Kindle", Some("About a minute".to_string()), None, Action::Reboot),
-            nav("info", "About", Some("Titos · Kindle Oasis (10th Gen)".to_string()), None, Action::Open(Page::About)),
+            nav("info", "About", Some(format!("Titos · {}", CURRENT_DEVICE.marketing_name())), None, Action::Open(Page::About)),
         ]);
         rows
     }

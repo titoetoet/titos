@@ -40,6 +40,13 @@ mkdir -p "$OUT"
 
 run version 'cat /etc/prettyversion.txt; uname -a; ls /lib/libc-*.so /lib/libc.so.6 2>/dev/null'
 
+# --- Paperwhite 12 (MTK) và máy khác: thứ Titos giả định ---------------------------
+run device 'cat /proc/usid; echo; grep -e Hardware -e "model name" /proc/cpuinfo | sort -u; ls -l /lib/ld-linux*.so* 2>&1'
+run display 'cat /sys/class/graphics/fb0/virtual_size /sys/class/graphics/fb0/bits_per_pixel /sys/class/graphics/fb0/stride /sys/class/graphics/fb0/rotate 2>&1; ls /sys/class/graphics/fb0/ 2>&1; ls -d /sys/devices/platform/*hwtcon* /sys/devices/platform/*epdc* 2>&1'
+run input 'cat /proc/bus/input/devices; ls -l /dev/input/by-path/ 2>&1'
+run light 'ls /sys/class/backlight/; for d in /sys/class/backlight/*; do printf "%s: %s / %s\n" "$d" "$(cat "$d/brightness")" "$(cat "$d/max_brightness")"; done; for p in flMaxIntensity flIntensity currentAmberLevel flAuto; do printf "%s = " $p; lipc-get-prop com.lab126.powerd $p 2>&1; done'
+run power 'ls /sys/class/power_supply/; for d in /sys/class/power_supply/*; do echo "== $d"; for f in capacity status charging online present; do [ -f "$d/$f" ] && printf "%s = %s\n" "$f" "$(cat "$d/$f")"; done; done; ls /sys/class/udc/ 2>&1'
+
 # --- Cảm biến ánh sáng -------------------------------------------------------
 # KOReader đọc lipc com.lab126.powerd alsLux trên KOA3 (frontend/device/kindle/device.lua).
 run als-lipc 'for p in alsLux flAuto flIntensity currentAmberLevel; do printf "%s = " $p; lipc-get-prop com.lab126.powerd $p 2>&1; done'

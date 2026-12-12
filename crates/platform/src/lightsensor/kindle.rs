@@ -11,8 +11,10 @@ use anyhow::{Error, format_err};
 use crate::kindle::lipc;
 use super::LightSensor;
 
-const RAW_LUX_PATHS: [&str; 2] = ["/sys/devices/virtual/max44009_ctrl/dev_max44009_ctrl/max44009_lux",
-                                  "/sys/devices/virtual/max44009_ctrl/dev_max44009_ctrl1/max44009_lux"];
+// KOA3's two MAX44009, then the Paperwhite 12 Signature's OPT3001 (IIO, "42.640000").
+const RAW_LUX_PATHS: [&str; 3] = ["/sys/devices/virtual/max44009_ctrl/dev_max44009_ctrl/max44009_lux",
+                                  "/sys/devices/virtual/max44009_ctrl/dev_max44009_ctrl1/max44009_lux",
+                                  "/sys/bus/i2c/devices/0-0044/iio:device1/in_illuminance_input"];
 
 pub struct KindleLightSensor;
 

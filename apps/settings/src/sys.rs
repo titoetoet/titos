@@ -37,7 +37,13 @@ pub fn device_path(path: impl AsRef<Path>) -> PathBuf {
 const POWERD: &str = "com.lab126.powerd";
 const WIFID: &str = "com.lab126.wifid";
 const VOLUMD: &str = "com.lab126.volumd";
-const BATTERY: &str = "/sys/class/power_supply/max77796-battery";
+// The fuel gauge: MAX77796 on the Oasis 3, BD71827 on the Paperwhite 12.
+const BATTERIES: [&str; 2] = ["/sys/class/power_supply/max77796-battery", "/sys/class/power_supply/bd71827_bat"];
+
+fn battery_dir() -> &'static Path {
+    let dir = BATTERIES.iter().find(|d| Path::new(d).exists()).unwrap_or(&BATTERIES[0]);
+    Path::new(dir)
+}
 /// powerd's frontlight levels go from 0 to this (`flMaxIntensity`).
 pub const LEVEL_MAX: u32 = 24;
 
@@ -285,7 +291,7 @@ pub struct Battery {
 }
 
 fn sysfs(name: &str) -> Option<String> {
-    fs::read_to_string(Path::new(BATTERY).join(name)).ok().map(|s| s.trim().to_string())
+    fs::read_to_string(battery_dir().join(name)).ok().map(|s| s.trim().to_string())
 }
 
 fn sysfs_num(name: &str) -> Option<i64> {

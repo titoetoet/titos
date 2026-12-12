@@ -1,5 +1,5 @@
 #! /bin/sh
-# Start Titos on a jailbroken Kindle Oasis 3 (FW 5.18.2).
+# Start Titos on a jailbroken Kindle Oasis 3 (FW 5.18.2) or Paperwhite 12 (MTK, FW 5.17+).
 # Installed in /var/local/titos (ext3): unlike /mnt/us, it stays mounted while the
 # books are exported to the PC over USB. Only the books live on /mnt/us.
 #
