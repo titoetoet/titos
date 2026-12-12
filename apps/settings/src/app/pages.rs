@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use ui::device::CURRENT_DEVICE;
+
 use ui::{adblock, ai};
 use crate::conf::BUTTON_HOLD_ACTIONS;
 use crate::sys::{self, Network, LEVEL_MAX};
@@ -325,7 +326,7 @@ impl SettingsApp {
     fn light_summary(&self) -> String {
         let c = &self.conf;
         let mut parts = Vec::new();
-        if c.warmth_schedule() {
+        if c.warmth_schedule() && CURRENT_DEVICE.has_natural_light() {
             parts.push(format!("Warmer from {}", c.warmth_schedule_time(0)));
         }
         let night = match (c.night_dark(), c.night_wifi_off()) {
@@ -430,14 +431,19 @@ impl SettingsApp {
 
     fn light_rows(&self) -> Vec<Row> {
         let c = &self.conf;
+        // The Oasis 2 has no warmth: no evening.
+        let has_warmth = CURRENT_DEVICE.has_natural_light();
+        let hint = if has_warmth { "Brightness and warmth right now" } else { "Brightness right now" };
         let mut rows = vec![
             Row::new(Kind::Rhythm, None),
-            Row::new(Kind::Hint { icon: "sliders", text: "Brightness and warmth right now: pull down the Quick Panel from the top of the screen.".to_string() }, None),
-            section("Evening"),
+            Row::new(Kind::Hint { icon: "sliders", text: format!("{}: pull down the Quick Panel from the top of the screen.", hint) }, None),
         ];
-        let warm = c.warmth_schedule();
-        rows.push(toggle("thermometer", "Warmer light in the evening", Some("Little by little; a change by hand pauses it"),
-                         warm, Action::ToggleWarmthSchedule));
+        let warm = has_warmth && c.warmth_schedule();
+        if has_warmth {
+            rows.push(section("Evening"));
+            rows.push(toggle("thermometer", "Warmer light in the evening", Some("Little by little; a change by hand pauses it"),
+                             warm, Action::ToggleWarmthSchedule));
+        }
         if warm {
             let target = percent_to_level(c.warmth_schedule_target());
             rows.extend([
@@ -472,7 +478,7 @@ impl SettingsApp {
         let now = ui::chrono::Local::now();
         let now = ui::chrono::Timelike::hour(&now) as f32 + ui::chrono::Timelike::minute(&now) as f32 / 60.0;
         rhythm::Rhythm {
-            warm: c.warmth_schedule().then(|| rhythm::Warm {
+            warm: (c.warmth_schedule() && CURRENT_DEVICE.has_natural_light()).then(|| rhythm::Warm {
                 start: h(c.warmth_schedule_time(0), 20.0),
                 end: h(c.warmth_schedule_time(1), 23.0),
                 morning: h(c.warmth_schedule_time(2), 7.0),

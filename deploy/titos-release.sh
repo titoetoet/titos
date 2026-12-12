@@ -17,12 +17,22 @@
 #   TITOS_RELEASE_DIRTY=1 allow uncommitted changes (for trying it out, never for a release)
 #   TITOS_RELEASE_DIST, TITOS_RELEASE_OUT  another Titos dist/ or output folder (trying updates out)
 #   TITOS_RELEASE_APPS    the apps in it (default: those of apps/multicall; "" for Titos alone)
+#
+# One package per ABI (home::version::PLATFORM), from KINDLE_TARGET (deploy/target.sh): `oasis3`,
+# hard-float (Oasis 3, Paperwhite 12), and `oasis2`, soft-float (MISE_ENV=koa2). Both go in the
+# same manifest: release one, then build the other's dist and release it too; the second run adds
+# its package to the manifest of the same build (docs/titos/UPDATE.md §10).
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DIST=${TITOS_RELEASE_DIST:-$ROOT/apps/home/dist}
 OUT=${TITOS_RELEASE_OUT:-$ROOT/target/titos-release}
-# Matches home::version::PLATFORM.
-PLATFORM=oasis3
+# shellcheck disable=SC1091
+. "$ROOT/deploy/target.sh"
+case $KINDLE_TARGET in
+	*gnueabihf) PLATFORM=oasis3 FLOAT=hard ;;
+	*gnueabi) PLATFORM=oasis2 FLOAT=soft ;;
+	*) echo "KINDLE_TARGET $KINDLE_TARGET: no Titos platform for it." >&2; exit 1 ;;
+esac
 
 [ -n "$TITOS_SIGN_KEY" ] || { echo "TITOS_SIGN_KEY: the minisign secret key (minisign -G -s …)." >&2; exit 1; }
 [ -f "$TITOS_SIGN_KEY" ] || { echo "No key at $TITOS_SIGN_KEY." >&2; exit 1; }
@@ -52,8 +62,18 @@ for a in $APPS; do
 	fi
 done
 
+# The binaries must be the platform's ABI: a hard-float Titos in the oasis2 package would never
+# start on the Oasis 2 (and the other way round).
+for bin in "$DIST/titos" $(for a in $APPS; do echo "$ROOT/apps/$a/dist/$a"; done); do
+	python3 -I "$ROOT/deploy/elf-float.py" "$bin" "$FLOAT" || exit 1
+done
+
 NAME=titos-$VERSION-b$BUILD-$PLATFORM.tar.gz
-rm -rf "$OUT"
+# Another platform's package of the same build stays (its manifest entry too); anything else goes.
+if [ -f "$OUT/$MANIFEST" ] && ! python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["build"] != int(sys.argv[2]))' "$OUT/$MANIFEST" "$BUILD"; then
+	rm -rf "$OUT"
+fi
+rm -rf "$OUT/stage" "$OUT"/titos-*-"$PLATFORM".tar.gz*
 STAGE=$OUT/stage
 mkdir -p "$STAGE/titos"
 
@@ -92,17 +112,18 @@ minisign -S -s "$TITOS_SIGN_KEY" -m "$OUT/$NAME" -t "titos $PLATFORM $BUILD $VER
 SIZE=$(stat -c %s "$OUT/$NAME")
 SHA=$(sha256sum "$OUT/$NAME" | cut -d ' ' -f 1)
 python3 -I - "$OUT/$MANIFEST" "$VERSION" "$BUILD" "$PLATFORM" "$NAME" "$SIZE" "$SHA" "$UNPACKED" "$TITOS_RELEASE_NOTES" <<'EOF'
-import json, sys
+import json, os, sys
 path, version, build, platform, name, size, sha, unpacked, notes = sys.argv[1:]
+# The other platform's package of this build, if it was released first.
+packages = json.load(open(path))["packages"] if os.path.exists(path) else {}
+packages[platform] = {"url": name, "size": int(size), "sha256": sha, "minisig": name + ".minisig",
+                      "unpacked": int(unpacked)}
 manifest = {
     "version": version,
     "build": int(build),
     "notes": notes,
     "min_build": 0,
-    "packages": {
-        platform: {"url": name, "size": int(size), "sha256": sha, "minisig": name + ".minisig",
-                   "unpacked": int(unpacked)},
-    },
+    "packages": dict(sorted(packages.items())),
 }
 with open(path, "w") as f:
     json.dump(manifest, f, indent=2, ensure_ascii=False)

@@ -31,3 +31,10 @@ screenshot-*.png
 # Python bytecode and stray run logs.
 __pycache__/
 /run.log
+
+# Oasis 2: soft-float FreeType/HarfBuzz and their sources (deploy/build-softfloat-libs.sh).
+/libs-softfloat
+/probe/
+
+# Backups of the Kindles (personal data, books).
+/backup/

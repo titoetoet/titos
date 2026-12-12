@@ -163,7 +163,9 @@ pub fn light() -> Light {
         return Light { intensity: f.intensity, warmth: f.warmth, auto: f.auto };
     }
     let level = |prop| get_int(POWERD, prop).map_or(0, |v| v.clamp(0, LEVEL_MAX as i64) as u32);
-    Light { intensity: level("flIntensity"), warmth: level("currentAmberLevel"),
+    // No amber LEDs on the Oasis 2.
+    let warmth = if ui::device::CURRENT_DEVICE.has_natural_light() { level("currentAmberLevel") } else { 0 };
+    Light { intensity: level("flIntensity"), warmth,
             auto: get_int(POWERD, "flAuto").is_some_and(|v| v != 0) }
 }
 
@@ -180,7 +182,9 @@ pub fn set_warmth(level: u32) {
         fake_device().warmth = level;
         return;
     }
-    set_int(POWERD, "currentAmberLevel", level as i64);
+    if ui::device::CURRENT_DEVICE.has_natural_light() {
+        set_int(POWERD, "currentAmberLevel", level as i64);
+    }
 }
 
 pub fn set_auto_brightness(on: bool) {
