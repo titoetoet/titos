@@ -1,0 +1,11 @@
+# Kindle Oasis 3: i.MX7D, Cortex-A7 (NEON, VFPv4). The linker is Zig, through cargo-zigbuild.
+[target.arm-unknown-linux-gnueabihf]
+rustflags = [
+  "-C", "target-cpu=cortex-a7",
+  # Do not drop: without it Titos segfaults in ld.so before main() on the Kindle.
+  # The Kindle's ld.so (glibc 2.20) handles .rel.dyn and .rel.plt as one block when
+  # BIND_NOW is set, assuming .rel.plt follows .rel.dyn (GNU ld's layout).
+  # lld puts .ARM.exidx in between, which then gets read as relocations.
+  # Lazy binding keeps both tables separate.
+  "-C", "link-arg=-Wl,-z,lazy",
+]
