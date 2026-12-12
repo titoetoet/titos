@@ -31,7 +31,7 @@ impl Notification {
         Notification::build(text, None, None, hub, rq, context)
     }
 
-    /// One in the middle of the screen, with `icon`: Home's greeting ([`crate::view::home::greetings`]).
+    /// One in the top third of the screen, with `icon`: Home's greeting ([`crate::view::home::greetings`]).
     pub fn centered(text: String, icon: &'static str, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) -> Notification {
         Notification::build(text, Some(NOTIFICATION_CLOSE_DELAY), Some(icon), hub, rq, context)
     }

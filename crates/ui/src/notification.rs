@@ -49,7 +49,7 @@ pub struct Card {
     title: Option<String>,
     lines: Vec<String>,
     sticky: bool,
-    /// In the middle of the screen rather than under the header (Titos' greeting).
+    /// In the top third of the screen rather than under the header (Titos' greeting).
     centered: bool,
 }
 
@@ -84,12 +84,14 @@ impl Card {
         card
     }
 
-    /// The same card in the middle of a screen of `dims`, with `icon` (a greeting).
+    /// The same card in the middle of the top third of a screen of `dims` (never over the
+    /// status bar), with `icon` (a greeting).
     pub fn centered(mut self, icon: &'static str, dims: (u32, u32)) -> Card {
         self.icon = icon;
         self.centered = true;
         let (w, h) = (self.rect.width() as i32, self.rect.height() as i32);
-        let (left, top) = ((dims.0 as i32 - w) / 2, (dims.1 as i32 - h) / 2);
+        let top = ((dims.1 as i32 / 3 - h) / 2).max(top() + px(MARGIN) / 2);
+        let left = (dims.0 as i32 - w) / 2;
         self.rect = rect![left, top, left + w, top + h];
         self
     }

@@ -181,6 +181,9 @@ pub struct Reader {
     edge_light: edge_light::EdgeLight,
     // Titos: Bilingual mode, on (the translations shown) or off. Shown in landscape only.
     bilingual: Option<Bilingual>,
+    // Titos: the rotation Bilingual mode turned the screen from (to landscape): turning it off
+    // turns the screen back.
+    bilingual_rotation: Option<i8>,
     // Titos: the words looked up in the book (`crate::vocabulary`), as normalized: they're
     // underlined faintly where they come again.
     vocabulary: FxHashSet<String>,
@@ -408,6 +411,8 @@ impl Reader {
                 back_chip: None,
                 progress_line: context.settings.reader.progress_line,
                 edge_light: Default::default(),
+                bilingual_rotation: (bilingual.is_some() && context.display.dims.0 > context.display.dims.1)
+                    .then_some((context.display.rotation + 3) % 4),
                 bilingual,
                 vocabulary,
             })
@@ -518,6 +523,7 @@ impl Reader {
             progress_line: context.settings.reader.progress_line,
             edge_light: Default::default(),
             bilingual: None,
+            bilingual_rotation: None,
             vocabulary: FxHashSet::default(),
         }
     }
@@ -2209,9 +2215,17 @@ impl Reader {
         }
         if on && self.rect.width() < self.rect.height() {
             if self.might_rotate() {
+                self.bilingual_rotation = Some(context.display.rotation);
                 hub.send(Event::Select(EntryId::Rotate((context.display.rotation + 1) % 4))).ok();
             }
             return;
+        }
+        // Off: back to the way the screen was before Bilingual mode turned it.
+        if let Some(n) = self.bilingual_rotation.take().filter(|_| !on) {
+            if self.rect.width() > self.rect.height() && n != context.display.rotation && self.might_rotate() {
+                hub.send(Event::Select(EntryId::Rotate(n))).ok();
+                return;
+            }
         }
         self.relayout(context);
         self.text.clear();

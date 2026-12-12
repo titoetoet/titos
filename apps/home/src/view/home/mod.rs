@@ -1164,7 +1164,7 @@ impl Home {
         true
     }
 
-    /// A greeting and a wish, in the middle of the screen, in one of a few languages.
+    /// A greeting and a proverb, in the top third of the screen, in English or Vietnamese.
     fn greet(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         let text = greetings::pick(context.rng.next_u64());
         let notif = Notification::centered(text, "smile", hub, rq, context);
