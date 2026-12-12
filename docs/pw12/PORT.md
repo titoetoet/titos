@@ -109,3 +109,16 @@ trắng + ấm, ngủ/thức bằng nút nguồn, pin — **tất cả ổn**.
 Chú ý: ngay sau khi Titos mở (máy đang ở màn hình chờ), Wi-Fi rớt và phải bật lại trong Settings
 của Titos; chưa rõ nguyên nhân (log không ghi). Còn lại: app khác (`apps:deploy`), tự mở khi boot
 (`kindle:install` với `KINDLE_HOST` trỏ tới Paperwhite), tự xoay qua IIO, USB drive qua MTP.
+
+### 7b. Các app và tự mở khi boot (2026-12-12)
+
+`deploy/app-dist.sh` + `deploy/app-deploy.sh` cho cả 9 app (calculator, calendar, flashcards, audiobooks,
+settings, notes, sudoku, wifi-transfer, file-manager), dedupe sau từng app (765 MB còn trống trên
+/var/local); mọi binary nạp đủ thư viện (`ldd`). Rồi các bước của `kindle:install`: launcher KPM
+`;kpm launch titos` (kpm.db sửa được bằng sqlite3 của FW 5.20.2, khác Oasis 2) và `/mnt/us/emergency.sh`
+(`kmc.conf` của jailbreak có sẵn trên máy này). Lối thoát vẫn là `/mnt/us/DISABLE_LAUNCHER`.
+
+Cách deploy đã dùng: **không** chạy task mise với `KINDLE_HOST` (mise.toml đặt `KINDLE_HOST = "kindle"`
+trong `[env]`, có thể đè biến môi trường → cài nhầm lên Oasis 3), mà gọi thẳng các script với
+`KINDLE_HOST=root@<ip>` và ssh/scp chỉ nhận khoá máy của Paperwhite. Nên thêm một Host `pw12` trong
+~/.ssh/config (như `koa2`) trước khi dùng các task mise.
