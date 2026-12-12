@@ -1,4 +1,5 @@
-// Kindle Zelda (Oasis 2/3) framebuffer, adapted from Plato's Kobo framebuffer.
+// Kindle framebuffer, Zelda (Oasis 2/3) and MediaTek (Paperwhite 12) EPDCs, adapted from
+// Plato's Kobo framebuffer.
 use std::ptr;
 use std::path::Path;
 use std::io;
@@ -10,6 +11,7 @@ use anyhow::{Error, Context};
 use crate::color::Color;
 use crate::geom::{Point, Rectangle};
 use crate::framebuffer::{Pixmap, UpdateMode, Framebuffer};
+use crate::device::CURRENT_DEVICE;
 use super::linuxfb_sys::*;
 use super::mxcfb_sys::*;
 use graphics::framebuffer::transform::*;
@@ -49,6 +51,8 @@ pub struct KindleFramebuffer {
     green_index: usize,
     blue_index: usize,
     bytes_per_pixel: u8,
+    // A MediaTek EPDC (`update_kindle_mtk`).
+    mtk: bool,
     var_info: VarScreenInfo,
     fix_info: FixScreenInfo,
 }
@@ -104,12 +108,16 @@ impl KindleFramebuffer {
                    green_index: 1,
                    blue_index: 2 - red_index,
                    bytes_per_pixel: bytes_per_pixel as u8,
+                   mtk: CURRENT_DEVICE.is_mtk(),
                    var_info,
                    fix_info,
                };
             // Every write is relative to `frame`: a visible area outside the mapping would
             // write past it. (`fb` unmaps on drop.)
             fb.check_mapping()?;
+            if fb.mtk {
+                fb.disable_auto_reagl();
+            }
             Ok(fb)
         }
     }
@@ -206,6 +214,88 @@ impl KindleFramebuffer {
 
         let result = unsafe {
             send_update_zelda(self.file.as_raw_fd(), &update_data)
+        };
+
+        match result {
+            Err(e) => Err(Error::from(e).context("can't send framebuffer update")),
+            _ => {
+                self.token = self.token.wrapping_add(1);
+                Ok(update_marker)
+            }
+        }
+    }
+}
+
+impl KindleFramebuffer {
+    // The MediaTek driver turns updates into REAGL on its own unless told not to, as
+    // KOReader does at startup (`_MTK_ToggleFastMode(true)`).
+    fn disable_auto_reagl(&self) {
+        let flags = UPDATE_FLAGS_FAST_MODE | UPDATE_FLAGS_MODE_FAST_FLAG;
+        if let Err(e) = unsafe { set_update_flags_mtk(self.file.as_raw_fd(), &flags) } {
+            eprintln!("Can't set the MTK update flags: {:#}.", e);
+        }
+    }
+
+    // Kindle Paperwhite 12 (MediaTek hwtcon). Modeled after FBInk's `refresh_kindle_mtk`:
+    // the waveforms are the Zelda's, but REAGL needs no flag (the driver ignores
+    // EPDC_FLAG_USE_REGAL), and dithering is a flag (the `dither_mode` field is unused).
+    fn update_kindle_mtk(&mut self, rect: &Rectangle, mode: UpdateMode) -> Result<u32, Error> {
+        let update_marker = self.token;
+        let mut flags = self.flags;
+        let monochrome = self.monochrome && mode != UpdateMode::Full;
+
+        let (update_mode, mut waveform_mode) = match mode {
+            UpdateMode::Gui => (UPDATE_MODE_PARTIAL, WAVEFORM_MODE_AUTO),
+            // REAGL is paired with a full update on MTK (FBInk's note).
+            UpdateMode::Partial => (UPDATE_MODE_FULL, ZELDA_WAVEFORM_MODE_GLR16),
+            UpdateMode::Full => (UPDATE_MODE_FULL, ZELDA_WAVEFORM_MODE_GC16),
+            UpdateMode::Fast => (UPDATE_MODE_PARTIAL, ZELDA_WAVEFORM_MODE_A2),
+            UpdateMode::FastMono => (UPDATE_MODE_PARTIAL, ZELDA_WAVEFORM_MODE_A2),
+        };
+
+        if monochrome && waveform_mode != ZELDA_WAVEFORM_MODE_A2 {
+            waveform_mode = ZELDA_WAVEFORM_MODE_DU;
+        }
+
+        if waveform_mode == ZELDA_WAVEFORM_MODE_A2 {
+            flags |= EPDC_FLAG_FORCE_MONOCHROME;
+        }
+
+        if self.dithered && (mode == UpdateMode::Partial || mode == UpdateMode::Full) {
+            flags &= !EPDC_FLAG_FORCE_MONOCHROME;
+            flags |= MTK_EPDC_FLAG_USE_DITHERING_Y4;
+        }
+
+        // Night mode: EPDC_FLAG_ENABLE_INVERSION (in `self.flags`) works on MTK Kindles too
+        // (FBInk), with the Eclipse waveforms for an inverted screen, as on the Zelda.
+        if self.inverted {
+            if waveform_mode == ZELDA_WAVEFORM_MODE_GLR16 {
+                waveform_mode = ZELDA_WAVEFORM_MODE_GLKW16;
+            } else if waveform_mode == ZELDA_WAVEFORM_MODE_GC16 {
+                waveform_mode = ZELDA_WAVEFORM_MODE_GCK16;
+            }
+        }
+
+        let reagl = waveform_mode == ZELDA_WAVEFORM_MODE_GLR16;
+        let update_data = MxcfbUpdateDataMtk {
+            update_region: (*rect).into(),
+            waveform_mode,
+            update_mode,
+            update_marker,
+            temp: TEMP_USE_AMBIENT,
+            flags,
+            dither_mode: EPDC_FLAG_USE_DITHERING_PASSTHROUGH,
+            quant_bit: 0,
+            alt_buffer_data: MxcfbAltBufferData::default(),
+            swipe_data: MxcfbSwipeData::default(),
+            hist_bw_waveform_mode: if reagl { ZELDA_WAVEFORM_MODE_GLR16 } else { ZELDA_WAVEFORM_MODE_DU },
+            hist_gray_waveform_mode: if reagl { ZELDA_WAVEFORM_MODE_GLR16 } else { ZELDA_WAVEFORM_MODE_GC16 },
+            ts_pxp: 0,
+            ts_epdc: 0,
+        };
+
+        let result = unsafe {
+            send_update_mtk(self.file.as_raw_fd(), &update_data)
         };
 
         match result {
@@ -462,7 +552,11 @@ impl Framebuffer for KindleFramebuffer {
 
     // Tell the driver that the screen needs to be redrawn.
     fn update(&mut self, rect: &Rectangle, mode: UpdateMode) -> Result<u32, Error> {
-        self.update_kindle_zelda(rect, mode)
+        if self.mtk {
+            self.update_kindle_mtk(rect, mode)
+        } else {
+            self.update_kindle_zelda(rect, mode)
+        }
     }
 
     // Wait for a specific update to complete.

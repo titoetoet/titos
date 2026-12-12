@@ -1,12 +1,23 @@
-// Titos targets a single device: the Kindle Oasis 3 (10th generation).
-// The emulator emulates the same device.
+// Titos runs on three Kindles, all 300 dpi with white LEDs:
+// - Oasis 2 (9th generation, KOA2) and Oasis 3 (10th generation, KOA3): i.MX7D boards with the
+//   same 1264×1680 "Zelda" EPDC, touch panel, page turn buttons and accelerometer; only the
+//   KOA3 has amber LEDs. The KOA2 stays on FW 5.16.2.1.1, soft-float (its own build target).
+// - Paperwhite 12 (2024, "PW6": codename Sangria, MediaTek MT8113 "Bellatrix4"): 1272×1696,
+//   MediaTek EPDC (hwtcon, see `kindle_fb`), white + amber LEDs, no page turn buttons, and its
+//   LIS2DU12 accelerometer is an IIO device (not read yet). Its Signature Edition (same serial
+//   codes) adds an OPT3001 light sensor, found at run time (`opt3001_present`).
+//
+// The model comes from `$TITOS_MODEL` (`koa2`, `koa3` or `pw12`, for the emulator), else from the
+// serial number in /proc/usid, else it's the Oasis 3 (the emulator's default).
 
 use std::fmt;
 use lazy_static::lazy_static;
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum Model {
+    KindleOasis2,
     KindleOasis3,
+    KindlePaperwhite12,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -18,7 +29,9 @@ pub enum Orientation {
 impl fmt::Display for Model {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match *self {
+            Model::KindleOasis2 => write!(f, "Kindle Oasis 2"),
             Model::KindleOasis3 => write!(f, "Kindle Oasis 3"),
+            Model::KindlePaperwhite12 => write!(f, "Kindle Paperwhite 12"),
         }
     }
 }
@@ -29,38 +42,129 @@ pub struct Device {
     pub proto: TouchProto,
     pub dims: (u32, u32),
     pub dpi: u16,
+    // An ambient light sensor read through powerd's `alsLux`.
+    pub lightsensor: bool,
+}
+
+/// The Paperwhite 12 Signature Edition's light sensor, an IIO device named `opt3001`.
+pub fn opt3001_present() -> bool {
+    std::fs::read_dir("/sys/bus/iio/devices").into_iter().flatten().flatten()
+        .any(|e| std::fs::read_to_string(e.path().join("name")).is_ok_and(|n| n.trim() == "opt3001"))
+}
+
+// Device codes: characters 4 to 6 of the serial number (/proc/usid), from KOReader's
+// `frontend/device/kindle/device.lua` (koa2_set, koa3_set, pw6_set; FBInk's ids agree).
+const KOA2_CODES: [&str; 15] = ["0LM", "0LN", "0LP", "0LQ", "0P1", "0P2", "0P6", "0P7", "0P8", "0S1", "0S2", "0S3", "0S4", "0S7", "0SA"];
+const KOA3_CODES: [&str; 6] = ["11L", "0WQ", "0WP", "0WN", "0WM", "0WL"];
+const PW12_CODES: [&str; 10] = ["33W", "33X", "346", "349", "3H3", "3H5", "3H8", "3HA", "3J5", "3JS"];
+
+/// The model of a serial number, `None` when it's none of Titos' Kindles.
+pub fn model_from_serial(serial: &str) -> Option<Model> {
+    let code = serial.trim().get(3..6)?;
+    if KOA2_CODES.contains(&code) {
+        Some(Model::KindleOasis2)
+    } else if KOA3_CODES.contains(&code) {
+        Some(Model::KindleOasis3)
+    } else if PW12_CODES.contains(&code) {
+        Some(Model::KindlePaperwhite12)
+    } else {
+        None
+    }
+}
+
+fn model_from_name(name: &str) -> Option<Model> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "koa2" | "oasis2" | "kindleoasis2" => Some(Model::KindleOasis2),
+        "koa3" | "oasis3" | "kindleoasis3" => Some(Model::KindleOasis3),
+        "pw12" | "pw6" | "paperwhite12" | "kindlepaperwhite12" => Some(Model::KindlePaperwhite12),
+        _ => None,
+    }
 }
 
 impl Device {
+    pub fn new(model: Model) -> Device {
+        match model {
+            Model::KindleOasis2 => Device::kindle_oasis_2(),
+            Model::KindleOasis3 => Device::kindle_oasis_3(),
+            Model::KindlePaperwhite12 => Device::kindle_paperwhite_12(),
+        }
+    }
+
+    /// The device Titos runs on (see the top of this file).
+    pub fn detect() -> Device {
+        let model = std::env::var("TITOS_MODEL").ok().and_then(|n| model_from_name(&n))
+                       .or_else(|| std::fs::read_to_string("/proc/usid").ok()
+                                                                        .and_then(|s| model_from_serial(&s)))
+                       .unwrap_or(Model::KindleOasis3);
+        Device::new(model)
+    }
+
+    pub fn kindle_oasis_2() -> Device {
+        Device {
+            model: Model::KindleOasis2,
+            proto: TouchProto::MultiB,
+            dims: (1264, 1680),
+            dpi: 300,
+            lightsensor: true,
+        }
+    }
+
     pub fn kindle_oasis_3() -> Device {
         Device {
             model: Model::KindleOasis3,
             proto: TouchProto::MultiB,
             dims: (1264, 1680),
             dpi: 300,
+            lightsensor: true,
         }
+    }
+
+    pub fn kindle_paperwhite_12() -> Device {
+        Device {
+            model: Model::KindlePaperwhite12,
+            proto: TouchProto::MultiB,
+            dims: (1272, 1696),
+            dpi: 300,
+            lightsensor: opt3001_present(),
+        }
+    }
+
+    /// The name shown in Settings (Amazon's).
+    pub fn marketing_name(&self) -> &'static str {
+        match self.model {
+            Model::KindleOasis2 => "Kindle Oasis (9th Gen)",
+            Model::KindleOasis3 => "Kindle Oasis (10th Gen)",
+            Model::KindlePaperwhite12 => "Kindle Paperwhite (12th Gen)",
+        }
+    }
+
+    /// A MediaTek EPDC (hwtcon) rather than the i.MX "Zelda" one.
+    pub fn is_mtk(&self) -> bool {
+        self.model == Model::KindlePaperwhite12
     }
 
     pub fn color_samples(&self) -> usize {
         1
     }
 
-    // White and amber LEDs.
+    // White and amber LEDs, except on the KOA2 (white only).
     pub fn has_natural_light(&self) -> bool {
-        true
+        self.model != Model::KindleOasis2
     }
 
-    // Two MAX44009, read through powerd's `alsLux` (see `KindleLightSensor`).
+    // Read through powerd's `alsLux` (see `KindleLightSensor`): two MAX44009 on the KOA3, one
+    // on the KOA2, an OPT3001 on the Paperwhite 12 Signature Edition; the plain one has none.
     pub fn has_lightsensor(&self) -> bool {
-        true
+        self.lightsensor
     }
 
+    // The Oasis' bma2x2 accelerometer (an input device); the Paperwhite's is IIO, not read.
     pub fn has_gyroscope(&self) -> bool {
-        true
+        self.model != Model::KindlePaperwhite12
     }
 
     pub fn has_page_turn_buttons(&self) -> bool {
-        true
+        self.model != Model::KindlePaperwhite12
     }
 
     // The kernel doesn't remap the page turn buttons when the device is rotated:
@@ -115,7 +219,7 @@ impl Device {
 }
 
 lazy_static! {
-    pub static ref CURRENT_DEVICE: Device = Device::kindle_oasis_3();
+    pub static ref CURRENT_DEVICE: Device = Device::detect();
 }
 
 #[cfg(test)]
@@ -135,6 +239,36 @@ mod tests {
         assert_eq!(koa3.should_mirror_axes(1), (false, true));
         assert_eq!(koa3.should_mirror_axes(2), (true, true));
         assert_eq!(koa3.should_mirror_axes(3), (true, false));
+        // Same portrait framebuffer and touch space on the KOA2 and the Paperwhite (checked on both).
+        for other in [Device::kindle_oasis_2(), Device::kindle_paperwhite_12()] {
+            for n in 0..4 {
+                assert_eq!(other.should_mirror_axes(n), koa3.should_mirror_axes(n));
+            }
+        }
+    }
+
+    #[test]
+    fn models() {
+        assert_eq!(model_from_serial("G000P8XXXXXXXXXX
+"), Some(Model::KindleOasis2));
+        assert_eq!(model_from_serial("G000SAXXXXXXXXXX"), Some(Model::KindleOasis2));
+        assert_eq!(model_from_serial("G0011LXXXXXXXXXX
+"), Some(Model::KindleOasis3));
+        assert_eq!(model_from_serial("G0033WXXXXXXXXXX"), Some(Model::KindlePaperwhite12));
+        assert_eq!(model_from_serial("G003JSXXXXXXXXXX"), Some(Model::KindlePaperwhite12));
+        assert_eq!(model_from_serial("G001VDXXXXXXXXXX"), None);
+        assert_eq!(model_from_serial("G0"), None);
+        assert_eq!(model_from_name("KOA2"), Some(Model::KindleOasis2));
+        assert_eq!(model_from_name("PW12"), Some(Model::KindlePaperwhite12));
+        let koa2 = Device::kindle_oasis_2();
+        assert!(!koa2.has_natural_light() && !koa2.is_mtk());
+        assert!(koa2.has_page_turn_buttons() && koa2.has_gyroscope());
+        let koa3 = Device::kindle_oasis_3();
+        assert!(koa3.has_natural_light() && koa3.has_page_turn_buttons() && !koa3.is_mtk());
+        let pw12 = Device::kindle_paperwhite_12();
+        assert!(pw12.is_mtk() && pw12.has_natural_light());
+        assert!(!pw12.has_page_turn_buttons() && !pw12.has_gyroscope());
+        assert_eq!(pw12.dims, (1272, 1696));
     }
 }
 

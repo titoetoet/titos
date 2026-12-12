@@ -16,26 +16,30 @@ set -u
 PORT=${1:-22}
 [ "$PORT" = --find ] && PORT=22
 USB_IP=${KINDLE_USB_IP:-192.168.15.244}
-CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/kindle-wifi-ip
+# The known_hosts alias that tells this Kindle apart: `kindle` (Oasis 3, repo tito) or `koa2`
+# (Oasis 2: ProxyCommand env KINDLE_ALIAS=koa2 .../kindle-connect.sh %p). Both use the same USB
+# address, so the USB side is checked by host key too.
+ALIAS=${KINDLE_ALIAS:-kindle}
+CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/$ALIAS-wifi-ip
 
 open() { timeout "${2:-1}" bash -c ">/dev/tcp/$1/$PORT" 2>/dev/null; }
 
-# Host keys (type + base64) known for the alias `kindle`.
-known_keys() { ssh-keygen -F kindle 2>/dev/null | awk '!/^#/ {print $2" "$3}'; }
+# Host keys (type + base64) known for the alias $ALIAS.
+known_keys() { ssh-keygen -F "$ALIAS" 2>/dev/null | awk '!/^#/ {print $2" "$3}'; }
 
 # The server at $1 shows one of the Kindle's host keys.
 is_kindle() {
 	local keys
-	keys=$(ssh-keyscan -T 2 -p "$PORT" "$1" 2>/dev/null | awk '{print $2" "$3}')
+	keys=$(ssh-keyscan -T 5 -p "$PORT" "$1" 2>/dev/null | awk '{print $2" "$3}')
 	[ -n "$keys" ] && grep -qxF -f <(known_keys) <<<"$keys"
 }
 
 find_kindle() {
-	if open "$USB_IP"; then echo "$USB_IP"; return; fi
+	if open "$USB_IP" && is_kindle "$USB_IP"; then echo "$USB_IP"; return; fi
 	local ip
 	if [ -r "$CACHE" ]; then
 		ip=$(<"$CACHE")
-		if [ -n "$ip" ] && open "$ip" && is_kindle "$ip"; then echo "$ip"; return; fi
+		if [ -n "$ip" ] && open "$ip" 4 && is_kindle "$ip"; then echo "$ip"; return; fi
 	fi
 	# Every /24 this computer is on (but the USB link), probed at once.
 	local net candidates

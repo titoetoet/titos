@@ -1,5 +1,7 @@
 #!/bin/sh
 # custom-mode.sh – tắt/bật service Amazon trên Kindle Oasis 3 (FW 5.18.2), có thể đảo ngược.
+# Paperwhite 12 (FW 5.20.2.0.1, đo 2026-12-12): cùng các job và cùng "stop on" của lab126_gui/framework;
+# dmld và btfd không có (tự bỏ qua, Bluetooth ở đó là acsbtfd/btmanagerd, giữ); bản vá KPP tự bỏ qua (md5 khác).
 # Chỉ dùng stop/start của upstart, KHÔNG sửa hay xóa file hệ thống. Reboot là về trạng thái gốc.
 # Mỗi quyết định có nguồn trong docs/services.md.
 #

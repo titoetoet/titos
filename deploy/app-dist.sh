@@ -33,32 +33,32 @@ SUGGEST=
 # shellcheck disable=SC1091
 . ./contrib/app.conf
 
-KINDLE_GLIBC=${KINDLE_GLIBC:-2.19}
+# shellcheck disable=SC1091
+. "$ROOT/deploy/target.sh"
 STRIP=${STRIP:-llvm-strip}
 PATCHELF=${PATCHELF:-patchelf}
-LIBS="libz.so.1 libbz2.so.1.0 libpng16.so.16 libfreetype.so.6 libharfbuzz.so.0"
 
 # Build: armhf, glibc $KINDLE_GLIBC, Zig as the cross linker, profile `app` (Cargo.toml: panic
 # aborts), into the workspace's target/<triple>/app/. FreeType and HarfBuzz come prebuilt in
 # $ROOT/libs (deploy/plato-download.sh, see apps/home/build.sh).
 ASSETS=$ROOT/assets
-[ -e "$ROOT/libs/libharfbuzz.so" ] || "$ROOT/apps/home/build.sh" --libs-only
+kindle_libs
 # The apps listed in apps/multicall (APPS) share one binary, titos-apps, shipped as dist/<app>:
 # byte-identical in every app's dist/, so kindle-dedupe.sh hard-links them (~25 MB saved on
 # /var/local). It picks the app by the name it runs as. SINGLE=1 builds the app's own binary.
 BIN=$ID
 if [ -z "$SINGLE" ] && grep -q "(\"$ID\"," "$ROOT/apps/multicall/src/main.rs" ; then
-	cargo zigbuild --profile app --target "arm-unknown-linux-gnueabihf.${KINDLE_GLIBC}" -p titos-apps --bin titos-apps
+	cargo zigbuild --profile app --target "$KINDLE_TARGET.${KINDLE_GLIBC}" -p titos-apps --bin titos-apps
 	BIN=titos-apps
 else
-	cargo zigbuild --profile app --target "arm-unknown-linux-gnueabihf.${KINDLE_GLIBC}" -p "$ID" --bin "$ID"
+	cargo zigbuild --profile app --target "$KINDLE_TARGET.${KINDLE_GLIBC}" -p "$ID" --bin "$ID"
 fi
 [ -n "$BUILD_ONLY" ] && exit 0
 
 rm -Rf dist
 mkdir -p dist/libs dist/fonts/fallback dist/icons
-for lib in $LIBS ; do
-	cp -L "$ROOT/libs/$lib" dist/libs/
+for lib in $KINDLE_LIBS ; do
+	cp -L "$KINDLE_LIBS_DIR/$lib" dist/libs/
 done
 # The ui crate loads these at startup; of the fallback fonts (other scripts), only the app's.
 find -L "$ASSETS/fonts" -maxdepth 1 -type f \( -name 'NotoSans-*' -o -name 'NotoSerif-*' -o -name 'SourceCodeVariable-*' \
@@ -80,7 +80,7 @@ if [ -n "$SUGGEST" ] ; then
 	mkdir -p dist/suggest
 	cp -L "$ASSETS"/suggest/*.txt dist/suggest/
 fi
-cp -L "$ROOT/target/arm-unknown-linux-gnueabihf/app/$BIN" "dist/$ID"
+cp -L "$ROOT/target/$KINDLE_TARGET/app/$BIN" "dist/$ID"
 cp -L contrib/app.toml "$ROOT/LICENSE-AGPLv3" dist/
 for e in $EXTRA ; do
 	cp -L "${e%%:*}" "dist/${e#*:}"

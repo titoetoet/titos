@@ -10,8 +10,14 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The commit the release was built from (short hash, "-dirty" with uncommitted changes).
 pub const GIT: Option<&str> = option_env!("TITOS_GIT");
 
-/// The device the build is for, as named in latest.json's `packages`.
+/// The package the build takes, as named in latest.json's `packages` and the signature's trusted
+/// comment: `oasis3` for the hard-float build (Oasis 3 and Paperwhite 12, FW >= 5.16.3), `oasis2`
+/// for the Oasis 2's soft-float one (FW 5.16.2.1.1). The name follows the ABI, not the model: a
+/// Kindle never installs a package its libc can't run.
+#[cfg(not(all(target_arch = "arm", target_abi = "eabi")))]
 pub const PLATFORM: &str = "oasis3";
+#[cfg(all(target_arch = "arm", target_abi = "eabi"))]
+pub const PLATFORM: &str = "oasis2";
 
 /// The release's build number: the commit count, 0 when built outside dist.sh.
 pub fn build() -> u32 {

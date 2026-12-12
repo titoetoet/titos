@@ -31,6 +31,11 @@ PID_FILE=${POWER_PID:-/tmp/power-watch.pid}
 CONF=$DIR/power.conf
 LOG=$DIR/battery.log
 NET_DEV=${NET_DEV:-/proc/net/dev}
+# Oasis 3: MAX77796. Paperwhite 12: BD71827 (capacity and status in one folder).
+if [ -d /sys/class/power_supply/bd71827_bat ] && [ ! -d /sys/class/power_supply/max77796-battery ] ; then
+	BATT_CAPACITY=${BATT_CAPACITY:-/sys/class/power_supply/bd71827_bat/capacity}
+	CHARGER_STATUS=${CHARGER_STATUS:-/sys/class/power_supply/bd71827_bat/status}
+fi
 BATT_CAPACITY=${BATT_CAPACITY:-/sys/class/power_supply/max77796-battery/capacity}
 CHARGER_STATUS=${CHARGER_STATUS:-/sys/class/power_supply/max77796-charger/status}
 # There while SSH over Wi-Fi is chosen (usb-ssh.sh wifi on).

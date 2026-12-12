@@ -1,5 +1,5 @@
 #! /bin/sh
-# Start Titos on a jailbroken Kindle Oasis 3 (FW 5.18.2).
+# Start Titos on a jailbroken Kindle Oasis 3 (FW 5.18.2) or Paperwhite 12 (MTK, FW 5.17+).
 # Installed in /var/local/titos (ext3): unlike /mnt/us, it stays mounted while the
 # books are exported to the PC over USB. Only the books live on /mnt/us.
 #
@@ -310,6 +310,7 @@ kill_orphans
 CRASH_MAX=3
 CRASH_WINDOW=60
 CRASHES=
+STALE=0
 RESCUE_RETRY=10
 RESCUE_SETTINGS=11
 RESCUE_DRIVE=12
@@ -479,6 +480,21 @@ while : ; do
 	# Quit on purpose: menu "Amazon UI" (status 0), reboot, power off, a deploy.
 	if [ "$STATUS" = 0 ] || [ -e /tmp/reboot ] || [ -e /tmp/power_off ] || [ -e /tmp/titos_deploy ] ; then
 		break
+	fi
+
+	# Paperwhite 12: /mnt/us is a FUSE file system (fsp) that answers "Stale file handle" for a
+	# while after the Amazon UI stops, or just after boot (4 minutes on 2026-12-12: Titos
+	# couldn't open its library, three times, and the rescue screen came). Not a crash: wait for
+	# it, for 5 minutes at most, then it counts as one.
+	if tail -n 4 info.log | grep -q 'Stale file handle' ; then
+		STALE=$((STALE + 1))
+		if [ "$STALE" -le 60 ] ; then
+			echo "--- /mnt/us stale ($STALE): waiting" >> info.log
+			sleep 5
+			continue
+		fi
+	else
+		STALE=0
 	fi
 
 	# A crash (an error, a panic, a signal). The escape file still gets the Amazon UI back.

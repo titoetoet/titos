@@ -37,7 +37,13 @@ pub fn device_path(path: impl AsRef<Path>) -> PathBuf {
 const POWERD: &str = "com.lab126.powerd";
 const WIFID: &str = "com.lab126.wifid";
 const VOLUMD: &str = "com.lab126.volumd";
-const BATTERY: &str = "/sys/class/power_supply/max77796-battery";
+// The fuel gauge: MAX77796 on the Oasis 3, BD71827 on the Paperwhite 12.
+const BATTERIES: [&str; 2] = ["/sys/class/power_supply/max77796-battery", "/sys/class/power_supply/bd71827_bat"];
+
+fn battery_dir() -> &'static Path {
+    let dir = BATTERIES.iter().find(|d| Path::new(d).exists()).unwrap_or(&BATTERIES[0]);
+    Path::new(dir)
+}
 /// powerd's frontlight levels go from 0 to this (`flMaxIntensity`).
 pub const LEVEL_MAX: u32 = 24;
 
@@ -157,7 +163,9 @@ pub fn light() -> Light {
         return Light { intensity: f.intensity, warmth: f.warmth, auto: f.auto };
     }
     let level = |prop| get_int(POWERD, prop).map_or(0, |v| v.clamp(0, LEVEL_MAX as i64) as u32);
-    Light { intensity: level("flIntensity"), warmth: level("currentAmberLevel"),
+    // No amber LEDs on the Oasis 2.
+    let warmth = if ui::device::CURRENT_DEVICE.has_natural_light() { level("currentAmberLevel") } else { 0 };
+    Light { intensity: level("flIntensity"), warmth,
             auto: get_int(POWERD, "flAuto").is_some_and(|v| v != 0) }
 }
 
@@ -174,7 +182,9 @@ pub fn set_warmth(level: u32) {
         fake_device().warmth = level;
         return;
     }
-    set_int(POWERD, "currentAmberLevel", level as i64);
+    if ui::device::CURRENT_DEVICE.has_natural_light() {
+        set_int(POWERD, "currentAmberLevel", level as i64);
+    }
 }
 
 pub fn set_auto_brightness(on: bool) {
@@ -285,7 +295,7 @@ pub struct Battery {
 }
 
 fn sysfs(name: &str) -> Option<String> {
-    fs::read_to_string(Path::new(BATTERY).join(name)).ok().map(|s| s.trim().to_string())
+    fs::read_to_string(battery_dir().join(name)).ok().map(|s| s.trim().to_string())
 }
 
 fn sysfs_num(name: &str) -> Option<i64> {

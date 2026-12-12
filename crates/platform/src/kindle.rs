@@ -15,6 +15,7 @@ use std::slice;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use nix::{ioctl_read_buf, ioctl_write_int};
+use crate::device::CURRENT_DEVICE;
 use crate::input::{InputEvent, DeviceEvent, PowerSource, GYROSCOPE_ROTATIONS};
 use crate::input::{EV_ABS, EV_MSC, EV_SYN, MSC_RAW, SYN_REPORT, ABS_PRESSURE, ABS_MT_POSITION_X};
 
@@ -235,17 +236,20 @@ pub fn scan_inputs() -> KindleInputs {
             inputs.touch.get_or_insert(path);
             continue;
         }
-        // A single device may carry both the accelerometer and the buttons.
-        if test_bit(&abs_bits, ABS_PRESSURE as usize) && !is_pen && !test_bit(&key_bits, BTN_TOUCH) {
+        // A single device may carry both the accelerometer and the buttons (KOA3; the
+        // Paperwhite 12 has neither).
+        if CURRENT_DEVICE.has_gyroscope() && test_bit(&abs_bits, ABS_PRESSURE as usize) && !is_pen && !test_bit(&key_bits, BTN_TOUCH) {
             inputs.accelerometer.get_or_insert(path.clone());
         }
-        if test_bit(&key_bits, KEY_PAGE_FORWARD as usize) || test_bit(&key_bits, KEY_PAGE_BACKWARD as usize) {
+        // Not on the Paperwhite 12, whose virtual `kindle-input-pt` device claims every key.
+        if CURRENT_DEVICE.has_page_turn_buttons() &&
+           (test_bit(&key_bits, KEY_PAGE_FORWARD as usize) || test_bit(&key_bits, KEY_PAGE_BACKWARD as usize)) {
             inputs.buttons.push(path);
         }
     }
 
-    // Fallback from KOReader's device table.
-    if inputs.touch.is_none() {
+    // Fallback from KOReader's device table (KOA3).
+    if inputs.touch.is_none() && !CURRENT_DEVICE.is_mtk() {
         let fallback = "/dev/input/by-path/platform-30a30000.i2c-event";
         if Path::new(fallback).exists() {
             inputs.touch = Some(fallback.to_string());

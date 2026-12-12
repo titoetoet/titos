@@ -8,6 +8,9 @@
 // (`flMaxIntensity`). For reference, in sysfs, /sys/class/backlight/lm3697-bl1
 // is white and lm3697-bl0 is amber.
 //
+// Kindle Oasis 2: white LEDs only (no `currentAmberLevel`): the warmth is kept in Tito
+// and never sent to powerd (`Device::has_natural_light`).
+//
 // `powerd` also has its own automatic brightness (`flAuto`), driven by the
 // ambient light sensor, turned on and off in the Settings app (Display → Auto
 // brightness). It's left on while Titos runs: Titos doesn't set the intensity it
@@ -19,6 +22,7 @@
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 use anyhow::Error;
+use crate::device::CURRENT_DEVICE;
 use crate::kindle::lipc;
 use super::{Frontlight, LightLevels};
 
@@ -113,7 +117,9 @@ impl Frontlight for KindleFrontlight {
     }
 
     fn set_warmth(&mut self, warmth: f32) {
-        self.worker.send(("currentAmberLevel", to_level(warmth))).ok();
+        if CURRENT_DEVICE.has_natural_light() {
+            self.worker.send(("currentAmberLevel", to_level(warmth))).ok();
+        }
         self.warmth = warmth;
     }
 
@@ -122,7 +128,11 @@ impl Frontlight for KindleFrontlight {
     fn levels(&self) -> LightLevels {
         LightLevels {
             intensity: current_percent("flIntensity", self.intensity),
-            warmth: current_percent("currentAmberLevel", self.warmth),
+            warmth: if CURRENT_DEVICE.has_natural_light() {
+                current_percent("currentAmberLevel", self.warmth)
+            } else {
+                self.warmth
+            },
         }
     }
 

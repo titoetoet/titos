@@ -9,3 +9,18 @@ rustflags = [
   # Lazy binding keeps both tables separate.
   "-C", "link-arg=-Wl,-z,lazy",
 ]
+
+# Kindle Oasis 2: its last firmware, 5.16.2.1.1, is soft-float (deploy/target.sh). The ABI stays
+# soft (floats passed in integer registers, /lib/ld-linux.so.3), but the code uses the Cortex-A7's
+# VFPv4 and NEON ("softfp", as the kindlepw2 toolchain): rustc warns that `soft-float` and `vfp4`
+# are unstable target features, the build is fine. Only std itself stays pure soft-float.
+[target.armv7-unknown-linux-gnueabi]
+rustflags = [
+  "-C", "target-cpu=cortex-a7",
+  "-C", "target-feature=-soft-float,+vfp4,+neon,+read-tp-tpidruro",
+  # TLS: read the thread pointer from CP15 (TPIDRURO) instead of calling __aeabi_read_tp, which
+  # zig's glibc 2.19 stubs export but the Kindle's real glibc 2.20 doesn't (2026-12-11: "undefined
+  # symbol: __aeabi_read_tp", 248 calls in Tito).
+  # The same ld.so bug as on the Oasis 3 (see above): lazy binding.
+  "-C", "link-arg=-Wl,-z,lazy",
+]

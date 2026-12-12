@@ -52,7 +52,13 @@ if [ -n "$TITOS_APP" ]; then
 	scp -q contrib/titos-app.sh "$HOST:$TITOS_DIR/apps/$TITOS_APP"
 	echo "Titos' Applications menu: apps/$TITOS_APP"
 fi
-if [ -n "$KPM" ]; then
+# The Oasis 2's kpm.db has STRICT tables its sqlite3 can't read: deploy/koa2-kpm-app.sh edits it
+# on the PC (and has kpm create it if it isn't there yet). KINDLE_MODEL: mise.koa2.toml.
+if [ -n "$KPM" ] && [ "$KINDLE_MODEL" = koa2 ]; then
+	ssh "$HOST" "mkdir -p '/mnt/us/Applications/$KPM' && rm -f '/mnt/us/documents/$KPM.sh'"
+	scp -q "$ROOT/system/applications/$ID.sh" "$HOST:/mnt/us/Applications/$KPM/$ID.sh"
+	KINDLE_HOST=$HOST "$ROOT/deploy/koa2-kpm-app.sh" add "$ID" "$KPM" "/mnt/us/Applications/$KPM/$ID.sh"
+elif [ -n "$KPM" ]; then
 	ssh "$HOST" "mkdir -p /mnt/us/custom '/mnt/us/Applications/$KPM' && rm -f '/mnt/us/documents/$KPM.sh'"
 	scp -q "$ROOT/system/kpm-app.sh" "$HOST:/mnt/us/custom/"
 	scp -q "$ROOT/system/applications/$ID.sh" "$HOST:/mnt/us/Applications/$KPM/$ID.sh"

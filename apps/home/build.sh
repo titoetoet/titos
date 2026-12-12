@@ -8,10 +8,12 @@ set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 
-KINDLE_GLIBC=${KINDLE_GLIBC:-2.19}
+# shellcheck disable=SC1091
+. "$ROOT/deploy/target.sh"
+# Plato's armhf libraries (hard-float firmware only).
 LIBS="libz.so.1 libbz2.so.1.0 libpng16.so.16 libfreetype.so.6 libharfbuzz.so.0"
 
-if ! [ -e libs/libharfbuzz.so ] ; then
+if [ "$1" = --libs-only ] && ! [ -e libs/libharfbuzz.so ] ; then
 	rm -Rf libs
 	patterns=""
 	for lib in $LIBS ; do
@@ -24,7 +26,8 @@ if ! [ -e libs/libharfbuzz.so ] ; then
 fi
 
 [ "$1" = --libs-only ] && exit 0
-cargo zigbuild --release --target "arm-unknown-linux-gnueabihf.${KINDLE_GLIBC}" -p titos
+kindle_libs
+cargo zigbuild --release --target "$KINDLE_TARGET.${KINDLE_GLIBC}" -p titos
 # The rescue screen titos.sh shows when Titos keeps crashing (apps/rescue): profile `app` like the
 # other apps on the ui crate (panic aborts, smaller), into target/<triple>/app/.
-cargo zigbuild --profile app --target "arm-unknown-linux-gnueabihf.${KINDLE_GLIBC}" -p rescue --bin titos-rescue
+cargo zigbuild --profile app --target "$KINDLE_TARGET.${KINDLE_GLIBC}" -p rescue --bin titos-rescue

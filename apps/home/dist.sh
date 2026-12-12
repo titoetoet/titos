@@ -9,7 +9,8 @@ cd "$ROOT/apps/home"
 
 STRIP=${STRIP:-llvm-strip}
 PATCHELF=${PATCHELF:-patchelf}
-LIBS="libz.so.1 libbz2.so.1.0 libpng16.so.16 libfreetype.so.6 libharfbuzz.so.0"
+# shellcheck disable=SC1091
+. "$ROOT/deploy/target.sh"
 
 [ -d "$A/resources" ] || "$ROOT/deploy/plato-download.sh" "$A" 'resources/*'
 [ -d "$A/hyphenation-patterns" ] || "$ROOT/deploy/plato-download.sh" "$A" 'hyphenation-patterns/*'
@@ -29,8 +30,8 @@ export TITOS_BUILD TITOS_GIT
 rm -Rf dist
 mkdir -p dist/libs
 
-for lib in $LIBS ; do
-	cp "$ROOT/libs/$lib" dist/libs/
+for lib in $KINDLE_LIBS ; do
+	cp -L "$KINDLE_LIBS_DIR/$lib" dist/libs/
 done
 
 cp -R "$A/hyphenation-patterns" "$A/icons" "$A/resources" "$A/fonts" "$A/css" "$A/suggest" dist
@@ -47,8 +48,8 @@ for f in NotoSansSignWriting-Regular.otf NotoSerifKhitanSmallScript-Regular.otf 
 	rm -f "dist/fonts/fallback/$f"
 done
 
-cp "$ROOT/target/arm-unknown-linux-gnueabihf/release/titos" dist/
-cp "$ROOT/target/arm-unknown-linux-gnueabihf/app/titos-rescue" dist/
+cp "$ROOT/target/$KINDLE_TARGET/release/titos" dist/
+cp "$ROOT/target/$KINDLE_TARGET/app/titos-rescue" dist/
 cp "$ROOT/system/titos.sh" contrib/app.toml contrib/titos-sample.toml dist/
 cp -R "$ROOT/system/apps" dist/
 cp "$ROOT/LICENSE-AGPLv3" "$ROOT/NOTICE.md" dist/

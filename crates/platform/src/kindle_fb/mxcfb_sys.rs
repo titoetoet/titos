@@ -1,6 +1,7 @@
 #![allow(unused)]
-// i.MX EPDC ioctls for the Kindle Zelda platform (Oasis 2, Oasis 3).
-// Reference: FBInk, `eink/mxcfb-kindle.h`.
+// EPDC ioctls for the Kindle Zelda platform (i.MX: Oasis 2, Oasis 3) and the MediaTek
+// "hwtcon" one (Paperwhite 12, as the Paperwhite 5, Scribe…).
+// Reference: FBInk, `eink/mxcfb-kindle.h` and `eink/mtk-kindle.h`.
 
 use std::mem;
 use nix::{ioctl_write_ptr, ioctl_readwrite};
@@ -9,6 +10,10 @@ const MAGIC: u8 = b'F';
 
 ioctl_write_ptr!(send_update_zelda, MAGIC, 0x2E, MxcfbUpdateDataZelda);
 ioctl_readwrite!(wait_for_update, MAGIC, 0x2F, MxcfbUpdateMarkerData);
+// MediaTek: same request number, but the struct (so the ioctl) is larger. The wait is the
+// same as on the Zelda (FBInk's `wait_for_complete_kindle`).
+ioctl_write_ptr!(send_update_mtk, MAGIC, 0x2E, MxcfbUpdateDataMtk);
+ioctl_write_ptr!(set_update_flags_mtk, MAGIC, 0x3B, u32);
 
 #[repr(C)]
 #[derive(Clone, Debug)]
@@ -59,6 +64,41 @@ pub struct MxcfbUpdateDataZelda {
     pub ts_epdc: u32,
 }
 
+// The Zelda struct with the swipe animation's data after `alt_buffer_data`.
+#[repr(C)]
+#[derive(Clone, Debug, Default)]
+pub struct MxcfbSwipeData {
+    pub direction: u32,
+    pub steps: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Debug)]
+pub struct MxcfbUpdateDataMtk {
+    pub update_region: MxcfbRect,
+    pub waveform_mode: u32,
+    pub update_mode: u32,
+    pub update_marker: u32,
+    pub temp: libc::c_int,
+    pub flags: libc::c_uint,
+    pub dither_mode: libc::c_int,
+    pub quant_bit: libc::c_int,
+    pub alt_buffer_data: MxcfbAltBufferData,
+    pub swipe_data: MxcfbSwipeData,
+    pub hist_bw_waveform_mode: u32,
+    pub hist_gray_waveform_mode: u32,
+    pub ts_pxp: u32,
+    pub ts_epdc: u32,
+}
+
+// MXCFB_SET_UPDATE_FLAGS_MTK: `UPDATE_FLAGS_FAST_MODE` must always be set; with
+// `UPDATE_FLAGS_MODE_FAST_FLAG` the driver stops promoting updates to REAGL on its own
+// (KOReader's `_MTK_ToggleFastMode(true)`, FBInk's `fbink_mtk_toggle_auto_reagl(false)`).
+pub const UPDATE_FLAGS_FAST_MODE: u32 = 0x80 << 24;
+pub const UPDATE_FLAGS_MODE_FAST_FLAG: u32 = 1;
+
+pub const MTK_EPDC_FLAG_USE_DITHERING_Y4: libc::c_uint = 0x4000;
+
 pub const WAVEFORM_MODE_AUTO: u32 = 0x101;
 
 pub const ZELDA_WAVEFORM_MODE_DU: u32     = 1;
@@ -91,5 +131,10 @@ mod tests {
     #[test]
     fn zelda_struct_size() {
         assert_eq!(mem::size_of::<MxcfbUpdateDataZelda>(), 88);
+    }
+
+    #[test]
+    fn mtk_struct_size() {
+        assert_eq!(mem::size_of::<MxcfbUpdateDataMtk>(), 96);
     }
 }

@@ -1,11 +1,13 @@
-# Kindle Oasis 3 custom – công cụ và task cho cả dự án.
+# Titos (Kindle Oasis 3, Oasis 2, Paperwhite 12) – công cụ và task cho cả dự án.
+# Mặc định: Oasis 3 (host `kindle`, hard-float). Oasis 2: MISE_ENV=koa2 (mise.koa2.toml: host `koa2`,
+# soft-float), vd. `MISE_ENV=koa2 mise run titos:deploy`.
 #   mise install          # cài toolchain
 #   mise tasks            # xem danh sách task
 #   mise run titos:build   # build Titos cho Kindle
 
 [tools]
-# Rust + target armhf (Kindle FW >= 5.16.3 là hard-float).
-rust = { version = "1.92", targets = "arm-unknown-linux-gnueabihf", components = "clippy,rustfmt" }
+# Rust + target soft-float (Oasis 2, FW 5.16.2.1.1) và armhf (Kindle FW >= 5.16.3 là hard-float).
+rust = { version = "1.92", targets = "armv7-unknown-linux-gnueabi,arm-unknown-linux-gnueabihf", components = "clippy,rustfmt" }
 # Zig làm linker/C compiler chéo, chọn được phiên bản glibc. Không cần toolchain Kobo/koxtoolchain.
 zig = "0.14"
 "github:rust-cross/cargo-zigbuild" = "0.20"
@@ -16,7 +18,7 @@ minisign = "0.12"
 gh = "latest"
 
 [env]
-# Host SSH của Kindle (đặt alias trong ~/.ssh/config).
+# Host SSH của Kindle (đặt alias trong ~/.ssh/config): `kindle` là Oasis 3; Oasis 2 là `koa2` (MISE_ENV=koa2).
 KINDLE_HOST = "kindle"
 # ext3, vẫn còn khi /mnt/us được xuất ra PC qua USB (docs/titos/KINDLE.md mục 5).
 KINDLE_APP_DIR = "/var/local/titos"
@@ -25,6 +27,8 @@ KINDLE_APP_DIR = "/var/local/titos"
 # (ABOUT) và đầu launcher <app>.sh.
 # Phiên bản glibc nhắm tới. CHƯA XÁC NHẬN: kiểm tra bằng `ls /lib/libc-*.so` trên máy rồi sửa nếu cần.
 KINDLE_GLIBC = "2.19"
+# Target Rust cho Kindle (deploy/target.sh): hard-float; Oasis 2 soft-float (mise.koa2.toml).
+KINDLE_TARGET = "arm-unknown-linux-gnueabihf"
 # Khóa bí mật ký bản phát hành Titos (titos:release), ngoài repo; khóa công khai: deploy/titos-update.pub.
 TITOS_SIGN_KEY = "{{env.HOME}}/.config/titos/titos-update.key"
 # Nơi titos:publish đẩy bản phát hành; Kindle đọc https://github.com/titoetoet/titos/releases/latest/download/
@@ -40,7 +44,7 @@ description = "Kiểm tra kiểu cho host và cho Kindle (không link)"
 run = [
   "cargo check -p graphics -p document -p platform -p ui -p titos --features titos/emulator",
   # cargo-zigbuild cấp compiler C cho các crate C (zstd-sys…) khi build cho ARM.
-  "cargo-zigbuild check -p titos --target arm-unknown-linux-gnueabihf.$KINDLE_GLIBC",
+  "cargo-zigbuild check -p titos --target $KINDLE_TARGET.$KINDLE_GLIBC",
 ]
 
 [tasks."titos:test"]
@@ -59,8 +63,23 @@ run = "apps/rescue/run-emulator.sh"
 description = "Test vòng lặp của system/titos.sh trên host (hand-off, crash, màn hình cứu hộ) với Titos/app/lipc giả"
 run = "sh tools/test-titos-sh.sh -v"
 
+[tasks."koa2:dropbear"]
+env = { KINDLE_HOST = "koa2", KINDLE_TARGET = "armv7-unknown-linux-gnueabi" }
+description = "Build dropbear của Jobman (tĩnh, soft-float) cho KOA2 → thirdparty/koa2-ssh/dropbearmulti"
+run = "deploy/build-dropbear-koa2.sh"
+
+[tasks."koa2:libs"]
+env = { KINDLE_HOST = "koa2", KINDLE_TARGET = "armv7-unknown-linux-gnueabi" }
+description = "Build FreeType + HarfBuzz soft-float cho Oasis 2 vào libs-softfloat/ (cần mạng lần đầu)"
+run = "deploy/build-softfloat-libs.sh"
+
+[tasks."koa2:probe"]
+env = { KINDLE_HOST = "koa2", KINDLE_TARGET = "armv7-unknown-linux-gnueabi" }
+description = "Dò phần cứng Oasis 2 qua SSH, chỉ đọc (tools/probe-koa2.sh), kết quả ở probe/"
+run = "sh tools/probe-koa2.sh"
+
 [tasks."titos:build"]
-description = "Cross-compile Titos cho Kindle (armhf, glibc $KINDLE_GLIBC)"
+description = "Cross-compile Titos cho Kindle ($KINDLE_TARGET, glibc $KINDLE_GLIBC)"
 run = "apps/home/build.sh"
 
 [tasks."titos:drive-mode-screens"]
@@ -548,6 +567,29 @@ ssh "$KINDLE_HOST" sh /mnt/us/custom/kpm-app.sh add titos Titos /mnt/us/Applicat
 scp system/emergency.sh "$KINDLE_HOST:/mnt/us/emergency.sh"
 '''
 
+[tasks."koa2:install"]
+env = { KINDLE_HOST = "koa2", KINDLE_TARGET = "armv7-unknown-linux-gnueabi" }
+description = "Oasis 2: custom-mode, launcher /mnt/us/Applications/Titos (;kpm launch titos), hook tự mở Titos khi boot, dropbear + sftp-server"
+# Thư viện của UI Amazon không còn scriptlet nào (2026-12-11): Tito mở khi boot (emergency.sh, qua kmc.conf
+# của jb.sh) hoặc bằng ;kpm launch tito; SSH bật trong Tito. Scriptlet cũ vẫn ở system/scriptlets/ nếu cần
+# chép tay vào documents/ (vd. khi Tito hỏng). Lối thoát: tạo /mnt/us/DISABLE_LAUNCHER qua USB.
+run = '''
+set -e
+ssh "$KINDLE_HOST" mkdir -p /mnt/us/custom /mnt/us/tito-koa2 /mnt/us/jobman/bin /mnt/us/Applications/Titos
+scp -q system/custom-mode.sh system/kaf-holder.lua system/progress.sh "$KINDLE_HOST:/mnt/us/custom/"
+scp -q -r system/progress "$KINDLE_HOST:/mnt/us/custom/"
+scp -q system/kual/tito/bin/probe.sh "$KINDLE_HOST:/mnt/us/tito-koa2/probe.sh"
+scp -q system/scripts/koa2-ssh-wifi.sh "$KINDLE_HOST:/mnt/us/tito-koa2/ssh-wifi.sh"
+ssh "$KINDLE_HOST" rm -f /mnt/us/documents/Tito.sh /mnt/us/documents/koa2-probe.sh /mnt/us/documents/koa2-ssh-wifi.sh
+scp -q system/applications/titos.sh "$KINDLE_HOST:/mnt/us/Applications/Titos/titos.sh"
+deploy/koa2-kpm-app.sh add titos Titos /mnt/us/Applications/Titos/titos.sh
+scp -q system/emergency.sh "$KINDLE_HOST:/mnt/us/emergency.sh"
+[ -x thirdparty/koa2-ssh/sftp-server ] || deploy/build-dropbear-koa2.sh
+scp -q thirdparty/koa2-ssh/sftp-server "$KINDLE_HOST:/mnt/us/jobman/bin/sftp-server.new"
+ssh "$KINDLE_HOST" "mv -f /mnt/us/jobman/bin/sftp-server.new /mnt/us/jobman/bin/sftp-server"
+echo "Mở Titos: tự mở khi boot, hoặc gõ ;kpm launch titos vào ô tìm kiếm của UI Amazon"
+'''
+
 [tasks."kindle:browser-uninstall"]
 description = "Xóa Primitive Browser cũ (/mnt/us/browser và launcher của nó): Titos mở trang web trong Reader (Full page)"
 run = '''
@@ -561,8 +603,8 @@ rm -f $KINDLE_APP_DIR/apps/browser.sh /tmp/titos-browser-url /tmp/titos-browser-
 description = "Build tools/tap (fake touches over SSH) and copy it to /var/local/titos/tap"
 # .cargo/config.toml gives it -z lazy, like Titos.
 run = [
-  "cargo-zigbuild build --release -p tap --target arm-unknown-linux-gnueabihf.$KINDLE_GLIBC",
-  "scp target/arm-unknown-linux-gnueabihf/release/tap \"$KINDLE_HOST:$KINDLE_APP_DIR/tap\"",
+  "cargo-zigbuild build --release -p tap --target $KINDLE_TARGET.$KINDLE_GLIBC",
+  "scp target/$KINDLE_TARGET/release/tap \"$KINDLE_HOST:$KINDLE_APP_DIR/tap\"",
 ]
 
 [tasks."kindle:tap"]
