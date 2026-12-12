@@ -537,6 +537,32 @@ to_drive() {
 	fi
 }
 
+# Paperwhite 12 (MediaTek, FW 5.20.2): the USB gadget is MTP (configfs `mtpgadget`, probed
+# 2026-12-12), not the Mass Storage / USB networking gadget volumd switches on the Oasis 3, and
+# its UDC is 11211000.usb. The drive and SSH over USB below aren't made for it (untried, and a
+# wrong switch froze the Oasis 3): not done there. SSH over Wi-Fi works as everywhere. No
+# watcher either: it would close SSH over Wi-Fi when the cable comes out.
+if [ -d /sys/kernel/config/usb_gadget/mtpgadget ] ; then
+	case "$1" in
+		status|drive-status)
+			echo 0
+			exit 0
+			;;
+		on|off|drive|eject)
+			echo "$(date) $1: not on this Kindle (MTP)" >> "$LOG"
+			echo "USB drive and SSH over USB aren't available on this Kindle yet" >&2
+			exit 1
+			;;
+		wait|watch)
+			exit 0
+			;;
+		boot)
+			[ -e "$WIFI" ] && { echo "$(date) boot: SSH over Wi-Fi was chosen" >> "$LOG"; sh "$0" wifi on ; }
+			exit 0
+			;;
+	esac
+fi
+
 case "$1" in
 	status)
 		cable && [ "$(lipc-get-prop com.lab126.volumd useUsbForNetwork 2> /dev/null)" = 1 ] && echo 1 || echo 0
