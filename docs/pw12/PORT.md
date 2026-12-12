@@ -95,3 +95,17 @@ Jailbreak xong, SSH qua Wi-Fi (khoá `~/.ssh/kindle_ed25519`, user root).
 | Pin | `bd71827_bat` (capacity, status, charging), `bd71827_ac`, `Wireless` | đúng giả định |
 | USB | UDC `11211000.usb` | `usb-ssh.sh` chưa sửa |
 | Upstart | `x.conf`, `framework.conf`, `lab126_gui.conf`, `kmc.conf`… | `custom-mode.sh` chưa sửa |
+
+## 7. Chạy trên máy (2026-12-12, nhánh `pw12` 5719c95, Paperwhite 12 Signature, FW 5.20.2.0.1)
+
+Cài tay qua SSH Wi-Fi: dist vào `/var/local/titos` (`deploy/kindle-install.sh`), `custom-mode.sh`,
+`kaf-holder.lua`, `progress*` vào `/mnt/us/custom`. **Chưa** cài `emergency.sh` (tự mở khi boot) và
+launcher KPM: reboot là về UI Amazon.
+
+Log: `Titos is running on a Kindle Paperwhite 12`, framebuffer 1272×1696; custom-mode tắt UI Amazon
+bình thường trên 5.20.2. Người dùng thử: chạm 4 góc đúng (không cần đảo trục), vuốt lật trang, đèn
+trắng + ấm, ngủ/thức bằng nút nguồn, pin — **tất cả ổn**.
+
+Chú ý: ngay sau khi Titos mở (máy đang ở màn hình chờ), Wi-Fi rớt và phải bật lại trong Settings
+của Titos; chưa rõ nguyên nhân (log không ghi). Còn lại: app khác (`apps:deploy`), tự mở khi boot
+(`kindle:install` với `KINDLE_HOST` trỏ tới Paperwhite), tự xoay qua IIO, USB drive qua MTP.
