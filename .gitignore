@@ -8,7 +8,6 @@ dist/
 /deploy/plato-*.zip
 /assets/hyphenation-patterns
 /assets/resources
-/assets/fonts/fallback
 /assets/css/*-user.css
 /thirdparty/*/*
 

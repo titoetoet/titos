@@ -19,4 +19,4 @@ while read -r name; do
 	cp "$src" assets/fonts/fallback/
 done
 
-echo "$(find fonts/fallback -type f | wc -l) fallback fonts in fonts/fallback."
+echo "$(find assets/fonts/fallback -type f | wc -l) fallback fonts in assets/fonts/fallback."
