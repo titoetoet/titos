@@ -122,3 +122,18 @@ Cách deploy đã dùng: **không** chạy task mise với `KINDLE_HOST` (mise.t
 trong `[env]`, có thể đè biến môi trường → cài nhầm lên Oasis 3), mà gọi thẳng các script với
 `KINDLE_HOST=root@<ip>` và ssh/scp chỉ nhận khoá máy của Paperwhite. Nên thêm một Host `pw12` trong
 ~/.ssh/config (như `koa2`) trước khi dùng các task mise.
+
+### 7c. Tự mở khi boot: `/etc/upstart/titos.conf` (2026-12-12)
+
+Lần reboot đầu Titos không tự mở: `/mnt/us` (FUSE `fsp`) báo "Stale file handle" từ 16:34:18 tới
+16:34:41, và `kmc.conf` chạy lúc 16:34:31 nên không thấy `emergency.sh` (log: "so uncivilized").
+`;kpm launch titos` có mở Titos, nhưng sau khi UI Amazon dừng `/mnt/us` lại stale ~4 phút: Titos không
+mở được thư viện, crash 3 lần → màn hình cứu hộ. Sửa:
+- `system/titos.sh`: "Stale file handle" ở cuối log = chờ 5 s rồi mở lại (tối đa 5 phút), không tính crash.
+- `system/upstart/titos.conf`, cài tay vào `/etc/upstart/` (`mntroot rw` … `mntroot ro`), với sự đồng ý của
+  người dùng: ở `framework_ready`, chờ `/mnt/us` đọc được rồi mở `titos.sh`, một lần mỗi boot (dấu
+  `/var/tmp/titos-autostarted` dùng chung với `emergency.sh`), `DISABLE_LAUNCHER` vẫn chặn. Gỡ: xoá file.
+  Bản cập nhật firmware có thể xoá nó.
+- SSH Wi-Fi: `usb-ssh.sh wifi on` (cờ `/var/local/usb-ssh/wifi`), titos.sh bật lại mỗi lần mở.
+
+Reboot thử lại: Titos tự mở sau ~90 s, SSH Wi-Fi có lại, không có lỗi stale.
