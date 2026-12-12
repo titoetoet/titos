@@ -14,7 +14,9 @@ Since 2026-12-03, the Titos contributors have made these changes (see `git log u
 - Reduced the program to EPUB reading on the Kindle only:
   - removed the PDF, DjVu, CBZ, XPS, FB2, MOBI and TXT support, and MuPDF and DjVuLibre;
   - images and SVG icons are decoded with the `image` and `resvg` crates (`document/image.rs`);
-  - fallback fonts are loaded from `fonts/fallback/` instead of libmupdf (`font/mod.rs`);
+  - fallback fonts are loaded from `fonts/fallback/` instead of libmupdf (`font/mod.rs`); they are
+    MuPDF's copies of the Noto fonts (SIL Open Font License 1.1) and Droid Sans Fallback (Apache 2.0),
+    kept in `assets/fonts/fallback/` (`tools/fetch-fallback-fonts.sh` copies them again);
   - removed the Kobo devices and their hardware code, the dictionary, calculator, sketch,
     touch events and rotation values applications, the importer and the article fetcher.
 - Changed the default storage paths and libraries to the Kindle ones (`settings/mod.rs`).
