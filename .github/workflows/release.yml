@@ -54,9 +54,11 @@ jobs:
         run: |
           sudo apt-get update -q
           # FreeType/HarfBuzz: crate graphics trên máy chủ; SDL2: giả lập cho titos:smoke;
-          # zstd: dist.sh nén mẫu gạch nối; wget/jq/unzip: deploy/plato-download.sh.
+          # zstd: dist.sh nén mẫu gạch nối; wget/jq/unzip: deploy/plato-download.sh;
+          # llvm: llvm-strip cho binary ARM (apps/home/dist.sh, deploy/app-dist.sh: STRIP).
           sudo apt-get install -y -q pkg-config libfreetype-dev libharfbuzz-dev libsdl2-dev \
-            zstd wget jq unzip
+            zstd wget jq unzip llvm
+          command -v llvm-strip
 
       - name: Cài mise
         run: |
