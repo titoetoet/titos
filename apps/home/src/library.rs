@@ -18,6 +18,9 @@ use crate::helpers::{Fingerprint, Fp, save_json, load_json, IsHidden};
 pub const METADATA_FILENAME: &str = ".metadata.json";
 pub const FAT32_EPOCH_FILENAME: &str = ".fat32-epoch";
 pub const READING_STATES_DIRNAME: &str = ".reading-states";
+/// In the reading states' folder: those of books no longer in the library, kept in case they
+/// come back.
+const ORPHANS_DIRNAME: &str = "orphans";
 pub const THUMBNAIL_PREVIEWS_DIRNAME: &str = ".thumbnail-previews";
 
 pub struct Library {
@@ -323,6 +326,19 @@ impl Library {
                     if settings.metadata_kinds.contains(&info.file.kind) {
                         extract_metadata_from_document(&self.home, &mut info);
                     }
+                    // A book that was here before: its reading state, set aside, is back.
+                    let orphan = self.home.join(READING_STATES_DIRNAME).join(ORPHANS_DIRNAME)
+                                     .join(format!("{}.json", fp));
+                    if orphan.exists() {
+                        match load_json::<ReaderInfo, _>(&orphan) {
+                            Ok(reader_info) if fs::rename(&orphan, self.reading_state_path(fp)).is_ok() => {
+                                println!("Reading state back for {}.", relat.display());
+                                info.reader = Some(reader_info);
+                            },
+                            Ok(_) => eprintln!("Can't bring back the reading state {}.", orphan.display()),
+                            Err(e) => eprintln!("Can't load reading state: {:#}.", e),
+                        }
+                    }
                     self.db.insert(fp, info);
                     self.paths.insert(relat.to_path_buf(), fp);
                 }
@@ -351,17 +367,37 @@ impl Library {
             self.modified_reading_states.retain(|fp| db.contains_key(fp));
 
             let reading_states_dir = home.join(READING_STATES_DIRNAME);
+            let orphans_dir = reading_states_dir.join(ORPHANS_DIRNAME);
             let thumbnail_previews_dir = home.join(THUMBNAIL_PREVIEWS_DIRNAME);
-            for entry in fs::read_dir(&reading_states_dir).unwrap()
-                            .chain(fs::read_dir(&thumbnail_previews_dir).unwrap()) {
-                if entry.is_err() {
+            for entry in fs::read_dir(&reading_states_dir).into_iter().flatten()
+                            .chain(fs::read_dir(&thumbnail_previews_dir).into_iter().flatten()) {
+                let Ok(entry) = entry else { continue };
+                let path = entry.path();
+                let Some(fp) = owner_fp(&path) else { continue };
+                if self.db.contains_key(&fp) {
                     continue;
                 }
-                let entry = entry.unwrap();
-                if let Some(fp) = owner_fp(&entry.path()) {
-                    if !self.db.contains_key(&fp) {
-                        fs::remove_file(entry.path()).ok();
+                // A book's highlights, notes and position: kept aside, not deleted. The book
+                // may come back (out of a trash File Manager moved it to, from a computer…)
+                // with the same fingerprint, and then its reading state with it.
+                if path.parent() == Some(reading_states_dir.as_path())
+                   && path.extension().is_some_and(|e| e == "json") {
+                    fs::create_dir_all(&orphans_dir).ok();
+                    if fs::rename(&path, orphans_dir.join(entry.file_name())).is_ok() {
+                        continue;
                     }
+                    eprintln!("Can't set aside the reading state {}.", path.display());
+                    continue;
+                }
+                fs::remove_file(&path).ok();
+            }
+            // Set aside a year ago and not come back: gone.
+            let year = std::time::SystemTime::now().checked_sub(Duration::from_secs(365 * 24 * 3600));
+            for entry in fs::read_dir(&orphans_dir).into_iter().flatten().flatten() {
+                let old = entry.metadata().ok().and_then(|m| m.modified().ok())
+                               .zip(year).is_some_and(|(t, year)| t < year);
+                if old {
+                    fs::remove_file(entry.path()).ok();
                 }
             }
         }
@@ -390,14 +426,24 @@ impl Library {
     pub fn rename<P: AsRef<Path>>(&mut self, path: P, file_name: &str) -> Result<(), Error> {
         let src = self.home.join(path.as_ref());
 
-        let fp = self.paths.remove(path.as_ref()).or_else(|| {
+        let fp = self.paths.get(path.as_ref()).cloned().or_else(|| {
            src.metadata().ok()
               .and_then(|md| md.fingerprint(self.fat32_epoch).ok())
         }).ok_or_else(|| format_err!("can't get fingerprint of {}", path.as_ref().display()))?;
 
         let mut dest = src.clone();
         dest.set_file_name(file_name);
+        // Never over another book (a rename replaces it). The same file under another case,
+        // on FAT32, is this one.
+        if let Ok(other) = dest.metadata() {
+            use std::os::unix::fs::MetadataExt;
+            let this = src.metadata()?;
+            if (other.dev(), other.ino()) != (this.dev(), this.ino()) {
+                bail!("there's already a file named {}", file_name);
+            }
+        }
         fs::rename(&src, &dest)?;
+        self.paths.remove(path.as_ref());
 
         if self.mode == LibraryMode::Database {
             let new_path = dest.strip_prefix(&self.home)?;
@@ -562,18 +608,27 @@ impl Library {
             dest.set_file_name(name);
         }
 
-        fs::rename(&src, &dest)?;
-
+        // The reading state first: if it can't follow, the book stays where it is.
         let rsp_src = self.reading_state_path(fp);
-        if rsp_src.exists() {
-            let rsp_dest = other.reading_state_path(fp);
+        let rsp_dest = other.reading_state_path(fp);
+        let moved_state = rsp_src.exists();
+        if moved_state {
             fs::rename(&rsp_src, &rsp_dest)?;
         }
+        if let Err(e) = fs::rename(&src, &dest) {
+            if moved_state {
+                fs::rename(&rsp_dest, &rsp_src).ok();
+            }
+            return Err(e.into());
+        }
 
+        // Thumbnails and covers are made again if they can't follow.
         let tpp_src = self.thumbnail_preview_path(fp);
         if tpp_src.exists() {
             let tpp_dest = other.thumbnail_preview_path(fp);
-            fs::rename(&tpp_src, &tpp_dest)?;
+            if fs::rename(&tpp_src, &tpp_dest).is_err() {
+                fs::remove_file(&tpp_src).ok();
+            }
         }
         fs::rename(self.cover_path(fp), other.cover_path(fp)).ok();
 
@@ -908,8 +963,57 @@ fn owner_fp(path: &Path) -> Option<Fp> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::Path;
-    use super::owner_fp;
+    use super::{owner_fp, Library};
+    use crate::metadata::ReaderInfo;
+    use crate::settings::{ImportSettings, LibraryMode};
+
+    fn import_settings() -> ImportSettings {
+        ImportSettings { metadata_kinds: Default::default(), ..Default::default() }
+    }
+
+    #[test]
+    fn rename_never_replaces_another_book() {
+        let home = std::env::temp_dir().join(format!("titos-library-rename-{}", std::process::id()));
+        fs::remove_dir_all(&home).ok();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("a.epub"), "AAAA").unwrap();
+        fs::write(home.join("b.epub"), "BBBBBB").unwrap();
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        library.import(&import_settings());
+        assert!(library.rename("a.epub", "b.epub").is_err());
+        assert_eq!(fs::read_to_string(home.join("a.epub")).unwrap(), "AAAA");
+        assert_eq!(fs::read_to_string(home.join("b.epub")).unwrap(), "BBBBBB");
+        library.rename("a.epub", "c.epub").unwrap();
+        assert!(home.join("c.epub").exists() && !home.join("a.epub").exists());
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn a_book_that_comes_back_gets_its_reading_state_back() {
+        let root = std::env::temp_dir().join(format!("titos-library-orphans-{}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        let home = root.join("documents");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("a.epub"), "AAAA").unwrap();
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        library.import(&import_settings());
+        let mut reader = ReaderInfo::default();
+        reader.bookmarks.insert(42);
+        library.sync_reader_info("a.epub", &reader);
+        library.flush();
+        // Out of the library (into a trash it doesn't see), then back.
+        fs::rename(home.join("a.epub"), root.join("a.epub")).unwrap();
+        library.import(&import_settings());
+        assert!(library.list("", None, false).0.is_empty());
+        fs::rename(root.join("a.epub"), home.join("a.epub")).unwrap();
+        library.import(&import_settings());
+        let (books, _) = library.list("", None, false);
+        assert_eq!(books.len(), 1);
+        assert!(books[0].reader.as_ref().is_some_and(|r| r.bookmarks.contains(&42)));
+        fs::remove_dir_all(&root).ok();
+    }
 
     #[test]
     fn owners() {

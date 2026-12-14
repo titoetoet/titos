@@ -390,6 +390,11 @@ pub fn move_into(src: &Path, dest_dir: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// `e` is rename(2)'s across file systems: the trash can't take it, it can only be deleted.
+pub fn is_cross_device(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(libc_exdev())
+}
+
 // EXDEV: rename(2) across file systems.
 fn libc_exdev() -> i32 {
     18
@@ -398,6 +403,10 @@ fn libc_exdev() -> i32 {
 /// Moves `src` into the trash folder. Only on the same file system (a rename): `Err`
 /// otherwise, and the caller offers to delete it.
 pub fn trash(src: &Path, trash_dir: &Path) -> io::Result<PathBuf> {
+    // The trash itself, or a folder it's in: not into itself.
+    if trash_dir.starts_with(src) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "the trash is in it"));
+    }
     fs::create_dir_all(trash_dir)?;
     let dest = free_name(trash_dir, &name_of(src)?);
     fs::rename(src, &dest)?;
