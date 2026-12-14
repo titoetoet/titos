@@ -137,10 +137,10 @@ impl FlashApp {
     /// `--import <path>` (File Manager, through the hand-off): the deck imported, its cards
     /// to review.
     pub fn import_at_start(&mut self, path: &Path, hub: &Hub) {
-        // Already one of the decks: just that one, no copy.
-        let in_decks = path.parent().and_then(|d| d.canonicalize().ok()) == self.store.dir.canonicalize().ok();
-        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-        match self.store.decks.iter().position(|d| in_decks && Some(&d.name) == stem.as_ref()) {
+        // Already one of the decks: just that one, no copy. That very file (Words.tsv, not
+        // Words.txt beside it).
+        let wanted = path.canonicalize().ok();
+        match self.store.decks.iter().position(|d| wanted.is_some() && d.path.canonicalize().ok() == wanted) {
             Some(deck) => {
                 self.deck = Some(deck);
                 self.rebuild_queue();
@@ -187,6 +187,15 @@ impl FlashApp {
                 self.save_failed = true;
                 Err(format!("Can't save the reviews: {:#}.", e))
             },
+        }
+    }
+
+    /// Says which decks share their progress for sharing a name (`Store::same_names`).
+    pub fn warn_same_names(&self, hub: &Hub) {
+        let same = self.store.same_names();
+        if !same.is_empty() {
+            hub.send(Event::Notify(format!("Two deck files are named {}: they share their progress. Rename one.",
+                                           same.join(", ")))).ok();
         }
     }
 
@@ -431,6 +440,7 @@ impl FlashApp {
                 self.deck = name.and_then(|n| self.store.decks.iter().position(|d| d.name == n));
                 self.rebuild_queue();
                 hub.send(Event::Notify(format!("{} decks.", self.store.decks.len()))).ok();
+                self.warn_same_names(hub);
             },
             Action::Exit => {
                 if let Err(msg) = self.save() {

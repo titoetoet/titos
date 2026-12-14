@@ -1086,6 +1086,8 @@ impl App {
             Hit::SearchClose => {
                 self.search = None;
                 self.set_keyboard(false);
+                // The keyboard may already be hidden (Enter): set_keyboard did nothing then.
+                self.refilter();
             },
             Hit::Layout => {
                 let first = self.page * self.per_page();
