@@ -1288,8 +1288,8 @@ impl Reader {
                 }
                 for annot in annotations {
                     let [start, end] = annot.selection;
-                    if (start >= words[0].pos && start <= words[words.len()-1].pos) ||
-                       (end >= words[0].pos && end <= words[words.len()-1].pos) {
+                    // Titos: overlapping the page, also from a page before to one after.
+                    if start <= words[words.len()-1].pos && end >= words[0].pos {
                         self.annotations.entry(chunk.location)
                             .or_insert_with(Vec::new)
                             .push(annot.clone());
@@ -2522,6 +2522,15 @@ impl Reader {
         })
     }
 
+    /// Titos: the selection taken away, with its text, read before: once taken, the words of
+    /// the pages it was carried across (`kept`) are gone with it.
+    fn take_selection(&mut self) -> Option<([Pos; 2], Option<String>)> {
+        let sel = self.selection.as_ref().map(|s| [s.start, s.end])?;
+        let text = self.text_excerpt(sel);
+        self.selection = None;
+        Some((sel, text))
+    }
+
     fn text_excerpt(&self, sel: [Pos; 2]) -> Option<String> {
         let [start, end] = sel;
         // Titos: with the words of the pages turned with the selection, once each.
@@ -2692,13 +2701,12 @@ impl Reader {
     }
 
     fn explain_selection(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        let Some(sel) = self.selection.take() else { return };
-        let sel = [sel.start, sel.end];
+        let Some((sel, excerpt)) = self.take_selection() else { return };
         let rect = self.text_rect(sel);
         if let Some(rect) = rect {
             rq.add(RenderData::new(self.id, rect, UpdateMode::Partial));
         }
-        let Some(text) = self.text_excerpt(sel) else { return };
+        let Some(text) = excerpt else { return };
         let selection = text.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
         if selection.is_empty() {
             return;
@@ -2783,12 +2791,11 @@ impl Reader {
     // Titos: appends the selection to the book's note in Notes (one note per book, or per feed
     // article), with the chapter, the page and the date (see `crate::crossapp`).
     fn send_selection_to_notes(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        let Some(sel) = self.selection.take() else { return };
-        let sel = [sel.start, sel.end];
+        let Some((sel, text)) = self.take_selection() else { return };
         if let Some(rect) = self.text_rect(sel) {
             rq.add(RenderData::new(self.id, rect, UpdateMode::Partial));
         }
-        let Some(text) = self.text_excerpt(sel) else { return };
+        let Some(text) = text else { return };
         let (chapter, progress, _) = self.chrome_info();
         let page = if progress.pages_count == 0 {
             String::new()
@@ -3640,6 +3647,8 @@ impl Reader {
                         } else if let Some(percent) = text.strip_suffix('%') {
                             if let Ok(number) = percent.parse::<f64>() {
                                 let location = (number.max(0.0).min(100.0) / 100.0 * self.pages_count as f64).round() as usize;
+                                // Titos: 100% is the last page, the end itself isn't one.
+                                let location = location.min(self.pages_count.saturating_sub(1));
                                 self.go_to_page(location, true, hub, rq, context);
                             }
                         } else if let Ok(number) = caps[2].parse::<f64>() {
@@ -3676,10 +3685,8 @@ impl Reader {
                 true
             },
             Event::Submit(ViewId::EditNoteInput, ref note) => {
-                let selection = self.selection.take().map(|sel| [sel.start, sel.end]);
-
-                if let Some(sel) = selection {
-                    let text = self.text_excerpt(sel).unwrap();
+                if let Some((sel, text)) = self.take_selection() {
+                    let text = text.unwrap_or_default();
                     if let Some(r) = self.info.reader.as_mut() {
                         r.annotations.push(Annotation {
                             selection: sel,
@@ -3966,18 +3973,18 @@ impl Reader {
                 true
             },
             Event::Select(EntryId::HighlightSelection) => {
-                if let Some(sel) = self.selection.take() {
-                    let text = self.text_excerpt([sel.start, sel.end]).unwrap();
+                if let Some((sel, text)) = self.take_selection() {
+                    let text = text.unwrap_or_default();
                     if let Some(r) = self.info.reader.as_mut() {
                         r.annotations.push(Annotation {
-                            selection: [sel.start, sel.end],
+                            selection: sel,
                             note: String::new(),
                             text,
                             modified: Local::now().naive_local(),
                         });
                         self.marks_changed = true;
                     }
-                    if let Some(rect) = self.text_rect([sel.start, sel.end]) {
+                    if let Some(rect) = self.text_rect(sel) {
                         rq.add(RenderData::new(self.id, rect, UpdateMode::Gui));
                     }
                     self.update_annotations();
@@ -4400,7 +4407,8 @@ impl View for Reader {
                 self.children[1].resize(separator_rect, hub, rq, context);
             } else if self.children[0].is::<Filler>() {
                 let mut index = 1;
-                if self.children[index].is::<SearchBar>() {
+                // Titos: the keyboard may be hidden, the search bar still there: no child after.
+                if self.children.get(index).is_some_and(|c| c.is::<SearchBar>()) {
                     let sb_rect = rect![rect.min.x,
                                         rect.max.y - (3 * big_height + 2 * small_height) as i32 + big_thickness,
                                         rect.max.x,
@@ -4411,7 +4419,7 @@ impl View for Reader {
                                                   hub, rq, context);
                     index += 2;
                 }
-                if self.children[index].is::<Keyboard>() {
+                if self.children.get(index).is_some_and(|c| c.is::<Keyboard>()) {
                     let kb_rect = rect![rect.min.x,
                                         rect.max.y - (small_height + 3 * big_height) as i32 + big_thickness,
                                         rect.max.x,
@@ -4426,7 +4434,7 @@ impl View for Reader {
                                                   hub, rq, context);
                     index += 2;
                 }
-                floating_layer_start = index;
+                floating_layer_start = index.min(self.children.len());
             }
 
             if let Some(mut index) = locate::<BottomBar>(self) {

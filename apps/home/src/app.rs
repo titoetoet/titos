@@ -765,8 +765,11 @@ pub fn run() -> Result<(), Error> {
                     view = next_view;
                 }
             },
-            // Titos: the reader's Next and the article it waits for, for Home below it.
-            Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..)) if !view.is::<Home>() => {
+            // Titos: the reader's Next and the article it waits for, for Home below it; and the
+            // feeds' update, finished while a reader was open (else stuck on "Updating…").
+            Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..) |
+                        HomeAction::FeedFetched(..) | HomeAction::FeedsDone { .. } |
+                        HomeAction::FeedThumbs | HomeAction::ArticlesPrefetched) if !view.is::<Home>() => {
                 if let Some(entry) = history.get_mut(0).filter(|entry| entry.view.is::<Home>()) {
                     entry.view.handle_event(&evt, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), &mut context);
                 }

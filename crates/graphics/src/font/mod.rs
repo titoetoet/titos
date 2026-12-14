@@ -1173,6 +1173,9 @@ impl Font {
         }
 
         let len = render_plan.glyphs.len();
+        // `index` counts characters: with combining marks (decomposed Vietnamese), there are
+        // fewer glyphs than that.
+        let index = index.min(len);
         let mut width = 0;
         let mut polarity = 0;
         let mut upper_index = index;
@@ -1202,7 +1205,7 @@ impl Font {
 
         if upper_index < len {
             width += self.ellipsis.width;
-            upper_index -= 1;
+            upper_index = upper_index.saturating_sub(1);
             while width > max_width && upper_index > (lower_index.max(0) as usize) {
                 width -= render_plan.glyphs[upper_index].advance.x;
                 upper_index -= 1;

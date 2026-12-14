@@ -1044,7 +1044,8 @@ fn looks_like_image(url: &str) -> bool {
 
 /// `src` of the first `<img>` of an HTML fragment.
 fn first_img(html: &str) -> Option<String> {
-    let lower = html.to_lowercase();
+    // ASCII only: the same byte offsets as `html` (to_lowercase changes some lengths, "İ").
+    let lower = html.to_ascii_lowercase();
     let mut from = 0;
     while let Some(pos) = lower[from..].find("<img") {
         let start = from + pos;

@@ -4,6 +4,7 @@
 //! asked as soon as a page is shown.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use crate::translate::{ends_sentence, Failure, Retry};
 use fxhash::{FxHashMap, FxHashSet};
@@ -72,16 +73,24 @@ impl Block {
     }
 }
 
+// Generations across every reader: an answer for the book closed a moment ago never matches the
+// one open now.
+static GENERATIONS: AtomicU64 = AtomicU64::new(1);
+
+fn next_generation() -> u64 {
+    GENERATIONS.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Bilingual {
     pub fn new(store: Option<PathBuf>) -> Bilingual {
-        Bilingual { generation: 0, pages: FxHashMap::default(), pending: FxHashSet::default(),
+        Bilingual { generation: next_generation(), pages: FxHashMap::default(), pending: FxHashSet::default(),
                     blocked: None, failures: 0, checked: FxHashSet::default(), store,
                     margin: 0, points: 11.0 }
     }
 
     /// The pages moved: nothing known about them holds. A failure still does.
     pub fn reset(&mut self) {
-        self.generation += 1;
+        self.generation = next_generation();
         self.pages.clear();
         self.pending.clear();
         self.checked.clear();

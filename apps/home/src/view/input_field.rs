@@ -69,7 +69,9 @@ fn word_boundary(text: &str, index: usize, dir: LinearDir) -> usize {
             text[index..].find(|c: char| !c.is_alphanumeric())
                 .map(|next_index| {
                     if next_index == 0 {
-                        word_boundary(text, index + 1, dir)
+                        // Past that character, which may be more than a byte (é, —).
+                        let len = text[index..].chars().next().map_or(1, char::len_utf8);
+                        word_boundary(text, index + len, dir)
                     } else {
                         index + next_index
                     }
@@ -386,5 +388,19 @@ impl View for InputField {
 
     fn id(&self) -> Id {
         self.id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::word_boundary;
+    use crate::geom::LinearDir;
+
+    #[test]
+    fn word_boundaries_past_multibyte_punctuation() {
+        let text = "a—«bé» c";
+        // From the dash (3 bytes) forward: no slicing inside it.
+        assert_eq!(word_boundary(text, 1, LinearDir::Forward), "a—«bé".len());
+        assert_eq!(word_boundary(text, text.len(), LinearDir::Backward), "a—«bé» ".len());
     }
 }
