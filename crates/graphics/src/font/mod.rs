@@ -1932,4 +1932,35 @@ mod tests {
             assert!(TEXT_ALPHA_LUT[i] >= TEXT_ALPHA_LUT[i - 1]);
         }
     }
+
+    /// "Việt Nam" with its marks apart (NFD), in a field too narrow for it: the cursor goes by
+    /// glyph, a tap lands between letters, never between a letter and its marks, and cropping
+    /// around any place in it ends without going past the glyphs.
+    #[test]
+    fn decomposed_vietnamese_in_a_narrow_field() {
+        use super::{Fonts, NORMAL_STYLE, font_from_style};
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        if !std::path::Path::new("fonts").is_dir() {
+            std::env::set_current_dir(assets).unwrap();
+        }
+        let mut fonts = Fonts::load().expect("fonts");
+        let font = font_from_style(&mut fonts, &NORMAL_STYLE, 300);
+        let text = "Vie\u{0323}\u{0302}t Nam Vie\u{0323}\u{0302}t Nam Vie\u{0323}\u{0302}t Nam";
+        let plan = font.plan(text, None, Some(&["-liga".to_string()]));
+        let glyphs = plan.glyphs.len();
+        assert!(glyphs < text.chars().count(), "{} glyphs for {} chars", glyphs, text.chars().count());
+        for (offset, _) in text.char_indices().chain([(text.len(), ' ')]) {
+            let index = plan.glyphs_before(offset);
+            assert!(index <= glyphs);
+            let mut cropped = plan.clone();
+            let lower = font.crop_around(&mut cropped, index, plan.width / 3);
+            assert!(lower <= index + 1);
+        }
+        for g in 0..=glyphs {
+            let at = plan.glyph_offset(g, text.len());
+            assert!(text.is_char_boundary(at));
+            // Never followed by a mark: the mark belongs to the glyph before.
+            assert!(!text[at..].starts_with(['\u{0323}', '\u{0302}']), "glyph {} at {}", g, at);
+        }
+    }
 }

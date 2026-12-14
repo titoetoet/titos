@@ -263,6 +263,19 @@ fn char_boundary(s: &str, n: usize) -> usize {
 mod tests {
     use super::*;
 
+    /// The fonts, from the repository's assets (`Fonts::load` reads `fonts/` where it runs, and
+    /// `cargo test` runs in the crate's folder).
+    fn fonts() -> Fonts {
+        static CD: std::sync::Once = std::sync::Once::new();
+        CD.call_once(|| {
+            if !std::path::Path::new("fonts").is_dir() {
+                let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+                std::env::set_current_dir(assets).unwrap();
+            }
+        });
+        Fonts::load().expect("fonts")
+    }
+
     /// `wrap_line` as it was: bisects over the whole rest of the line, for each line.
     fn wrap_line_reference(fonts: &mut Fonts, style: &Style, line: &str, width: i32, out: &mut Vec<String>) {
         if line.is_empty() {
@@ -318,7 +331,7 @@ mod tests {
 
     #[test]
     fn wraps_as_before() {
-        let mut fonts = Fonts::load().expect("fonts");
+        let mut fonts = fonts();
         let prose = "The quick brown fox jumps over the lazy dog, and then it naps under the old oak tree. ".repeat(12);
         let json = r#"{"id":12345,"name":"Ünïcödé — 漢字 テスト","tags":["a","bb","ccc"],"nested":{"x":1.5,"y":-2}}"#.repeat(20);
         let words = format!("short {} tail", "x".repeat(700));
@@ -341,7 +354,7 @@ mod tests {
 
     #[test]
     fn long_line_is_fast() {
-        let mut fonts = Fonts::load().expect("fonts");
+        let mut fonts = fonts();
         let line = r#"{"key":"value","n":[1,2,3],"s":"some words here"},"#.repeat(200 * 1024 / 50);
         for style in styles() {
             let start = std::time::Instant::now();
