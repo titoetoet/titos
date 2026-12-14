@@ -153,6 +153,9 @@ impl Framebuffer for Pixmap {
         if self.data.is_empty() {
             return;
         }
+        // Only what is in the pixmap: a part past its edges would be another row's pixels,
+        // or past the end.
+        let Some(rect) = rect.intersection(&rect![0, 0, self.width as i32, self.height as i32]) else { return };
         for y in rect.min.y..rect.max.y {
             for x in rect.min.x..rect.max.x {
                 let addr = self.samples * (y * self.width as i32 + x) as usize;
@@ -171,6 +174,9 @@ impl Framebuffer for Pixmap {
         if self.data.is_empty() {
             return;
         }
+        // Only what is in the pixmap: a part past its edges would be another row's pixels,
+        // or past the end.
+        let Some(rect) = rect.intersection(&rect![0, 0, self.width as i32, self.height as i32]) else { return };
         for y in rect.min.y..rect.max.y {
             for x in rect.min.x..rect.max.x {
                 let addr = self.samples * (y * self.width as i32 + x) as usize;

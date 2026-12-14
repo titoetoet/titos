@@ -673,9 +673,11 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
                     mirror_y = should_mirror.1;
                     // Positions kept from before are in the old frame: a contact landing
                     // after the turn, on an unchanged coordinate (sent only once), would mix
-                    // the two. Contacts down across the turn are lifted.
+                    // the two. Contacts down across the turn are lifted, cancelled first (as a
+                    // palm is): a finger resting while the screen turns taps nothing.
                     slot_positions.clear();
                     for (&id, last) in fingers.iter() {
+                        ty.send(DeviceEvent::FingerCancelled { id }).ok();
                         ty.send(DeviceEvent::Finger { id, time: seconds(evt.time), status: FingerStatus::Up, position: *last }).ok();
                     }
                     fingers.clear();
@@ -849,6 +851,21 @@ mod tests {
 
     // A finger that becomes a palm (the hand rolls onto the screen): cancelled and lifted
     // at once, nothing more until it really lifts, then a new touch works.
+    // The screen turned under a resting finger: cancelled and lifted where it was (no tap for
+    // the gestures, `gesture::tests::cancelled_finger_makes_no_gesture`), its real lift later
+    // nothing more.
+    #[test]
+    fn a_turn_cancels_resting_fingers() {
+        let rotate = InputEvent { time: libc::timeval { tv_sec: 1, tv_usec: 0 }, kind: EV_KEY, code: KEY_ROTATE_DISPLAY, value: 1 };
+        let events = finger_events(vec![
+            abs(ABS_MT_SLOT, 0), abs(ABS_MT_TRACKING_ID, 3), abs(ABS_MT_POSITION_X, 300),
+            abs(ABS_MT_POSITION_Y, 400), abs(ABS_MT_PRESSURE, 110), syn(),
+            rotate,
+            abs(ABS_MT_TRACKING_ID, -1), syn(),
+        ]);
+        assert_eq!(events, vec!["0 Down 300,400", "0 Cancelled", "0 Up 300,400"]);
+    }
+
     #[test]
     fn finger_turning_into_a_palm() {
         let events = finger_events(vec![

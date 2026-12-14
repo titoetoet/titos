@@ -122,6 +122,51 @@ impl KindleFramebuffer {
         }
     }
 
+    // `set_rotation`'s work, leaving `var_info`, `fix_info` and `frame_size` to be put back if
+    // it fails.
+    fn try_set_rotation(&mut self, n: i8) -> Result<(u32, u32), Error> {
+        let read_rotation = self.var_info.rotate as i8;
+
+        // On the Aura H₂O, the first ioctl call will succeed but have no effect,
+        // if (n - m).abs() % 2 == 1, where m is the previously written value.
+        // In order for the call to have an effect, we need to write an intermediate
+        // value: (n+1)%4.
+        for (i, v) in [n, (n+1)%4, n].iter().enumerate() {
+            self.var_info.rotate = *v as u32;
+
+            let result = unsafe {
+                write_variable_screen_info(self.file.as_raw_fd(), &self.var_info)
+            };
+
+            if let Err(e) = result {
+                return Err(Error::from(e)
+                                 .context("can't set variable screen info"));
+            }
+
+            // If the first call changed the rotation value, we can exit the loop.
+            if i == 0 && read_rotation != self.var_info.rotate as i8 {
+                break;
+            }
+        }
+
+        // What the driver took, read back (not what was asked of it).
+        let bits = self.var_info.bits_per_pixel;
+        self.var_info = var_screen_info(&self.file)?;
+        if self.var_info.bits_per_pixel != bits {
+            return Err(anyhow::format_err!("the framebuffer's depth changed ({} -> {} bits)", bits, self.var_info.bits_per_pixel));
+        }
+        self.fix_info = fix_screen_info(&self.file)?;
+        self.frame_size = (self.var_info.yres as libc::size_t)
+            .checked_mul(self.fix_info.line_length as libc::size_t)
+            .ok_or_else(|| anyhow::format_err!("the framebuffer's size overflows"))?;
+        // The memory mapped in `new` stays: the new geometry must fit in it.
+        self.check_mapping()?;
+
+        println!("Framebuffer rotation: {} -> {}.", n, self.var_info.rotate);
+
+        Ok((self.var_info.xres, self.var_info.yres))
+    }
+
     // The visible area (with its offsets) lies in the mapped memory.
     fn check_mapping(&self) -> Result<(), Error> {
         let v = &self.var_info;
@@ -588,38 +633,24 @@ impl Framebuffer for KindleFramebuffer {
     }
 
     fn set_rotation(&mut self, n: i8) -> Result<(u32, u32), Error> {
-        let read_rotation = self.rotation();
-
-        // On the Aura H₂O, the first ioctl call will succeed but have no effect,
-        // if (n - m).abs() % 2 == 1, where m is the previously written value.
-        // In order for the call to have an effect, we need to write an intermediate
-        // value: (n+1)%4.
-        for (i, v) in [n, (n+1)%4, n].iter().enumerate() {
-            self.var_info.rotate = *v as u32;
-
-            let result = unsafe {
-                write_variable_screen_info(self.file.as_raw_fd(), &self.var_info)
-            };
-
-            if let Err(e) = result {
-                return Err(Error::from(e)
-                                 .context("can't set variable screen info"));
-            }
-
-            // If the first call changed the rotation value, we can exit the loop.
-            if i == 0 && read_rotation != self.rotation() {
-                break;
-            }
+        // The geometry drawn with until the driver's new one is read back and fits: failing
+        // half-way, nothing is drawn with a geometry the driver didn't take.
+        let saved = (self.var_info.clone(), self.fix_info.clone(), self.frame_size);
+        match self.try_set_rotation(n) {
+            Ok(size) => Ok(size),
+            Err(e) => {
+                let (var_info, fix_info, frame_size) = saved;
+                // The driver back to the geometry drawn with, if it can be.
+                let back = unsafe { write_variable_screen_info(self.file.as_raw_fd(), &var_info) };
+                if let Err(e) = back {
+                    eprintln!("Can't put the framebuffer's rotation back: {}.", e);
+                }
+                self.var_info = var_info;
+                self.fix_info = fix_info;
+                self.frame_size = frame_size;
+                Err(e)
+            },
         }
-
-        self.fix_info = fix_screen_info(&self.file)?;
-        self.frame_size = (self.var_info.yres * self.fix_info.line_length) as libc::size_t;
-        // The memory mapped in `new` stays: the new geometry must fit in it.
-        self.check_mapping()?;
-
-        println!("Framebuffer rotation: {} -> {}.", n, self.rotation());
-
-        Ok((self.var_info.xres, self.var_info.yres))
     }
 
     fn set_inverted(&mut self, enable: bool) {
