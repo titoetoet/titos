@@ -127,6 +127,7 @@ pub struct Reader {
     cache: BTreeMap<usize, Resource>,                // Cached page pixmaps.
     unrendered: FxHashSet<usize>,                    // Titos: the blank ones of `cache`, failed.
     prefetch: Arc<AtomicUsize>,                      // Bumped on each update: older prefetches stop.
+    epoch: usize,                                    // Titos: the layout's, new when the cache is cleared.
     chunks: Vec<RenderChunk>,                        // Chunks of pages being rendered.
     text: FxHashMap<usize, Vec<Word>>,               // Words of the current chunks.
     annotations: FxHashMap<usize, Vec<Annotation>>,  // Annotations for the current chunks.
@@ -239,6 +240,8 @@ struct RenderChunk {
 
 #[derive(Debug)]
 struct Search {
+    /// Titos: what its results are sent with, told from an earlier search's.
+    id: usize,
     query: String,
     highlights: BTreeMap<usize, Vec<Vec<Boundary>>>,
     running: Arc<AtomicBool>,
@@ -246,9 +249,17 @@ struct Search {
     results_count: usize,
 }
 
+// Titos: searches' and layouts' ids, across readers.
+static IDS: AtomicUsize = AtomicUsize::new(1);
+
+fn next_id() -> usize {
+    IDS.fetch_add(1, AtomicOrdering::Relaxed)
+}
+
 impl Default for Search {
     fn default() -> Self {
         Search {
+            id: next_id(),
             query: String::new(),
             highlights: BTreeMap::new(),
             running: Arc::new(AtomicBool::new(true)),
@@ -379,6 +390,7 @@ impl Reader {
                 cache: BTreeMap::new(),
                 unrendered: FxHashSet::default(),
                 prefetch: Arc::new(AtomicUsize::new(0)),
+                epoch: next_id(),
                 chunks: Vec::new(),
                 text: FxHashMap::default(),
                 annotations: FxHashMap::default(),
@@ -491,6 +503,7 @@ impl Reader {
             cache: BTreeMap::new(),
             unrendered: FxHashSet::default(),
             prefetch: Arc::new(AtomicUsize::new(0)),
+            epoch: next_id(),
             chunks: Vec::new(),
             text: FxHashMap::default(),
             annotations: FxHashMap::default(),
@@ -542,6 +555,13 @@ impl Reader {
             (doc.render_page(location, CURRENT_DEVICE.color_samples()), doc.page_size())
         };
         self.store_pixmap(location, pixmap, dims);
+    }
+
+    // Titos: no page kept, and none rendered before arrives later (`Event::StorePixmap`).
+    fn clear_cache(&mut self) {
+        self.cache.clear();
+        self.unrendered.clear();
+        self.epoch = next_id();
     }
 
     // Titos: a page whose rendering failed is shown blank, and tried again next time.
@@ -1163,7 +1183,7 @@ impl Reader {
                 }
                 // Only the glyphs change: the pages are painted again, not laid out.
                 self.doc.lock().unwrap().set_layout(&self.layout(context));
-                self.cache.clear();
+                self.clear_cache();
                 self.update(None, hub, rq, context);
                 self.update_reading_settings(rq, context);
             },
@@ -1229,7 +1249,7 @@ impl Reader {
         }
         context.settings.reader.ignore_document_css = !enabled;
         self.relayout(context);
-        self.cache.clear();
+        self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_reading_settings(rq, context);
@@ -1264,7 +1284,7 @@ impl Reader {
         }
         self.relayout(context);
         self.update_tone();
-        self.cache.clear();
+        self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_reading_settings(rq, context);
@@ -1388,6 +1408,7 @@ impl Reader {
             // them useless: they stop.
             let generation = self.prefetch.fetch_add(1, AtomicOrdering::SeqCst) + 1;
             let prefetch = self.prefetch.clone();
+            let epoch = self.epoch;
             let cached: Vec<usize> = self.cache.keys().copied().collect();
             let doc = self.doc.clone();
             let hub = hub.clone();
@@ -1404,7 +1425,7 @@ impl Reader {
                         continue;
                     }
                     if let Some(pixmap) = doc.render_page(location, CURRENT_DEVICE.color_samples()) {
-                        hub.send(Event::StorePixmap(location, Arc::new(Mutex::new(Some(pixmap))))).ok();
+                        hub.send(Event::StorePixmap(epoch, location, Arc::new(Mutex::new(Some(pixmap))))).ok();
                     }
                 }
             });
@@ -1420,6 +1441,7 @@ impl Reader {
         let hub2 = hub.clone();
         let doc2 = Arc::clone(&self.doc);
         let running = Arc::clone(&s.running);
+        let id = s.id;
         let current_page = self.current_page;
         let search_direction = self.search_direction;
         let ws = word_separator(&self.info.language);
@@ -1427,6 +1449,8 @@ impl Reader {
         thread::spawn(move || {
             let mut loc = Step::At(current_page);
             let mut started = false;
+            // Titos: around once, no more: a book whose pages can't be found no longer loops.
+            let mut wrapped = false;
 
             loop {
                 if !running.load(AtomicOrdering::Relaxed) {
@@ -1461,7 +1485,7 @@ impl Reader {
                                 for (_, rect) in rects.range(*first .. m.end()) {
                                     match_rects.push(*rect);
                                 }
-                                hub2.send(Event::SearchResult(location, match_rects)).ok();
+                                hub2.send(Event::SearchResult(id, location, match_rects)).ok();
                             }
                         }
                     }
@@ -1470,6 +1494,10 @@ impl Reader {
                         LinearDir::Backward => Step::Previous(location),
                     };
                 } else {
+                    if wrapped || doc.failed() {
+                        break;
+                    }
+                    wrapped = true;
                     loc = match search_direction {
                         LinearDir::Forward => Step::At(0),
                         LinearDir::Backward => Step::At(doc.end().saturating_sub(1)),
@@ -1480,7 +1508,7 @@ impl Reader {
             }
 
             running.store(false, AtomicOrdering::Relaxed);
-            hub2.send(Event::EndOfSearch).ok();
+            hub2.send(Event::EndOfSearch(id)).ok();
         });
 
         if self.search.is_some() {
@@ -2252,7 +2280,7 @@ impl Reader {
         }
         self.relayout(context);
         self.text.clear();
-        self.cache.clear();
+        self.clear_cache();
         self.update(Some(UpdateMode::Full), hub, rq, context);
         self.update_bottom_bar(rq);
     }
@@ -2348,7 +2376,7 @@ impl Reader {
 
         self.relayout(context);
 
-        self.cache.clear();
+        self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_reading_settings(rq, context);
@@ -2366,7 +2394,7 @@ impl Reader {
 
         self.relayout(context);
 
-        self.cache.clear();
+        self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_reading_settings(rq, context);
@@ -2384,7 +2412,7 @@ impl Reader {
 
         self.relayout(context);
 
-        self.cache.clear();
+        self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_reading_settings(rq, context);
@@ -2402,7 +2430,7 @@ impl Reader {
 
         self.relayout(context);
 
-        self.cache.clear();
+        self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_reading_settings(rq, context);
@@ -2420,7 +2448,7 @@ impl Reader {
         self.relayout(context);
 
         self.text.clear();
-        self.cache.clear();
+        self.clear_cache();
         self.update(None, hub, rq, context);
         self.update_reading_settings(rq, context);
         self.update_bottom_bar(rq);
@@ -3644,8 +3672,12 @@ impl Reader {
                 }
                 true
             },
-            Event::StorePixmap(location, ref pixmap) => {
+            Event::StorePixmap(epoch, location, ref pixmap) => {
                 let pixmap = pixmap.lock().unwrap().take();
+                // Titos: rendered in another layout (font, rotation…) or for another book.
+                if epoch != self.epoch {
+                    return true;
+                }
                 if pixmap.is_some() && !self.cache.contains_key(&location) {
                     self.store_pixmap(location, pixmap, (0.0, 0.0));
                 }
@@ -3899,8 +3931,8 @@ impl Reader {
                 self.toggle_search_bar(true, hub, rq, context);
                 true
             },
-            Event::SearchResult(location, ref rects) => {
-                if self.search.is_none() {
+            Event::SearchResult(id, location, ref rects) => {
+                if self.search.as_ref().is_none_or(|s| s.id != id) {
                     return true;
                 }
 
@@ -3928,7 +3960,10 @@ impl Reader {
 
                 true
             },
-            Event::EndOfSearch => {
+            Event::EndOfSearch(id) => {
+                if self.search.as_ref().is_some_and(|s| s.id != id) {
+                    return true;
+                }
                 let results_count = self.search.as_ref().map(|s| s.results_count)
                                         .unwrap_or(usize::MAX);
                 if results_count == 0 {
@@ -4509,7 +4544,7 @@ impl View for Reader {
         self.relayout(context);
         self.text.clear();
 
-        self.cache.clear();
+        self.clear_cache();
         // The pages changed: the drawer's page numbers too.
         if let Some(index) = locate::<ContentsDrawer>(self) {
             let contents = self.contents();

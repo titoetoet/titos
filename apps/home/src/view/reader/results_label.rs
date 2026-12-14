@@ -49,7 +49,7 @@ impl ResultsLabel {
 impl View for ResultsLabel {
     fn handle_event(&mut self, evt: &Event, _hub: &Hub, _bus: &mut Bus, rq: &mut RenderQueue, _context: &mut Context) -> bool {
         match *evt {
-            Event::EndOfSearch => {
+            Event::EndOfSearch(_) => {
                 self.completed = true;
                 rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
                 false

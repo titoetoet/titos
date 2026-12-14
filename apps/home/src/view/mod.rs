@@ -347,7 +347,8 @@ pub enum Event {
     /// The global search screen (`view::search`), with this query.
     OpenSearch(String),
     /// A page rendered ahead, for the reader's cache (taken out by the reader).
-    StorePixmap(usize, Arc<Mutex<Option<Pixmap>>>),
+    /// Titos: the reader's layout epoch it was rendered in, the page, its pixmap.
+    StorePixmap(usize, usize, Arc<Mutex<Option<Pixmap>>>),
     Update(UpdateMode),
     RefreshBookPreview(PathBuf, Option<PathBuf>),
     Invalid(PathBuf),
@@ -385,7 +386,8 @@ pub enum Event {
     Close(ViewId),
     CloseSub(ViewId),
     Search(String),
-    SearchResult(usize, Vec<Boundary>),
+    /// Titos: the search it's for, the page, the match.
+    SearchResult(usize, usize, Vec<Boundary>),
     FetcherAddDocument(u32, Box<Info>),
     FetcherRemoveDocument(u32, PathBuf),
     FetcherSearch {
@@ -395,7 +397,8 @@ pub enum Event {
         sort_by: Option<(SortMethod, bool)>,
     },
     CheckFetcher(u32),
-    EndOfSearch,
+    /// Titos: the search that ended.
+    EndOfSearch(usize),
     Finished,
     ClockTick,
     BatteryTick,
