@@ -8,7 +8,9 @@
 # installed into the folder beside Titos' (/var/local/<app>) by kindle-install.sh, which keeps
 # what it replaced in <folder>/.prev. Titos' .prev/.dirs lists the folders of this update:
 # scripts/rollback.sh puts them all back. An older package, Titos' folder alone, still installs.
-# Exit status 0: installed. Otherwise nothing changed: every folder is its old version, whole.
+# Exit status 0: installed. 3: it failed and the folders installed before couldn't all be put
+# back (info.log says which; their .prev is left for rollback.sh). Otherwise nothing changed:
+# every folder is its old version, whole.
 set -e
 TITOS=$1
 PKG=$2
@@ -25,20 +27,26 @@ mkdir -p "$TMP"
 cp "$TITOS/scripts/kindle-install.sh" "$TITOS/scripts/rollback.sh" "$TMP/"
 trap 'rm -rf "$TMP" "$STAGE"' EXIT
 
-# The version kept from the last update goes: the room is for this one.
+# The folders the version kept from the last update is in.
+PREV_DIRS="$TITOS/.prev"
 if [ -f "$TITOS/.prev/.dirs" ]; then
 	while read -r d; do
 		case $d in "" | titos | */* | .*) continue ;; esac
-		rm -rf "${ROOT:?}/$d/.prev"
+		[ -d "$ROOT/$d/.prev" ] && PREV_DIRS="$PREV_DIRS $ROOT/$d/.prev"
 	done < "$TITOS/.prev/.dirs"
 fi
-rm -rf "$TITOS/.prev" "$STAGE"
-
+# Room for this one, counting what the last update kept: if there isn't even then, that stays
+# (rollback.sh can still put it back) and nothing changes.
 free=$(df -kP "$TITOS" | awk 'NR == 2 { print $4 }')
-if [ $((UNPACKED + MARGIN)) -gt "$free" ]; then
-	echo "Not enough room: the update needs ${UNPACKED} KB (+${MARGIN} KB), there are ${free} KB." >&2
+# shellcheck disable=SC2086
+kept=$(du -sk $PREV_DIRS "$STAGE" 2> /dev/null | awk '{ s += $1 } END { print s + 0 }')
+if [ $((UNPACKED + MARGIN)) -gt $((free + kept)) ]; then
+	echo "Not enough room: the update needs ${UNPACKED} KB (+${MARGIN} KB), there are ${free} KB (+${kept} KB kept from the last update)." >&2
 	exit 1
 fi
+# The version kept from the last update goes: the room is for this one.
+# shellcheck disable=SC2086
+rm -rf $PREV_DIRS "$STAGE"
 mkdir -p "$STAGE"
 gzip -dc "$PKG" | tar -C "$STAGE" -xf -
 
@@ -66,7 +74,10 @@ for d in $APPS; do
 	else
 		# This one is its old version again (kindle-install.sh); the ones before it too.
 		echo "Installing $d failed: putting back the previous version." >&2
-		sh "$TMP/rollback.sh" "$TITOS" >&2 || true
+		if ! sh "$TMP/rollback.sh" "$TITOS" >&2; then
+			echo "Putting back the previous version failed: Titos and the apps may not all be the same version." >&2
+			exit 3
+		fi
 		exit 1
 	fi
 done

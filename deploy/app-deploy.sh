@@ -41,7 +41,7 @@ i=0
 [ -e /tmp/${ID}_deploy ] || i=20
 rm -f /tmp/${ID}_deploy
 while [ \$i -lt 20 ] && { pgrep -f '[$first]$rest/$ID.sh' >/dev/null ||
-      { pgrep -f '[t]ito/titos.sh' >/dev/null && ! pidof titos >/dev/null; }; }; do
+      { pgrep -f '[t]itos/titos.sh' >/dev/null && ! pidof titos >/dev/null; }; }; do
   sleep 1; i=\$((i + 1))
 done
 for p in $CLEANUP; do rm -rf \"$DIR/\$p\"; done

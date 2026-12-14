@@ -77,9 +77,12 @@ rm -rf "$OUT/stage" "$OUT"/titos-*-"$PLATFORM".tar.gz*
 STAGE=$OUT/stage
 mkdir -p "$STAGE/titos"
 
-# Same files as titos:deploy: never the Kindle's own settings, metadata or log.
-tar -C "$DIST" -cf - --exclude titos.toml --exclude Settings.toml --exclude Settings.toml.old \
-	--exclude .metadata.json --exclude info.log . | tar -C "$STAGE/titos" -xf -
+# Same files as titos:deploy: never the Kindle's own settings, metadata or log. Through a file,
+# not a pipe: sh has no pipefail, a failing first tar would go unnoticed.
+tar -C "$DIST" -cf "$OUT/dist.tar" --exclude titos.toml --exclude Settings.toml --exclude Settings.toml.old \
+	--exclude .metadata.json --exclude info.log .
+tar -C "$STAGE/titos" -xf "$OUT/dist.tar"
+rm -f "$OUT/dist.tar"
 mkdir -p "$STAGE/titos/scripts/app-conf" "$STAGE/titos/scripts/kpm" "$STAGE/titos/apps"
 for a in $APPS; do
 	mkdir -p "$STAGE/$a"
@@ -102,7 +105,13 @@ UNPACKED=$(python3 -I "$ROOT/deploy/release-link.py" "$STAGE")
 
 # Owned by root, as the Kindle extracts it; gzip -n: the same dist/ gives the same tarball.
 # shellcheck disable=SC2086 # app names have no spaces
-tar -C "$STAGE" -cf - --owner=0 --group=0 --numeric-owner --sort=name titos $APPS | gzip -9 -n > "$OUT/$NAME"
+tar -C "$STAGE" -cf "$OUT/$NAME.tar" --owner=0 --group=0 --numeric-owner --sort=name titos $APPS
+gzip -9 -n -c "$OUT/$NAME.tar" > "$OUT/$NAME"
+rm -f "$OUT/$NAME.tar"
+# Read back before it's signed: as many entries as the stage has.
+# shellcheck disable=SC2086
+[ "$(tar -tzf "$OUT/$NAME" | wc -l)" -eq "$(cd "$STAGE" && find titos $APPS | wc -l)" ] ||
+	{ echo "The package doesn't hold the whole stage." >&2; exit 1; }
 rm -rf "$STAGE"
 
 # The trusted comment is signed too: the Kindle installs only this platform, and only a build

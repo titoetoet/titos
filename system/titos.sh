@@ -337,7 +337,8 @@ restart_script() {
 	exec sh ./titos.sh
 }
 
-# What Titos shows once it starts again: "updated", "update-failed", "rolled-back VERSION".
+# What Titos shows once it starts again: "updated", "update-failed", "update-broken",
+# "rolled-back VERSION".
 result() {
 	echo "$*" > /tmp/titos_update_result
 }
@@ -351,8 +352,12 @@ install_update() {
 	rm -f /tmp/titos_update
 	echo "--- update $PKG ($UNPACKED KB) from $(cat VERSION 2> /dev/null) $(date)" >> info.log
 	# A copy: it replaces scripts/ while it runs.
-	if [ -f "$PKG" ] && cp scripts/install-update.sh /tmp/titos-install-update.sh 2> /dev/null &&
-		sh /tmp/titos-install-update.sh "$PWD" "$PKG" "$UNPACKED" >> info.log 2>&1 ; then
+	status=1
+	if [ -f "$PKG" ] && cp scripts/install-update.sh /tmp/titos-install-update.sh 2> /dev/null ; then
+		status=0
+		sh /tmp/titos-install-update.sh "$PWD" "$PKG" "$UNPACKED" >> info.log 2>&1 || status=$?
+	fi
+	if [ "$status" = 0 ] ; then
 		rm -f "$PKG" /tmp/titos-install-update.sh
 		# The new version's own clean-up, then the hard links across the apps again (in the
 		# background: the new Titos can start meanwhile).
@@ -365,6 +370,12 @@ install_update() {
 		restart_script
 	fi
 	rm -f /tmp/titos-install-update.sh
+	if [ "$status" = 3 ] ; then
+		# Not all put back: said so, rather than "unchanged".
+		echo "--- update failed, not all put back: $(cat VERSION 2> /dev/null)" >> info.log
+		result update-broken
+		return
+	fi
 	echo "--- update failed: still $(cat VERSION 2> /dev/null)" >> info.log
 	result update-failed
 }

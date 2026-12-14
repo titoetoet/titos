@@ -47,7 +47,7 @@ if [ "$1" = --from-titos ] ; then
 fi
 if [ -n "$FROM_TITOS" ] ; then
 	RETURN_TO=caller
-elif pgrep -f '[t]ito/titos.sh' > /dev/null && ! pidof titos > /dev/null ; then
+elif pgrep -f '[t]itos/titos.sh' > /dev/null && ! pidof titos > /dev/null ; then
 	# titos.sh is running another app started from Titos: both would draw on the screen and
 	# read the touches, and titos.sh starts Titos after it.
 	echo "Another app started from Titos is running: not starting @NAME@."

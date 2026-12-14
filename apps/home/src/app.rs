@@ -581,8 +581,10 @@ pub fn run() -> Result<(), Error> {
             Event::CheckBattery => {
                 schedule_task(TaskId::CheckBattery, Event::CheckBattery,
                               BATTERY_REFRESH_INTERVAL, &tx, &mut tasks);
+                // Charging: never turned off for a low battery.
+                let plugged = context.battery.status().is_ok_and(|v| v.first().is_some_and(|s| s.is_wired()));
                 if let Ok(v) = context.battery.capacity().map(|v| v[0]) {
-                    if v < context.settings.battery.power_off {
+                    if v < context.settings.battery.power_off && !plugged {
                         power_off(view.as_mut(), &mut history, &mut updating, &mut context);
                         exit_status = ExitStatus::PowerOff;
                         break;
