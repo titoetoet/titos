@@ -42,10 +42,6 @@ fn closest_char_boundary(text: &str, index: usize, dir: LinearDir) -> Option<usi
     }
 }
 
-fn char_position(text: &str, index: usize) -> Option<usize> {
-    text.char_indices().map(|(i, _)| i).position(|i| i == index)
-}
-
 fn word_boundary(text: &str, index: usize, dir: LinearDir) -> usize {
     match dir {
         LinearDir::Backward => {
@@ -69,7 +65,9 @@ fn word_boundary(text: &str, index: usize, dir: LinearDir) -> usize {
             text[index..].find(|c: char| !c.is_alphanumeric())
                 .map(|next_index| {
                     if next_index == 0 {
-                        word_boundary(text, index + 1, dir)
+                        // Past that character, which may be more than a byte (é, —).
+                        let len = text[index..].chars().next().map_or(1, char::len_utf8);
+                        word_boundary(text, index + len, dir)
                     } else {
                         index + next_index
                     }
@@ -214,9 +212,12 @@ impl InputField {
         let padding = font.em() as i32;
         let max_width = self.rect.width().saturating_sub(2 * padding as u32) as i32;
         let mut plan = font.plan(&self.text, None, Some(&["-liga".to_string()]));
-        let index = char_position(&self.text, self.cursor).unwrap_or_else(|| self.text.chars().count());
+        let full = plan.clone();
+        // In glyphs, not characters: a letter with its marks can be one.
+        let index = plan.glyphs_before(self.cursor);
         let lower_index = font.crop_around(&mut plan, index, max_width);
-        lower_index.saturating_sub(1) + plan.index_from_advance(position.x - self.rect.min.x - padding)
+        let glyph = lower_index.saturating_sub(1) + plan.index_from_advance(position.x - self.rect.min.x - padding);
+        full.glyph_offset(glyph, self.text.len())
     }
 }
 
@@ -227,9 +228,8 @@ impl View for InputField {
                 if !self.focused {
                     hub.send(Event::Focus(Some(self.view_id))).ok();
                 } else {
-                    let index = self.index_from_position(center, &mut context.fonts);
-                    self.cursor = self.text.char_indices().nth(index)
-                                      .map(|(i, _)| i).unwrap_or_else(|| self.text.len());
+                    // A byte offset between glyphs: never between a letter and its marks.
+                    self.cursor = self.index_from_position(center, &mut context.fonts);
                     self.send_word(hub);
                     rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
                 }
@@ -331,7 +331,7 @@ impl View for InputField {
         let dy = (self.rect.height() as i32 - x_height) / 2;
         let pt = pt!(self.rect.min.x + padding, self.rect.max.y - dy);
         
-        let mut index = char_position(&self.text, self.cursor).unwrap_or_else(|| self.text.chars().count());
+        let mut index = plan.glyphs_before(self.cursor);
         let lower_index = font.crop_around(&mut plan, index, max_width);
 
         font.render(fb, foreground, &plan, pt);
@@ -344,7 +344,7 @@ impl View for InputField {
             index += 1;
         }
 
-        let mut dx = plan.total_advance(index - lower_index);
+        let mut dx = plan.total_advance(index.saturating_sub(lower_index));
 
         let (small_dy, big_dy) = halves(self.rect.height() as i32 - cursor_height);
 
@@ -386,5 +386,19 @@ impl View for InputField {
 
     fn id(&self) -> Id {
         self.id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::word_boundary;
+    use crate::geom::LinearDir;
+
+    #[test]
+    fn word_boundaries_past_multibyte_punctuation() {
+        let text = "a—«bé» c";
+        // From the dash (3 bytes) forward: no slicing inside it.
+        assert_eq!(word_boundary(text, 1, LinearDir::Forward), "a—«bé".len());
+        assert_eq!(word_boundary(text, text.len(), LinearDir::Backward), "a—«bé» ".len());
     }
 }

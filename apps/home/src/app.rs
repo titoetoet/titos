@@ -581,8 +581,10 @@ pub fn run() -> Result<(), Error> {
             Event::CheckBattery => {
                 schedule_task(TaskId::CheckBattery, Event::CheckBattery,
                               BATTERY_REFRESH_INTERVAL, &tx, &mut tasks);
+                // Charging: never turned off for a low battery.
+                let plugged = context.battery.status().is_ok_and(|v| v.first().is_some_and(|s| s.is_wired()));
                 if let Ok(v) = context.battery.capacity().map(|v| v[0]) {
-                    if v < context.settings.battery.power_off {
+                    if v < context.settings.battery.power_off && !plugged {
                         power_off(view.as_mut(), &mut history, &mut updating, &mut context);
                         exit_status = ExitStatus::PowerOff;
                         break;
@@ -763,10 +765,17 @@ pub fn run() -> Result<(), Error> {
                     view = next_view;
                 }
             },
-            // Titos: the reader's Next and the article it waits for, for Home below it.
-            Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..)) if !view.is::<Home>() => {
+            // Titos: the reader's Next and the article it waits for, for Home below it; and the
+            // feeds' update, finished while a reader was open (else stuck on "Updating…").
+            Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..) |
+                        HomeAction::FeedFetched(..) | HomeAction::FeedsDone { .. } |
+                        HomeAction::FeedThumbs | HomeAction::ArticlesPrefetched |
+                        HomeAction::ArticleRead(..)) if !view.is::<Home>() => {
                 if let Some(entry) = history.get_mut(0).filter(|entry| entry.view.is::<Home>()) {
                     entry.view.handle_event(&evt, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), &mut context);
+                } else if let Event::Home(HomeAction::ArticleRead(ref id)) = evt {
+                    // No Home with a store of its own: nothing to save over.
+                    home::view::home::mark_article_read(id);
                 }
             },
             Event::Back => {

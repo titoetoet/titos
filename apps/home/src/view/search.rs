@@ -475,14 +475,13 @@ impl SearchView {
                 }
             },
             Target::Article(ref id) => {
-                let mut store = FeedStore::load();
+                let store = FeedStore::load();
                 let Some(item) = store.item(id) else { return };
                 let html = article_html(item, &store.source(item));
+                // Marked read by Home, in its own store: saving this one would undo what Home
+                // saves meanwhile, and Home's would undo this.
                 if !item.read {
-                    if let Some(item) = store.item_mut(id) {
-                        item.read = true;
-                    }
-                    store.save_items();
+                    hub.send(Event::Home(crate::view::home::Action::ArticleRead(id.clone()))).ok();
                 }
                 hub.send(Event::OpenHtml(html, None)).ok();
             },

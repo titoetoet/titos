@@ -125,7 +125,9 @@ pub struct Reader {
     children: Vec<Box<dyn View>>,
     doc: Arc<Mutex<Box<dyn Book>>>,
     cache: BTreeMap<usize, Resource>,                // Cached page pixmaps.
+    unrendered: FxHashSet<usize>,                    // Titos: the blank ones of `cache`, failed.
     prefetch: Arc<AtomicUsize>,                      // Bumped on each update: older prefetches stop.
+    epoch: usize,                                    // Titos: the layout's, new when the cache is cleared.
     chunks: Vec<RenderChunk>,                        // Chunks of pages being rendered.
     text: FxHashMap<usize, Vec<Word>>,               // Words of the current chunks.
     annotations: FxHashMap<usize, Vec<Annotation>>,  // Annotations for the current chunks.
@@ -238,6 +240,8 @@ struct RenderChunk {
 
 #[derive(Debug)]
 struct Search {
+    /// Titos: what its results are sent with, told from an earlier search's.
+    id: usize,
     query: String,
     highlights: BTreeMap<usize, Vec<Vec<Boundary>>>,
     running: Arc<AtomicBool>,
@@ -245,9 +249,17 @@ struct Search {
     results_count: usize,
 }
 
+// Titos: searches' and layouts' ids, across readers.
+static IDS: AtomicUsize = AtomicUsize::new(1);
+
+fn next_id() -> usize {
+    IDS.fetch_add(1, AtomicOrdering::Relaxed)
+}
+
 impl Default for Search {
     fn default() -> Self {
         Search {
+            id: next_id(),
             query: String::new(),
             highlights: BTreeMap::new(),
             running: Arc::new(AtomicBool::new(true)),
@@ -376,7 +388,9 @@ impl Reader {
                 children: Vec::new(),
                 doc: Arc::new(Mutex::new(doc)),
                 cache: BTreeMap::new(),
+                unrendered: FxHashSet::default(),
                 prefetch: Arc::new(AtomicUsize::new(0)),
+                epoch: next_id(),
                 chunks: Vec::new(),
                 text: FxHashMap::default(),
                 annotations: FxHashMap::default(),
@@ -487,7 +501,9 @@ impl Reader {
             children: Vec::new(),
             doc: Arc::new(Mutex::new(doc)),
             cache: BTreeMap::new(),
+            unrendered: FxHashSet::default(),
             prefetch: Arc::new(AtomicUsize::new(0)),
+            epoch: next_id(),
             chunks: Vec::new(),
             text: FxHashMap::default(),
             annotations: FxHashMap::default(),
@@ -529,6 +545,7 @@ impl Reader {
     }
 
     fn load_pixmap(&mut self, location: usize) {
+        self.drop_unrendered(location);
         if self.cache.contains_key(&location) {
             return;
         }
@@ -540,14 +557,30 @@ impl Reader {
         self.store_pixmap(location, pixmap, dims);
     }
 
+    // Titos: no page kept, and none rendered before arrives later (`Event::StorePixmap`).
+    fn clear_cache(&mut self) {
+        self.cache.clear();
+        self.unrendered.clear();
+        self.epoch = next_id();
+    }
+
+    // Titos: a page whose rendering failed is shown blank, and tried again next time.
+    fn drop_unrendered(&mut self, location: usize) {
+        if self.unrendered.remove(&location) {
+            self.cache.remove(&location);
+        }
+    }
+
     // A page's pixmap in the cache, whole.
     fn store_pixmap(&mut self, location: usize, pixmap: Option<Pixmap>, dims: (f32, f32)) {
         // Pages are laid out at the screen's size.
         let scale = 1.0;
         if let Some(pixmap) = pixmap {
             let frame = pixmap.rect();
+            self.unrendered.remove(&location);
             self.cache.insert(location, Resource { pixmap, frame, scale });
         } else {
+            self.unrendered.insert(location);
             let width = (dims.0 as f32 * scale).max(1.0) as u32;
             let height = (dims.1 as f32 * scale).max(1.0) as u32;
             let pixmap = Pixmap::empty(width, height, CURRENT_DEVICE.color_samples());
@@ -714,14 +747,24 @@ impl Reader {
         }
 
         let current_page = self.current_page;
-        let loc = {
+        let (loc, failed) = {
             let step = match dir {
                 CycleDir::Previous => Step::Previous(current_page),
                 CycleDir::Next => Step::Next(current_page),
             };
             let mut doc = self.doc.lock().unwrap();
-            step.resolve(doc.as_mut())
+            let loc = step.resolve(doc.as_mut());
+            (loc, doc.failed())
         };
+        // Titos: no page because the book couldn't be read: not its end (no "finished", which
+        // would reopen it at the start). The page stays, the next try may work.
+        if failed && loc.is_none_or(|l| l == current_page) {
+            eprintln!("Reader: no {:?} page, the book couldn't be read.", dir);
+            let notif = Notification::new("Can't read this part of the book. Try again.".to_string(),
+                                          hub, rq, context);
+            self.children.push(Box::new(notif) as Box<dyn View>);
+            return;
+        }
         match loc {
             Some(location) if location != current_page => {
                 if let Some(ref mut s) = self.search {
@@ -1140,7 +1183,7 @@ impl Reader {
                 }
                 // Only the glyphs change: the pages are painted again, not laid out.
                 self.doc.lock().unwrap().set_layout(&self.layout(context));
-                self.cache.clear();
+                self.clear_cache();
                 self.update(None, hub, rq, context);
                 self.update_reading_settings(rq, context);
             },
@@ -1206,7 +1249,7 @@ impl Reader {
         }
         context.settings.reader.ignore_document_css = !enabled;
         self.relayout(context);
-        self.cache.clear();
+        self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_reading_settings(rq, context);
@@ -1241,7 +1284,7 @@ impl Reader {
         }
         self.relayout(context);
         self.update_tone();
-        self.cache.clear();
+        self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_reading_settings(rq, context);
@@ -1288,8 +1331,8 @@ impl Reader {
                 }
                 for annot in annotations {
                     let [start, end] = annot.selection;
-                    if (start >= words[0].pos && start <= words[words.len()-1].pos) ||
-                       (end >= words[0].pos && end <= words[words.len()-1].pos) {
+                    // Titos: overlapping the page, also from a page before to one after.
+                    if start <= words[words.len()-1].pos && end >= words[0].pos {
                         self.annotations.entry(chunk.location)
                             .or_insert_with(Vec::new)
                             .push(annot.clone());
@@ -1365,6 +1408,7 @@ impl Reader {
             // them useless: they stop.
             let generation = self.prefetch.fetch_add(1, AtomicOrdering::SeqCst) + 1;
             let prefetch = self.prefetch.clone();
+            let epoch = self.epoch;
             let cached: Vec<usize> = self.cache.keys().copied().collect();
             let doc = self.doc.clone();
             let hub = hub.clone();
@@ -1381,7 +1425,7 @@ impl Reader {
                         continue;
                     }
                     if let Some(pixmap) = doc.render_page(location, CURRENT_DEVICE.color_samples()) {
-                        hub.send(Event::StorePixmap(location, Arc::new(Mutex::new(Some(pixmap))))).ok();
+                        hub.send(Event::StorePixmap(epoch, location, Arc::new(Mutex::new(Some(pixmap))))).ok();
                     }
                 }
             });
@@ -1397,6 +1441,7 @@ impl Reader {
         let hub2 = hub.clone();
         let doc2 = Arc::clone(&self.doc);
         let running = Arc::clone(&s.running);
+        let id = s.id;
         let current_page = self.current_page;
         let search_direction = self.search_direction;
         let ws = word_separator(&self.info.language);
@@ -1404,6 +1449,8 @@ impl Reader {
         thread::spawn(move || {
             let mut loc = Step::At(current_page);
             let mut started = false;
+            // Titos: around once, no more: a book whose pages can't be found no longer loops.
+            let mut wrapped = false;
 
             loop {
                 if !running.load(AtomicOrdering::Relaxed) {
@@ -1438,7 +1485,7 @@ impl Reader {
                                 for (_, rect) in rects.range(*first .. m.end()) {
                                     match_rects.push(*rect);
                                 }
-                                hub2.send(Event::SearchResult(location, match_rects)).ok();
+                                hub2.send(Event::SearchResult(id, location, match_rects)).ok();
                             }
                         }
                     }
@@ -1447,6 +1494,10 @@ impl Reader {
                         LinearDir::Backward => Step::Previous(location),
                     };
                 } else {
+                    if wrapped || doc.failed() {
+                        break;
+                    }
+                    wrapped = true;
                     loc = match search_direction {
                         LinearDir::Forward => Step::At(0),
                         LinearDir::Backward => Step::At(doc.end().saturating_sub(1)),
@@ -1457,7 +1508,7 @@ impl Reader {
             }
 
             running.store(false, AtomicOrdering::Relaxed);
-            hub2.send(Event::EndOfSearch).ok();
+            hub2.send(Event::EndOfSearch(id)).ok();
         });
 
         if self.search.is_some() {
@@ -2229,7 +2280,7 @@ impl Reader {
         }
         self.relayout(context);
         self.text.clear();
-        self.cache.clear();
+        self.clear_cache();
         self.update(Some(UpdateMode::Full), hub, rq, context);
         self.update_bottom_bar(rq);
     }
@@ -2325,7 +2376,7 @@ impl Reader {
 
         self.relayout(context);
 
-        self.cache.clear();
+        self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_reading_settings(rq, context);
@@ -2343,7 +2394,7 @@ impl Reader {
 
         self.relayout(context);
 
-        self.cache.clear();
+        self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_reading_settings(rq, context);
@@ -2361,7 +2412,7 @@ impl Reader {
 
         self.relayout(context);
 
-        self.cache.clear();
+        self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_reading_settings(rq, context);
@@ -2379,7 +2430,7 @@ impl Reader {
 
         self.relayout(context);
 
-        self.cache.clear();
+        self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
         self.update_reading_settings(rq, context);
@@ -2397,7 +2448,7 @@ impl Reader {
         self.relayout(context);
 
         self.text.clear();
-        self.cache.clear();
+        self.clear_cache();
         self.update(None, hub, rq, context);
         self.update_reading_settings(rq, context);
         self.update_bottom_bar(rq);
@@ -2520,6 +2571,15 @@ impl Reader {
                 None
             }
         })
+    }
+
+    /// Titos: the selection taken away, with its text, read before: once taken, the words of
+    /// the pages it was carried across (`kept`) are gone with it.
+    fn take_selection(&mut self) -> Option<([Pos; 2], Option<String>)> {
+        let sel = self.selection.as_ref().map(|s| [s.start, s.end])?;
+        let text = self.text_excerpt(sel);
+        self.selection = None;
+        Some((sel, text))
     }
 
     fn text_excerpt(&self, sel: [Pos; 2]) -> Option<String> {
@@ -2692,13 +2752,12 @@ impl Reader {
     }
 
     fn explain_selection(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        let Some(sel) = self.selection.take() else { return };
-        let sel = [sel.start, sel.end];
+        let Some((sel, excerpt)) = self.take_selection() else { return };
         let rect = self.text_rect(sel);
         if let Some(rect) = rect {
             rq.add(RenderData::new(self.id, rect, UpdateMode::Partial));
         }
-        let Some(text) = self.text_excerpt(sel) else { return };
+        let Some(text) = excerpt else { return };
         let selection = text.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
         if selection.is_empty() {
             return;
@@ -2783,12 +2842,11 @@ impl Reader {
     // Titos: appends the selection to the book's note in Notes (one note per book, or per feed
     // article), with the chapter, the page and the date (see `crate::crossapp`).
     fn send_selection_to_notes(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        let Some(sel) = self.selection.take() else { return };
-        let sel = [sel.start, sel.end];
+        let Some((sel, text)) = self.take_selection() else { return };
         if let Some(rect) = self.text_rect(sel) {
             rq.add(RenderData::new(self.id, rect, UpdateMode::Partial));
         }
-        let Some(text) = self.text_excerpt(sel) else { return };
+        let Some(text) = text else { return };
         let (chapter, progress, _) = self.chrome_info();
         let page = if progress.pages_count == 0 {
             String::new()
@@ -3614,8 +3672,12 @@ impl Reader {
                 }
                 true
             },
-            Event::StorePixmap(location, ref pixmap) => {
+            Event::StorePixmap(epoch, location, ref pixmap) => {
                 let pixmap = pixmap.lock().unwrap().take();
+                // Titos: rendered in another layout (font, rotation…) or for another book.
+                if epoch != self.epoch {
+                    return true;
+                }
                 if pixmap.is_some() && !self.cache.contains_key(&location) {
                     self.store_pixmap(location, pixmap, (0.0, 0.0));
                 }
@@ -3640,6 +3702,8 @@ impl Reader {
                         } else if let Some(percent) = text.strip_suffix('%') {
                             if let Ok(number) = percent.parse::<f64>() {
                                 let location = (number.max(0.0).min(100.0) / 100.0 * self.pages_count as f64).round() as usize;
+                                // Titos: 100% is the last page, the end itself isn't one.
+                                let location = location.min(self.pages_count.saturating_sub(1));
                                 self.go_to_page(location, true, hub, rq, context);
                             }
                         } else if let Ok(number) = caps[2].parse::<f64>() {
@@ -3676,10 +3740,8 @@ impl Reader {
                 true
             },
             Event::Submit(ViewId::EditNoteInput, ref note) => {
-                let selection = self.selection.take().map(|sel| [sel.start, sel.end]);
-
-                if let Some(sel) = selection {
-                    let text = self.text_excerpt(sel).unwrap();
+                if let Some((sel, text)) = self.take_selection() {
+                    let text = text.unwrap_or_default();
                     if let Some(r) = self.info.reader.as_mut() {
                         r.annotations.push(Annotation {
                             selection: sel,
@@ -3869,8 +3931,8 @@ impl Reader {
                 self.toggle_search_bar(true, hub, rq, context);
                 true
             },
-            Event::SearchResult(location, ref rects) => {
-                if self.search.is_none() {
+            Event::SearchResult(id, location, ref rects) => {
+                if self.search.as_ref().is_none_or(|s| s.id != id) {
                     return true;
                 }
 
@@ -3898,7 +3960,10 @@ impl Reader {
 
                 true
             },
-            Event::EndOfSearch => {
+            Event::EndOfSearch(id) => {
+                if self.search.as_ref().is_some_and(|s| s.id != id) {
+                    return true;
+                }
                 let results_count = self.search.as_ref().map(|s| s.results_count)
                                         .unwrap_or(usize::MAX);
                 if results_count == 0 {
@@ -3966,18 +4031,18 @@ impl Reader {
                 true
             },
             Event::Select(EntryId::HighlightSelection) => {
-                if let Some(sel) = self.selection.take() {
-                    let text = self.text_excerpt([sel.start, sel.end]).unwrap();
+                if let Some((sel, text)) = self.take_selection() {
+                    let text = text.unwrap_or_default();
                     if let Some(r) = self.info.reader.as_mut() {
                         r.annotations.push(Annotation {
-                            selection: [sel.start, sel.end],
+                            selection: sel,
                             note: String::new(),
                             text,
                             modified: Local::now().naive_local(),
                         });
                         self.marks_changed = true;
                     }
-                    if let Some(rect) = self.text_rect([sel.start, sel.end]) {
+                    if let Some(rect) = self.text_rect(sel) {
                         rq.add(RenderData::new(self.id, rect, UpdateMode::Gui));
                     }
                     self.update_annotations();
@@ -4400,7 +4465,8 @@ impl View for Reader {
                 self.children[1].resize(separator_rect, hub, rq, context);
             } else if self.children[0].is::<Filler>() {
                 let mut index = 1;
-                if self.children[index].is::<SearchBar>() {
+                // Titos: the keyboard may be hidden, the search bar still there: no child after.
+                if self.children.get(index).is_some_and(|c| c.is::<SearchBar>()) {
                     let sb_rect = rect![rect.min.x,
                                         rect.max.y - (3 * big_height + 2 * small_height) as i32 + big_thickness,
                                         rect.max.x,
@@ -4411,7 +4477,7 @@ impl View for Reader {
                                                   hub, rq, context);
                     index += 2;
                 }
-                if self.children[index].is::<Keyboard>() {
+                if self.children.get(index).is_some_and(|c| c.is::<Keyboard>()) {
                     let kb_rect = rect![rect.min.x,
                                         rect.max.y - (small_height + 3 * big_height) as i32 + big_thickness,
                                         rect.max.x,
@@ -4426,7 +4492,7 @@ impl View for Reader {
                                                   hub, rq, context);
                     index += 2;
                 }
-                floating_layer_start = index;
+                floating_layer_start = index.min(self.children.len());
             }
 
             if let Some(mut index) = locate::<BottomBar>(self) {
@@ -4478,7 +4544,7 @@ impl View for Reader {
         self.relayout(context);
         self.text.clear();
 
-        self.cache.clear();
+        self.clear_cache();
         // The pages changed: the drawer's page numbers too.
         if let Some(index) = locate::<ContentsDrawer>(self) {
             let contents = self.contents();

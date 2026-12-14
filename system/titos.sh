@@ -93,14 +93,41 @@ for items in ./.deploy-items ../*/.deploy-items ; do
 		flock -n 9 || exit 0
 		log=$PWD/info.log
 		cd "$d" || exit 0
+		ok=1
 		while read -r p ; do
-			[ -n "$p" ] && [ -e ".deploy-old/$p" ] || continue
-			rm -rf "./$p" && mv ".deploy-old/$p" "$p" && echo "--- restored $d/$p (install cut off)" >> "$log"
+			[ -n "$p" ] && { [ -e ".deploy-old/$p" ] || [ -L ".deploy-old/$p" ] ; } || continue
+			if rm -rf "./$p" && mv ".deploy-old/$p" "$p" ; then
+				echo "--- restored $d/$p (install cut off)" >> "$log"
+			else
+				ok=0
+				echo "--- can't restore $d/$p (install cut off)" >> "$log"
+			fi
 		done < .deploy-items
-		rm -rf .deploy-items .deploy-old .deploy-new .deploy-stage
+		# What couldn't be put back stays for the next try.
+		[ $ok = 1 ] && rm -rf .deploy-items .deploy-old .deploy-new .deploy-stage
 	) 9> /tmp/kindle-deploy.lock
 done
 rm -rf .update-stage .update-stage.titos
+
+# An update cut off between its folders (Titos installed, an app not yet): the ones it
+# installed go back too (scripts/install-update.sh), so Titos and the apps are one version.
+if [ -f .update-installing ] ; then
+	echo "--- update cut off: putting back the previous version $(date)" >> info.log
+	if ! [ -f .prev/.items ] ; then
+		# Cut off before Titos' folder was swapped: put back above, the rest untouched.
+		rm -f .update-installing
+		echo update-failed > /tmp/titos_update_result
+	elif cp scripts/rollback.sh /tmp/titos-rollback.sh 2> /dev/null && sh /tmp/titos-rollback.sh "$PWD" >> info.log 2>&1 ; then
+		rm -f .update-installing
+		echo "--- update failed: still $(cat VERSION 2> /dev/null)" >> info.log
+		echo update-failed > /tmp/titos_update_result
+	else
+		# Kept: the next start tries again.
+		echo "--- update failed, not all put back: $(cat VERSION 2> /dev/null)" >> info.log
+		echo update-broken > /tmp/titos_update_result
+	fi
+	rm -f /tmp/titos-rollback.sh
+fi
 
 # A progress bar while the Amazon UI stops and Titos starts (/mnt/us/custom/progress.sh):
 # without it the Amazon UI just sits there frozen. Its last stage is a handover: Titos drawing
@@ -337,7 +364,8 @@ restart_script() {
 	exec sh ./titos.sh
 }
 
-# What Titos shows once it starts again: "updated", "update-failed", "rolled-back VERSION".
+# What Titos shows once it starts again: "updated", "update-failed", "update-broken",
+# "rolled-back VERSION".
 result() {
 	echo "$*" > /tmp/titos_update_result
 }
@@ -351,8 +379,12 @@ install_update() {
 	rm -f /tmp/titos_update
 	echo "--- update $PKG ($UNPACKED KB) from $(cat VERSION 2> /dev/null) $(date)" >> info.log
 	# A copy: it replaces scripts/ while it runs.
-	if [ -f "$PKG" ] && cp scripts/install-update.sh /tmp/titos-install-update.sh 2> /dev/null &&
-		sh /tmp/titos-install-update.sh "$PWD" "$PKG" "$UNPACKED" >> info.log 2>&1 ; then
+	status=1
+	if [ -f "$PKG" ] && cp scripts/install-update.sh /tmp/titos-install-update.sh 2> /dev/null ; then
+		status=0
+		sh /tmp/titos-install-update.sh "$PWD" "$PKG" "$UNPACKED" >> info.log 2>&1 || status=$?
+	fi
+	if [ "$status" = 0 ] ; then
 		rm -f "$PKG" /tmp/titos-install-update.sh
 		# The new version's own clean-up, then the hard links across the apps again (in the
 		# background: the new Titos can start meanwhile).
@@ -365,6 +397,12 @@ install_update() {
 		restart_script
 	fi
 	rm -f /tmp/titos-install-update.sh
+	if [ "$status" = 3 ] ; then
+		# Not all put back: said so, rather than "unchanged".
+		echo "--- update failed, not all put back: $(cat VERSION 2> /dev/null)" >> info.log
+		result update-broken
+		return
+	fi
 	echo "--- update failed: still $(cat VERSION 2> /dev/null)" >> info.log
 	result update-failed
 }

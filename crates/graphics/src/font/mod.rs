@@ -1173,6 +1173,9 @@ impl Font {
         }
 
         let len = render_plan.glyphs.len();
+        // `index` counts characters: with combining marks (decomposed Vietnamese), there are
+        // fewer glyphs than that.
+        let index = index.min(len);
         let mut width = 0;
         let mut polarity = 0;
         let mut upper_index = index;
@@ -1196,13 +1199,16 @@ impl Font {
                     width = next_width;
                 }
                 lower_index -= 1;
+            } else {
+                // Every glyph taken (the plan's width was more than their advances): done.
+                break;
             }
             polarity += 1;
         }
 
         if upper_index < len {
             width += self.ellipsis.width;
-            upper_index -= 1;
+            upper_index = upper_index.saturating_sub(1);
             while width > max_width && upper_index > (lower_index.max(0) as usize) {
                 width -= render_plan.glyphs[upper_index].advance.x;
                 upper_index -= 1;
@@ -1388,6 +1394,19 @@ impl Default for RenderPlan {
 }
 
 impl RenderPlan {
+    /// Titos: how many glyphs come before the byte `offset` of the text (the cursor's place in
+    /// glyphs, for `crop_around`). A letter and its combining marks can be one glyph: counting
+    /// characters gives more than there are.
+    pub fn glyphs_before(&self, offset: usize) -> usize {
+        self.glyphs.iter().take_while(|g| g.cluster < offset).count()
+    }
+
+    /// Titos: the byte offset of the text where glyph `index` starts (the text's length past
+    /// the last): never inside a letter and its marks.
+    pub fn glyph_offset(&self, index: usize, text_len: usize) -> usize {
+        self.glyphs.get(index).map_or(text_len, |g| g.cluster)
+    }
+
     /// Titos: the x of each character boundary of `text` (the text this plan was made of):
     /// `chars + 1` values, from 0 to the width. Measures any prefix without shaping again.
     pub fn char_offsets(&self, text: &str) -> Vec<i32> {

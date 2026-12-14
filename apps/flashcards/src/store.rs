@@ -336,7 +336,14 @@ pub fn is_deck_file(path: &Path) -> bool {
 impl Store {
     pub fn new(dir: &Path) -> Result<Store, Error> {
         fs::create_dir_all(dir).with_context(|| format!("can't create {}", dir.display()))?;
-        let log = fs::read(dir.join(LOG_FILE)).unwrap_or_default();
+        // Unreadable (an I/O error): not taken as no answers, which would save a schedule that
+        // has none of them and replay them all once the log reads again.
+        let log_path = dir.join(LOG_FILE);
+        let log = match fs::read(&log_path) {
+            Ok(log) => log,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(Error::new(e).context(format!("can't read {}", log_path.display()))),
+        };
         let schedule_path = dir.join(SCHEDULE_FILE);
         let mut schedule_locked = false;
         let (states, applied) = match fs::read(&schedule_path) {
@@ -409,6 +416,17 @@ impl Store {
         } else if let Some(rating) = rating_of(line.rating) {
             let _ = self.apply(&key, rating, line.time);
         }
+    }
+
+    /// Names that more than one deck file has (`Words.tsv` and `Words.txt`): the progress goes by
+    /// name, so those decks share theirs. Said, not fixed: which file the progress was for, only
+    /// whoever made them knows.
+    pub fn same_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.decks.iter().map(|d| d.name.clone()).collect();
+        names.sort();
+        let mut same: Vec<String> = names.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0].clone()).collect();
+        same.dedup();
+        same
     }
 
     /// Reads the deck files again.
@@ -730,15 +748,22 @@ impl Store {
         if cards == 0 {
             return Err(ui::anyhow::anyhow!("no cards (front<TAB>back) in {}", path.display()));
         }
-        let stem = path.file_stem().map_or_else(|| "Deck".to_string(), |s| s.to_string_lossy().into_owned());
+        // Not a hidden name: the decks' list leaves those out.
+        let stem = path.file_stem().map(|s| s.to_string_lossy().trim_start_matches('.').to_string())
+                       .filter(|s| !s.is_empty()).unwrap_or_else(|| "Deck".to_string());
         let mut name = stem.clone();
         let mut n = 2;
         while self.dir.join(format!("{}.tsv", name)).exists() || self.dir.join(format!("{}.txt", name)).exists() {
             name = format!("{} {}", stem, n);
             n += 1;
         }
-        fs::write(self.dir.join(format!("{}.tsv", name)), &text)?;
+        // Whole or not at all: a deck cut short would look imported.
+        write_atomic(&self.dir.join(format!("{}.tsv", name)), &text)
+            .with_context(|| format!("can't copy {} into the decks", path.display()))?;
         self.reload();
+        if !self.decks.iter().any(|d| d.name == name) {
+            return Err(ui::anyhow::anyhow!("{} was copied but can't be read back", path.display()));
+        }
         Ok((name, cards))
     }
 }
@@ -1079,6 +1104,23 @@ mod tests {
         assert_eq!(store.import(&src).unwrap(), ("Vocab".to_string(), 1));
         assert_eq!(store.import(&src).unwrap(), ("Vocab 2".to_string(), 1));
         assert_eq!(store.decks.len(), 2);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    /// A hidden file's deck shows (not "imported" and nowhere to be seen); two files with one
+    /// name are said to share their progress.
+    #[test]
+    fn hidden_and_same_named_decks() {
+        let dir = temp_dir("import-hidden");
+        let src = temp_dir("import-hidden-src").join(".Words.tsv");
+        fs::write(&src, "a\tb\n").unwrap();
+        let mut store = Store::new(&dir).unwrap();
+        assert_eq!(store.import(&src).unwrap(), ("Words".to_string(), 1));
+        assert!(store.decks.iter().any(|d| d.name == "Words"));
+        assert!(store.same_names().is_empty());
+        fs::write(dir.join("Words.txt"), "c\td\n").unwrap();
+        store.reload();
+        assert_eq!(store.same_names(), vec!["Words".to_string()]);
         fs::remove_dir_all(dir).ok();
     }
 

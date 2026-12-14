@@ -3,7 +3,7 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use anyhow::{Error, Context};
+use anyhow::{Error, Context, format_err};
 use super::{Battery, Status};
 
 // (capacity, charging status), the first whose files exist.
@@ -41,7 +41,9 @@ impl Battery for KindleBattery {
     fn capacity(&mut self) -> Result<Vec<f32>, Error> {
         let value = read_value(&mut self.capacity)?;
         // The fuel gauge reports more than 100 (e.g. 111) when full and still charging.
-        Ok(vec![value.parse::<f32>().unwrap_or(0.0).clamp(0.0, 100.0)])
+        // Something else than a number: unknown, not empty (Titos turns the Kindle off below a few %).
+        let level = value.parse::<f32>().map_err(|_| format_err!("unexpected battery capacity: {:?}", value))?;
+        Ok(vec![level.clamp(0.0, 100.0)])
     }
 
     fn status(&mut self) -> Result<Vec<Status>, Error> {

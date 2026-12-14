@@ -137,6 +137,8 @@ pub struct Ready {
 pub enum Outcome {
     Updated,
     Failed,
+    /// It failed, and what it had installed couldn't all be put back.
+    Broken,
     /// The version that was put back from.
     RolledBack { version: String, build: u32 },
 }
@@ -434,6 +436,7 @@ fn parse_outcome(text: &str) -> Option<Outcome> {
     match words.next()? {
         "updated" => Some(Outcome::Updated),
         "update-failed" => Some(Outcome::Failed),
+        "update-broken" => Some(Outcome::Broken),
         "rolled-back" => Some(Outcome::RolledBack {
             version: words.next().unwrap_or("?").to_string(),
             build: words.next().and_then(|b| b.parse().ok()).unwrap_or(0),
@@ -463,6 +466,7 @@ pub fn outcome_message(o: &Outcome) -> String {
     match o {
         Outcome::Updated => format!("Updated: {}.", version::describe()),
         Outcome::Failed => "The update couldn't be installed: Titos is unchanged (see info.log).".to_string(),
+        Outcome::Broken => "The update failed and couldn't all be undone: install it again, or see info.log.".to_string(),
         Outcome::RolledBack { version, .. } => format!("Titos {} is gone: back to {}.", version, version::describe()),
     }
 }
@@ -540,8 +544,9 @@ impl Updater {
     /// is what .deploy-items is for, but better not).
     fn battery_low(context: &mut Context) -> bool {
         let plugged = context.battery.status().is_ok_and(|v| v.first().is_some_and(|s| s.is_wired()));
-        let level = context.battery.capacity().ok().and_then(|v| v.first().copied()).unwrap_or(100.0);
-        !plugged && level < MIN_BATTERY
+        // Unknown: low, unless it's plugged in.
+        let level = context.battery.capacity().ok().and_then(|v| v.first().copied());
+        !plugged && level.is_none_or(|level| level < MIN_BATTERY)
     }
 
     pub fn handle(&mut self, evt: &Event, hub: &Hub, view: &mut dyn View, rq: &mut RenderQueue, context: &mut Context) -> bool {
@@ -766,6 +771,7 @@ mod tests {
     fn outcomes() {
         assert_eq!(parse_outcome("updated\n"), Some(Outcome::Updated));
         assert_eq!(parse_outcome("update-failed"), Some(Outcome::Failed));
+        assert_eq!(parse_outcome("update-broken"), Some(Outcome::Broken));
         assert_eq!(parse_outcome("rolled-back 0.2.0 12 abc\n"),
                    Some(Outcome::RolledBack { version: "0.2.0".to_string(), build: 12 }));
         assert_eq!(parse_outcome(""), None);

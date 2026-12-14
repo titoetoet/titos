@@ -139,10 +139,20 @@ rollback() {
 	# Trả lại hết những gì trả được: một lệnh hỏng ở đây không được dừng việc trả các mục sau
 	# (set -e sẽ thoát ngay, để lại bản cài thiếu mục).
 	set +e
+	bad=""
 	for p in $swapped; do
-		rm -rf "${APP:?}/$p"
-		if [ -e "$OLD/$p" ]; then mv "$OLD/$p" "$APP/$p"; fi
+		if [ -e "$OLD/$p" ] || [ -L "$OLD/$p" ]; then
+			rm -rf "${APP:?}/$p"
+			mv "$OLD/$p" "$APP/$p" || bad="$bad $p"
+		fi
 	done
+	if [ -n "$bad" ]; then
+		# .deploy-items và .deploy-old ở lại: lần deploy sau (hay titos.sh khi khởi động) trả nốt.
+		echo "Đổi sang bản mới lỗi ở $1, và không trả lại được bản cũ của:$bad. $NAME có thể thiếu mục." >&2
+		trap - EXIT
+		rm -rf "$STAGE"
+		exit 3
+	fi
 	rm -f "$ITEMS"
 	echo "Đổi sang bản mới lỗi ở $1: đã trả lại bản cũ." >&2
 	exit 1
@@ -155,14 +165,16 @@ for p in $items; do
 	swapped="$swapped $p"
 	mv "$NEW/$p" "$APP/$p" || rollback "$p"
 done
-rm -f "$ITEMS"
 if [ -n "$KEEP" ]; then
 	# .items: "o MỤC" có bản cũ trong $KEEP, "n MỤC" mới có từ bản này (trả lại = xóa nó).
+	# Trước khi bỏ $ITEMS: bị ngắt lúc nào cũng còn một trong hai để trả lại bản cũ.
 	mkdir -p "$OLD"
 	for p in $items; do
 		if [ -e "$OLD/$p" ] || [ -L "$OLD/$p" ]; then echo "o $p"; else echo "n $p"; fi
 	done > "$OLD/.items"
+	sync
 	mv "$OLD" "$KEEP"
+	rm -f "$ITEMS"
 	# File cũ giống hệt file mới (font, thư viện…): cùng một inode, chỉ file đã đổi tốn chỗ.
 	(cd "$KEEP" && find . -type f ! -name .items) | while read -r f; do
 		f=${f#./}
@@ -170,5 +182,6 @@ if [ -n "$KEEP" ]; then
 	done
 	echo "Giữ bản cũ ở $KEEP."
 fi
+rm -f "$ITEMS"
 rm -rf "$OLD" "$NEW"
 echo "Đã cài vào $APP."

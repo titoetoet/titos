@@ -14,6 +14,7 @@ fn main() -> Result<(), Error> {
         let dir = decks_dir("flashcards-data");
         println!("Flashcards in {}.", dir.display());
         let mut app = FlashApp::new(Store::new(&dir)?, &dir.join("documents"), context);
+        app.warn_same_names(hub);
         // `--import <path>`: File Manager handed a deck over (`ui::handoff`).
         if let Some(path) = ui::handoff::arg_value(&std::env::args().skip(1).collect::<Vec<_>>(), "--import") {
             app.import_at_start(&path, hub);

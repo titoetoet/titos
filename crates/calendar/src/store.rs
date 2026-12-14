@@ -93,6 +93,8 @@ impl Default for StoreFile {
 pub struct Store {
     pub path: PathBuf,
     pub file: StoreFile,
+    /// Why the file at `path` couldn't be read: `save` then refuses to replace it.
+    unreadable: Option<String>,
 }
 
 impl Store {
@@ -103,15 +105,34 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => StoreFile::default(),
             Err(e) => return Err(Error::new(e).context(format!("can't read {}", path.display()))),
         };
-        Ok(Store { path: path.to_path_buf(), file })
+        Ok(Store { path: path.to_path_buf(), file, unreadable: None })
     }
 
     /// An empty store that saves to `path`.
     pub fn empty(path: &Path) -> Store {
-        Store { path: path.to_path_buf(), file: StoreFile::default() }
+        Store { path: path.to_path_buf(), file: StoreFile::default(), unreadable: None }
+    }
+
+    /// The store at `path`, or, when the file is there but can't be read (an I/O error, bad
+    /// JSON), an empty store that won't save over it: the events stay in the file for another
+    /// try or for rescue.
+    pub fn open_or_keep(path: &Path) -> Store {
+        Store::open(path).unwrap_or_else(|e| {
+            let why = format!("{:#}", e);
+            eprintln!("Can't read the calendar: {}.", why);
+            Store { path: path.to_path_buf(), file: StoreFile::default(), unreadable: Some(why) }
+        })
+    }
+
+    /// Why the calendar's file couldn't be read, if it couldn't.
+    pub fn unreadable(&self) -> Option<&str> {
+        self.unreadable.as_deref()
     }
 
     pub fn save(&self) -> Result<(), Error> {
+        if let Some(why) = &self.unreadable {
+            return Err(Error::msg(format!("the calendar couldn't be read ({}): not saving over it", why)));
+        }
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
             fs::create_dir_all(dir).with_context(|| format!("can't create {}", dir.display()))?;
         }
@@ -201,6 +222,26 @@ mod tests {
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    #[test]
+    fn unreadable_file_is_not_saved_over() {
+        let dir = std::env::temp_dir().join(format!("titos-calendar-bad-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("calendar.json");
+        fs::write(&path, b"{ not json").unwrap();
+        let mut store = Store::open_or_keep(&path);
+        assert!(store.unreadable().is_some());
+        store.upsert(Event::new(LOCAL, "A", EventTime::day(d(2026, 12, 12)), EventTime::day(d(2026, 12, 13))));
+        assert!(store.save().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{ not json");
+        // No file yet: a new calendar, saved.
+        let fresh = dir.join("new.json");
+        let store = Store::open_or_keep(&fresh);
+        assert!(store.unreadable().is_none());
+        store.save().unwrap();
+        assert!(fresh.exists());
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

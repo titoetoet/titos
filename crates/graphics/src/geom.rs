@@ -652,15 +652,14 @@ impl Rectangle {
         }
     }
 
+    /// The part both have, never empty nor inside out (one of them may be: then `None`, not
+    /// a rectangle whose width wraps around into a row longer than the screen's).
     pub fn intersection(&self, rect: &Rectangle) -> Option<Rectangle> {
-        if self.overlaps(rect) {
-            Some(Rectangle::new(Point::new(self.min.x.max(rect.min.x),
-                                           self.min.y.max(rect.min.y)),
-                                Point::new(self.max.x.min(rect.max.x),
-                                           self.max.y.min(rect.max.y))))
-        } else {
-            None
-        }
+        let r = Rectangle::new(Point::new(self.min.x.max(rect.min.x),
+                                          self.min.y.max(rect.min.y)),
+                               Point::new(self.max.x.min(rect.max.x),
+                                          self.max.y.min(rect.max.y)));
+        (!r.is_empty()).then_some(r)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -669,12 +668,13 @@ impl Rectangle {
 
     #[inline]
     pub fn width(&self) -> u32 {
-        (self.max.x - self.min.x) as u32
+        // Inside out: nothing, not 4 billion.
+        (self.max.x - self.min.x).max(0) as u32
     }
 
     #[inline]
     pub fn height(&self) -> u32 {
-        (self.max.y - self.min.y) as u32
+        (self.max.y - self.min.y).max(0) as u32
     }
 
     #[inline]
@@ -1320,6 +1320,28 @@ impl Region {
 #[cfg(test)]
 mod tests {
     use super::LinearDir;
+    use super::{Point, Rectangle};
+
+    /// Empty, inside out, past the edges, touching: no intersection, or one inside both.
+    #[test]
+    fn intersections_are_inside_both() {
+        let screen = rect![0, 0, 1264, 1680];
+        let cases = [rect![50, 0, 40, 10], rect![0, 0, 0, 0], rect![-20, -20, 30, 30],
+                     rect![1264, 0, 1300, 10], rect![1200, 1600, 2000, 2000], rect![10, 10, 20, 20],
+                     rect![0, 30, 10, 20]];
+        for r in cases {
+            for (a, b) in [(screen, r), (r, screen)] {
+                if let Some(i) = a.intersection(&b) {
+                    assert!(!i.is_empty(), "{:?} ∩ {:?} = {:?}", a, b, i);
+                    assert!(screen.contains(&i) && r.contains(&i), "{:?} ∩ {:?} = {:?}", a, b, i);
+                }
+            }
+        }
+        assert_eq!(rect![50, 0, 40, 10].width(), 0);
+        assert!(screen.intersection(&rect![50, 0, 40, 10]).is_none());
+        assert!(screen.intersection(&rect![1264, 0, 1300, 10]).is_none());
+        assert_eq!(screen.intersection(&rect![-20, -20, 30, 30]), Some(rect![0, 0, 30, 30]));
+    }
 
     #[test]
     fn test_linear_dir_opposite() {

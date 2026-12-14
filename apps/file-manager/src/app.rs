@@ -893,6 +893,7 @@ impl App {
             return;
         }
         let mut failed = Vec::new();
+        let mut errors = Vec::new();
         let mut moved = 0;
         for path in &targets {
             match files::trash(path, &self.trash_dir) {
@@ -900,7 +901,8 @@ impl App {
                     moved += 1;
                     self.thumbs.forget(path);
                 },
-                Err(_) => failed.push(path.clone()),
+                Err(e) if files::is_cross_device(&e) => failed.push(path.clone()),
+                Err(e) => errors.push(format!("{}: {}", path.file_name().unwrap_or_default().to_string_lossy(), e)),
             }
         }
         self.selecting = false;
@@ -909,6 +911,9 @@ impl App {
         self.reload();
         if moved > 0 {
             self.notify(if moved == 1 { "Moved to Trash".to_string() } else { format!("{} items moved to Trash", moved) });
+        }
+        if let Some(first) = errors.first() {
+            self.notify(format!("Can't move to Trash: {}", first));
         }
         // Not on the trash's file system: they can only be deleted.
         if !failed.is_empty() {
@@ -962,12 +967,26 @@ impl App {
             },
             Ask::Confirm(Act::EmptyTrash, _) => {
                 let mut failed = 0;
-                for entry in fs::read_dir(&self.trash_dir).into_iter().flatten().flatten() {
-                    if files::remove(&entry.path()).is_err() {
-                        failed += 1;
-                    }
+                let mut unreadable = None;
+                match fs::read_dir(&self.trash_dir) {
+                    Ok(entries) => for entry in entries {
+                        let Ok(entry) = entry else { failed += 1; continue };
+                        // Hidden: Titos' Trash library's own files (its books' reading states).
+                        if entry.file_name().to_string_lossy().starts_with('.') {
+                            continue;
+                        }
+                        if files::remove(&entry.path()).is_err() {
+                            failed += 1;
+                        }
+                    },
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => unreadable = Some(e),
                 }
-                self.notify(if failed == 0 { "Trash emptied".to_string() } else { format!("{} items couldn't be deleted", failed) });
+                self.notify(match (unreadable, failed) {
+                    (Some(e), _) => format!("Can't read the trash: {}", e),
+                    (None, 0) => "Trash emptied".to_string(),
+                    (None, f) => format!("{} items couldn't be deleted", f),
+                });
             },
             Ask::Confirm(_, paths) => {
                 let mut failed = 0;
@@ -1067,6 +1086,8 @@ impl App {
             Hit::SearchClose => {
                 self.search = None;
                 self.set_keyboard(false);
+                // The keyboard may already be hidden (Enter): set_keyboard did nothing then.
+                self.refilter();
             },
             Hit::Layout => {
                 let first = self.page * self.per_page();

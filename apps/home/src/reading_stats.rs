@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use chrono::{Local, NaiveDate, Duration};
 use lazy_static::lazy_static;
 use serde::{Serialize, Deserialize};
@@ -257,6 +258,9 @@ fn stats_file() -> PathBuf {
     std::env::temp_dir().join(format!("titos-{}-{}", std::process::id(), STATS_FILE))
 }
 
+// The file was there but couldn't be read when last loaded.
+static UNREADABLE: AtomicBool = AtomicBool::new(false);
+
 lazy_static! {
     // The file as last read or written, with its time and size: the home screen's cards
     // each ask for it, a rebuild reads it once.
@@ -276,22 +280,44 @@ pub fn load() -> Stats {
             return stats.clone();
         }
     }
-    let stats: Stats = fs::read_to_string(stats_file()).ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
+    // Unreadable (an I/O error, a format this version doesn't know): no stats are shown, and
+    // `save` leaves the file as it is.
+    let (stats, readable) = match fs::read_to_string(stats_file()) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(stats) => (stats, true),
+            Err(e) => {
+                eprintln!("Can't parse {}: {:#}.", STATS_FILE, e);
+                (Stats::default(), false)
+            },
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Stats::default(), true),
+        Err(e) => {
+            eprintln!("Can't read {}: {:#}.", STATS_FILE, e);
+            (Stats::default(), false)
+        },
+    };
+    UNREADABLE.store(!readable, Ordering::Relaxed);
     *loaded = stamp.map(|(t, l)| (t, l, stats.clone()));
     stats
 }
 
 impl Stats {
     pub fn save(&self) {
+        if UNREADABLE.load(Ordering::Relaxed) {
+            eprintln!("{} couldn't be read: not saving over it.", STATS_FILE);
+            return;
+        }
         if let Ok(text) = serde_json::to_string(self) {
             // Next to it, then renamed over it: a crash or a power cut while writing never
             // leaves half a file, which `load` would read as no stats at all.
-            if let Err(e) = crate::feeds::write_atomically(&stats_file(), text.as_bytes()) {
-                eprintln!("Can't save {}: {:#}.", STATS_FILE, e);
+            match crate::feeds::write_atomically(&stats_file(), text.as_bytes()) {
+                Ok(()) => *LOADED.lock().unwrap() = stamp().map(|(t, l)| (t, l, self.clone())),
+                // Read again next time: what's shown is what's in the file.
+                Err(e) => {
+                    eprintln!("Can't save {}: {:#}.", STATS_FILE, e);
+                    *LOADED.lock().unwrap() = None;
+                },
             }
-            *LOADED.lock().unwrap() = stamp().map(|(t, l)| (t, l, self.clone()));
         }
     }
 

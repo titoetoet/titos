@@ -159,9 +159,14 @@ fn event_time(params: &str, value: &str) -> Option<EventTime> {
 }
 
 /// The events of an iCalendar file, in `calendar_id`, marked changed. Ones without a start
-/// are left out.
+/// are left out. A change to one time of a repeating event (`RECURRENCE-ID`) is an event of its
+/// own (its UID with `#` and that time), and that time is taken out of the series (`EXDATE`),
+/// in whatever order they come: it never replaces the whole series. Cancelled, just the time
+/// goes.
 pub fn import(text: &str, calendar_id: &str) -> Vec<Event> {
-    let mut out = Vec::new();
+    // Each event, with the time it changes in a series (`RECURRENCE-ID`'s params and value).
+    let mut out: Vec<(Event, Option<(String, String)>)> = Vec::new();
+    let mut recurrence_id: Option<(String, String)> = None;
     let mut current: Option<(Event, bool)> = None;
     let mut in_alarm = false;
     let mut alarm_display = true;
@@ -173,6 +178,7 @@ pub fn import(text: &str, calendar_id: &str) -> Vec<Event> {
                 let blank = EventTime::default();
                 current = Some((Event::new(calendar_id, "", blank.clone(), blank), false));
                 duration = None;
+                recurrence_id = None;
                 continue;
             },
             ("END", "VEVENT") => {
@@ -182,12 +188,17 @@ pub fn import(text: &str, calendar_id: &str) -> Vec<Event> {
                     }
                     if !has_end {
                         e.end = match (&e.start, duration) {
+                            // DURATION:P3D: three days.
+                            (s, Some(min)) if s.is_all_day() && min >= 1440 => {
+                                let d = s.date.unwrap_or_default();
+                                EventTime::day(d.checked_add_signed(Duration::days(min / 1440)).unwrap_or(d))
+                            },
                             (s, _) if s.is_all_day() => EventTime::day(s.date.and_then(|d| d.succ_opt()).unwrap_or_default()),
                             (s, Some(min)) => EventTime::local(s.naive() + Duration::minutes(min)),
                             (s, None) => s.clone(),
                         };
                     }
-                    out.push(e);
+                    out.push((e, recurrence_id.take()));
                 }
                 continue;
             },
@@ -219,6 +230,7 @@ pub fn import(text: &str, calendar_id: &str) -> Vec<Event> {
         }
         match name.as_str() {
             "UID" => e.ical_uid = value,
+            "RECURRENCE-ID" => recurrence_id = Some((params, value)),
             "SUMMARY" => e.summary = unescape(&value),
             "DESCRIPTION" => e.description = unescape(&value),
             "LOCATION" => e.location = unescape(&value),
@@ -239,8 +251,32 @@ pub fn import(text: &str, calendar_id: &str) -> Vec<Event> {
             _ => (),
         }
     }
-    out.retain(|e| e.status != Status::Cancelled);
-    out
+    // Each change out of its series (a time skipped), then its own event, or gone if cancelled.
+    let mut events = Vec::with_capacity(out.len());
+    let mut changes = Vec::new();
+    for (e, rid) in out {
+        match rid {
+            None => events.push(e),
+            Some(rid) => changes.push((e, rid)),
+        }
+    }
+    for (mut e, (params, value)) in changes {
+        let series = events.iter_mut().find(|m| !m.ical_uid.is_empty() && m.ical_uid == e.ical_uid);
+        if let Some(series) = series {
+            let p = if params.is_empty() { String::new() } else { format!(";{}", params) };
+            series.recurrence.push(format!("EXDATE{}:{}", p, value));
+            if series.status == Status::Cancelled {
+                continue;
+            }
+        }
+        // One time: no rule of its own. Its UID apart from the series', so it's never the one
+        // an import matches the series with.
+        e.recurrence.retain(|r| !r.starts_with("RRULE") && !r.starts_with("RDATE"));
+        e.ical_uid = format!("{}#{}", e.ical_uid, value);
+        events.push(e);
+    }
+    events.retain(|e| e.status != Status::Cancelled);
+    events
 }
 
 /// An all-day event's day, or a timed one's start, for messages.
@@ -298,5 +334,36 @@ BEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20270101\r\nSUMMARY:Năm mới\r\nUID:x\r\nEN
         assert_eq!(events[0].reminders.popup_minutes().collect::<Vec<_>>(), vec![1440]);
         assert!(events[1].is_all_day());
         assert_eq!(events[1].end.date, NaiveDate::from_ymd_opt(2027, 1, 2));
+    }
+
+    /// A weekly meeting, one time moved and one cancelled: the series stays, those two times
+    /// out of it, the moved one an event of its own. In either order.
+    #[test]
+    fn a_changed_time_doesnt_replace_its_series() {
+        let series = "BEGIN:VEVENT\r\nUID:m@x\r\nSUMMARY:Họp tuần\r\nDTSTART:20261201T090000\r\n\
+DTEND:20261201T100000\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\n";
+        let moved = "BEGIN:VEVENT\r\nUID:m@x\r\nRECURRENCE-ID:20261208T090000\r\nSUMMARY:Họp tuần (dời)\r\n\
+DTSTART:20261209T140000\r\nDTEND:20261209T150000\r\nEND:VEVENT\r\n";
+        let cancelled = "BEGIN:VEVENT\r\nUID:m@x\r\nRECURRENCE-ID:20261215T090000\r\nSTATUS:CANCELLED\r\n\
+DTSTART:20261215T090000\r\nEND:VEVENT\r\n";
+        for text in [format!("{series}{moved}{cancelled}"), format!("{cancelled}{moved}{series}")] {
+            let events = import(&format!("BEGIN:VCALENDAR\r\n{text}END:VCALENDAR\r\n"), "local");
+            assert_eq!(events.len(), 2, "{events:?}");
+            let s = events.iter().find(|e| e.ical_uid == "m@x").unwrap();
+            assert_eq!(s.summary, "Họp tuần");
+            assert_eq!(s.repeat(), Repeat::Weekly);
+            assert!(s.recurrence.contains(&"EXDATE:20261208T090000".to_string()));
+            assert!(s.recurrence.contains(&"EXDATE:20261215T090000".to_string()));
+            let m = events.iter().find(|e| e.ical_uid == "m@x#20261208T090000").unwrap();
+            assert_eq!(m.summary, "Họp tuần (dời)");
+            assert!(m.recurrence.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_all_day_event_lasts_its_duration() {
+        let text = "BEGIN:VEVENT\r\nUID:t\r\nDTSTART;VALUE=DATE:20261220\r\nDURATION:P3D\r\nSUMMARY:Đi xa\r\nEND:VEVENT\r\n";
+        let events = import(text, "local");
+        assert_eq!(events[0].end.date, NaiveDate::from_ymd_opt(2026, 12, 23));
     }
 }

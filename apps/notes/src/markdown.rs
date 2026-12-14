@@ -200,20 +200,21 @@ pub fn inline(text: &str) -> Vec<Span> {
     spans
 }
 
-/// Ticks or unticks the task on line `line`.
+/// Ticks or unticks the task on line `line`: only its marker's state, where `parse` found it
+/// (a `[ ]` further on the line is the task's text), the rest of the line as it was.
 pub fn toggle_task(text: &str, line: usize) -> String {
     let mut out = String::with_capacity(text.len());
     for (n, l) in text.split_inclusive('\n').enumerate() {
         if n == line {
-            if let Some(i) = l.find("[ ]") {
-                out.push_str(&l[..i]);
-                out.push_str("[x]");
-                out.push_str(&l[i + 3..]);
-                continue;
-            } else if let Some(i) = l.find("[x]").or_else(|| l.find("[X]")) {
-                out.push_str(&l[..i]);
-                out.push_str("[ ]");
-                out.push_str(&l[i + 3..]);
+            let (_, rest) = indent_of(l);
+            let start = l.len() - rest.len();
+            let is_item = rest.starts_with("- ") || rest.starts_with("* ") || rest.starts_with("+ ");
+            if let Some((done, _)) = is_item.then(|| task_of(&rest[2..])).flatten() {
+                // "- [" then the state, one byte.
+                let at = start + 3;
+                out.push_str(&l[..at]);
+                out.push(if done { ' ' } else { 'x' });
+                out.push_str(&l[at + 1..]);
                 continue;
             }
         }
@@ -259,5 +260,9 @@ mod tests {
         assert_eq!(toggle_task(text, 0), "- [x] a\n- [x] b\n");
         assert_eq!(toggle_task(text, 1), "- [ ] a\n- [ ] b\n");
         assert_eq!(toggle_task("- [ ] c", 0), "- [x] c");
+        // The marker, not a "[ ]" in the task's text; the line ending as it was.
+        assert_eq!(toggle_task("- [x] Xem ví dụ [ ]\r\n", 0), "- [ ] Xem ví dụ [ ]\r\n");
+        assert_eq!(toggle_task("  * [ ] a [x]", 0), "  * [x] a [x]");
+        assert_eq!(toggle_task("not a task [ ]", 0), "not a task [ ]");
     }
 }

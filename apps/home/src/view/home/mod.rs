@@ -163,6 +163,9 @@ pub enum Action {
     ArticleFetched(String),
     /// Articles were downloaded in the background: their rows now say Offline.
     ArticlesPrefetched,
+    /// An article opened elsewhere (Search): read, in Home's store (one store, not two that
+    /// save over each other).
+    ArticleRead(String),
 }
 
 /// Feeds are fetched again when the tab is opened after this long, in seconds.
@@ -199,6 +202,15 @@ impl Ord for ByDate {
 
 /// Newest item waiting for a thumbnail; waits for the feeds still downloading.
 /// `None` once `MAX_THUMBS` were taken, or when everything is done.
+/// Marks an article read in the store on disk, when no Home holds one (`Action::ArticleRead`).
+pub fn mark_article_read(id: &str) {
+    let mut store = FeedStore::load();
+    if let Some(item) = store.item_mut(id).filter(|item| !item.read) {
+        item.read = true;
+        store.save_items();
+    }
+}
+
 fn queue_pop(queue: &(Mutex<ThumbQueue>, Condvar)) -> Option<Item> {
     let (lock, cvar) = queue;
     let mut queue = lock.lock().unwrap();
@@ -2311,6 +2323,13 @@ impl View for Home {
                     Action::QuickPanel => self.toggle_quick_panel(None, hub, rq, context),
                     Action::Quick(action) => self.quick_action(*action, hub, rq, context),
                     Action::Feeds(action) => self.feeds_action(action, hub, rq, context),
+                    Action::ArticleRead(id) => {
+                        let store = self.feed_store();
+                        if let Some(item) = store.item_mut(id).filter(|item| !item.read) {
+                            item.read = true;
+                            store.save_items();
+                        }
+                    },
                     Action::ArticleFetched(id) => {
                         if self.article_prefetch.as_ref() == Some(id) {
                             self.article_prefetch = None;

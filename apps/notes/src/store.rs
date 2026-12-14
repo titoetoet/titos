@@ -108,16 +108,13 @@ pub fn strip_labels(line: &str) -> String {
         .to_string()
 }
 
-/// The task items (`- [ ]`, `- [x]`), and how many are ticked.
+/// The task items (`- [ ]`, `- [x]`), and how many are ticked: those the viewer shows as tasks
+/// (not an example in a code block).
 fn tasks_of(text: &str) -> (usize, usize) {
-    text.lines().fold((0, 0), |(all, done), l| {
-        let t = l.trim_start();
-        let t = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| t.strip_prefix("+ "));
-        match t {
-            Some(t) if t.starts_with("[ ]") => (all + 1, done),
-            Some(t) if t.starts_with("[x]") || t.starts_with("[X]") => (all + 1, done + 1),
-            _ => (all, done),
-        }
+    crate::markdown::parse(text).iter().fold((0, 0), |(all, done), b| match b.kind {
+        crate::markdown::BlockKind::Task { done: true, .. } => (all + 1, done + 1),
+        crate::markdown::BlockKind::Task { .. } => (all + 1, done),
+        _ => (all, done),
     })
 }
 
@@ -235,9 +232,17 @@ impl Store {
         notes
     }
 
+    /// The text of `path` to show: bytes that aren't UTF-8 are replaced.
     pub fn load(&self, path: &Path) -> Result<String, Error> {
         let bytes = fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// The text of `path` to edit: a file that isn't UTF-8 is refused, saving it would lose the
+    /// bytes `load` replaces.
+    pub fn load_for_edit(&self, path: &Path) -> Result<String, Error> {
+        let bytes = fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
+        String::from_utf8(bytes).map_err(|_| Error::msg(format!("{} isn't UTF-8 text", path.display())))
     }
 
     /// Writes `text`. A new note (`path` is `None`) is named after its title.
@@ -291,6 +296,20 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_that_isnt_utf8_is_not_edited() {
+        let dir = std::env::temp_dir().join(format!("titos-notes-latin1-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.txt");
+        fs::write(&path, b"caf\xe9").unwrap();
+        let store = Store::new(&dir).unwrap();
+        assert!(store.load(&path).is_ok());
+        assert!(store.load_for_edit(&path).is_err());
+        fs::write(&path, "cà phê").unwrap();
+        assert_eq!(store.load_for_edit(&path).unwrap(), "cà phê");
+        fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn folding_and_slugs() {

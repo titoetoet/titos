@@ -89,7 +89,7 @@ run() {
 	# Keep only the fakes' lines, without the background ones (usb-ssh boot, power-watch) and
 	# their stops at the loop's end, checked apart: once each, whatever the way out.
 	grep -v -e '^usb-ssh boot' -e '^usb-ssh unwatch' -e '^power-watch' -e '^lipc-set-prop' -e '^dedupe' "$LOG" | sed 's/ *$//' > "$WORK/got" || true
-	STOPS="$(grep -c '^usb-ssh unwatch' "$LOG") $(grep -c '^power-watch stop' "$LOG")"
+	STOPS="$(grep -c '^usb-ssh unwatch' "$LOG" || true) $(grep -c '^power-watch stop' "$LOG" || true)"
 }
 
 expect() {
@@ -535,6 +535,49 @@ version 0.1.0 1 old
 notes old
 nothing left over
 custom-mode off"
+
+# Power lost while the update installs, between Titos' folder and notes' ($1 "before": notes not
+# touched yet; "after": notes installed, the update not told yet). The installer the update
+# runs (the installed one, copied to /tmp) stops everything; the next start, as after a reboot
+# (/tmp emptied), puts Titos back too: not the new Titos with the old notes.
+cut_off() {
+	setup
+	package_all
+	update_step
+	cp "$WORK/t/scripts/kindle-install.sh" "$WORK/real-kindle-install.sh"
+	cat > "$WORK/t/scripts/kindle-install.sh" <<- EOF
+	#! /bin/sh
+	if [ "\$2" = notes ] ; then
+		[ "$1" = after ] && sh "$WORK/real-kindle-install.sh" "\$@" > /dev/null 2>&1
+		echo "power lost" >> "$LOG"
+		kill -9 \$PPID "\$(cat /tmp/titos-loop.lock/pid)"
+		exit 1
+	fi
+	exec sh "$WORK/real-kindle-install.sh" "\$@"
+	EOF
+	run
+	# WORK may be in /tmp too.
+	find /tmp -mindepth 1 -maxdepth 1 ! -name .titos-sh-test ! -path "$WORK" -exec rm -rf {} +
+	step titos.2 <<- 'EOF'
+		echo "result $(cat /tmp/titos_update_result)" >> "$LOG"
+		echo "version $(cat VERSION)" >> "$LOG"
+		echo "notes $(cat ../notes/notes)" >> "$LOG"
+		[ -e ../notes/new-file ] || [ -e ../notes/.prev ] || [ -e .prev ] || [ -e .update-installing ] || [ -e .update-pending ] ||
+			echo "nothing left over" >> "$LOG"
+	EOF
+	run
+	STOPS_WANT="1 1"
+	expect "update cut off $1 notes: Titos put back too" "titos
+power lost
+titos
+result update-failed
+version 0.1.0 1 old
+notes old
+nothing left over
+custom-mode off"
+}
+cut_off before
+cut_off after
 
 setup
 step titos.1 <<- 'EOF'

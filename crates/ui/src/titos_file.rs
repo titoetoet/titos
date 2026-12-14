@@ -132,6 +132,16 @@ pub fn path_or(default: &Path) -> PathBuf {
 /// the directory flushed too so the rename survives a power cut. The new file keeps the
 /// old one's mode, owner and group (the Amazon UI, running as `framework`, must still be
 /// able to rewrite the files it owns, such as the time zone).
+/// Copies the file at `path`, which couldn't be read or parsed, to `<name>.bad-<seconds>` next to
+/// it, before it's written over: what it held can still be recovered by hand.
+pub fn keep_aside(path: &Path) -> io::Result<PathBuf> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let aside = path.with_file_name(format!("{}.bad-{}", name, secs));
+    fs::copy(path, &aside)?;
+    Ok(aside)
+}
+
 pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = path.file_name().ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "no file name"))?;
