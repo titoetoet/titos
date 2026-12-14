@@ -125,6 +125,7 @@ pub struct Reader {
     children: Vec<Box<dyn View>>,
     doc: Arc<Mutex<Box<dyn Book>>>,
     cache: BTreeMap<usize, Resource>,                // Cached page pixmaps.
+    unrendered: FxHashSet<usize>,                    // Titos: the blank ones of `cache`, failed.
     prefetch: Arc<AtomicUsize>,                      // Bumped on each update: older prefetches stop.
     chunks: Vec<RenderChunk>,                        // Chunks of pages being rendered.
     text: FxHashMap<usize, Vec<Word>>,               // Words of the current chunks.
@@ -376,6 +377,7 @@ impl Reader {
                 children: Vec::new(),
                 doc: Arc::new(Mutex::new(doc)),
                 cache: BTreeMap::new(),
+                unrendered: FxHashSet::default(),
                 prefetch: Arc::new(AtomicUsize::new(0)),
                 chunks: Vec::new(),
                 text: FxHashMap::default(),
@@ -487,6 +489,7 @@ impl Reader {
             children: Vec::new(),
             doc: Arc::new(Mutex::new(doc)),
             cache: BTreeMap::new(),
+            unrendered: FxHashSet::default(),
             prefetch: Arc::new(AtomicUsize::new(0)),
             chunks: Vec::new(),
             text: FxHashMap::default(),
@@ -529,6 +532,7 @@ impl Reader {
     }
 
     fn load_pixmap(&mut self, location: usize) {
+        self.drop_unrendered(location);
         if self.cache.contains_key(&location) {
             return;
         }
@@ -540,14 +544,23 @@ impl Reader {
         self.store_pixmap(location, pixmap, dims);
     }
 
+    // Titos: a page whose rendering failed is shown blank, and tried again next time.
+    fn drop_unrendered(&mut self, location: usize) {
+        if self.unrendered.remove(&location) {
+            self.cache.remove(&location);
+        }
+    }
+
     // A page's pixmap in the cache, whole.
     fn store_pixmap(&mut self, location: usize, pixmap: Option<Pixmap>, dims: (f32, f32)) {
         // Pages are laid out at the screen's size.
         let scale = 1.0;
         if let Some(pixmap) = pixmap {
             let frame = pixmap.rect();
+            self.unrendered.remove(&location);
             self.cache.insert(location, Resource { pixmap, frame, scale });
         } else {
+            self.unrendered.insert(location);
             let width = (dims.0 as f32 * scale).max(1.0) as u32;
             let height = (dims.1 as f32 * scale).max(1.0) as u32;
             let pixmap = Pixmap::empty(width, height, CURRENT_DEVICE.color_samples());
@@ -714,14 +727,24 @@ impl Reader {
         }
 
         let current_page = self.current_page;
-        let loc = {
+        let (loc, failed) = {
             let step = match dir {
                 CycleDir::Previous => Step::Previous(current_page),
                 CycleDir::Next => Step::Next(current_page),
             };
             let mut doc = self.doc.lock().unwrap();
-            step.resolve(doc.as_mut())
+            let loc = step.resolve(doc.as_mut());
+            (loc, doc.failed())
         };
+        // Titos: no page because the book couldn't be read: not its end (no "finished", which
+        // would reopen it at the start). The page stays, the next try may work.
+        if failed && loc.is_none_or(|l| l == current_page) {
+            eprintln!("Reader: no {:?} page, the book couldn't be read.", dir);
+            let notif = Notification::new("Can't read this part of the book. Try again.".to_string(),
+                                          hub, rq, context);
+            self.children.push(Box::new(notif) as Box<dyn View>);
+            return;
+        }
         match loc {
             Some(location) if location != current_page => {
                 if let Some(ref mut s) = self.search {

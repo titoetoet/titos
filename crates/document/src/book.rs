@@ -88,6 +88,11 @@ pub trait Book: Send {
     fn page_at(&mut self, pos: Pos) -> Option<Pos>;
     fn next_page(&mut self, page: Pos) -> Option<Pos>;
     fn previous_page(&mut self, page: Pos) -> Option<Pos>;
+    /// The last call came back empty because something failed (a chapter that couldn't be
+    /// read, the engine stopped), not because there was nothing there: not the end of the book.
+    fn failed(&mut self) -> bool {
+        false
+    }
 
     /// The page drawn on a white pixmap of `page_size`, with 1 (gray) or 3 (RGB) samples.
     fn render_page(&mut self, page: Pos, samples: usize) -> Option<Pixmap>;

@@ -426,3 +426,16 @@ fn render_page() {
         match doc.next_page(pos) { Some(p) if n < 40 => pos = p, _ => break }
     }
 }
+
+#[test]
+fn the_end_of_the_book_is_no_failure() {
+    let mut book = open_test_book("end");
+    let mut page = book.page_at(0).unwrap();
+    while let Some(next) = book.next_page(page) {
+        assert!(!book.failed());
+        page = next;
+    }
+    // No next page: the end, not a chapter that couldn't be read (the reader then marks the
+    // book finished).
+    assert!(!book.failed());
+}

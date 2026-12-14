@@ -20,6 +20,7 @@ use std::fs::File;
 use std::path::Path;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use anyhow::{Error, format_err};
 use blitz_dom::FontContext;
@@ -201,6 +202,8 @@ pub struct BlitzBook {
     end: Pos,
     cfg: LayoutConfig,
     text: Option<Arc<String>>,
+    /// The last call failed (see `Book::failed`).
+    failed: Arc<AtomicBool>,
 }
 
 impl BlitzBook {
@@ -210,11 +213,14 @@ impl BlitzBook {
         let text = contents.text.clone();
         let metas = text.as_ref().map(|t| Source::scan(t).metas).unwrap_or_default();
         let language = info.language.clone();
+        let failed = Arc::new(AtomicBool::new(false));
+        let engine_failed = failed.clone();
         thread::Builder::new().name("book".to_string()).stack_size(STACK_SIZE).spawn(move || {
-            let mut engine = Engine::new(contents, language);
+            let mut engine = Engine::new(contents, language, engine_failed);
             let run = |engine: &mut Engine, job: Job| {
                 if catch_unwind(AssertUnwindSafe(|| job(engine))).is_err() {
                     eprintln!("The book's engine panicked: its chapters are laid out again.");
+                    engine.failed.store(true, Ordering::Relaxed);
                     engine.chapters.clear();
                 }
             };
@@ -237,14 +243,20 @@ impl BlitzBook {
                 run(&mut engine, job);
             }
         }).expect("can't start the book's thread");
-        BlitzBook { jobs, info, metas, end, cfg: LayoutConfig::default(), text }
+        BlitzBook { jobs, info, metas, end, cfg: LayoutConfig::default(), text, failed }
     }
 
-    /// Runs `f` on the book's thread and waits for it.
+    /// Runs `f` on the book's thread and waits for it. `None` when the thread is gone or `f`
+    /// panicked: then `failed` says so.
     fn call<R: Send + 'static>(&self, f: impl FnOnce(&mut Engine) -> R + Send + 'static) -> Option<R> {
+        self.failed.store(false, Ordering::Relaxed);
         let (tx, rx) = mpsc::sync_channel(1);
-        self.jobs.send(Box::new(move |engine: &mut Engine| { tx.send(f(engine)).ok(); })).ok()?;
-        rx.recv().ok()
+        let result = self.jobs.send(Box::new(move |engine: &mut Engine| { tx.send(f(engine)).ok(); })).ok()
+                         .and_then(|()| rx.recv().ok());
+        if result.is_none() {
+            self.failed.store(true, Ordering::Relaxed);
+        }
+        result
     }
 }
 
@@ -285,6 +297,10 @@ impl Book for BlitzBook {
 
     fn previous_page(&mut self, page: Pos) -> Option<Pos> {
         self.call(move |e| e.previous_page(page)).flatten()
+    }
+
+    fn failed(&mut self) -> bool {
+        self.failed.load(Ordering::Relaxed)
     }
 
     fn render_page(&mut self, page: Pos, samples: usize) -> Option<Pixmap> {
@@ -363,10 +379,12 @@ struct Engine {
     glyphs: Glyphs,
     /// The chapter (item) and page last rendered.
     reading: Option<(usize, usize)>,
+    /// Shared with `BlitzBook`: set when a chapter can't be read or a job panicked.
+    failed: Arc<AtomicBool>,
 }
 
 impl Engine {
-    fn new(contents: Contents, language: String) -> Engine {
+    fn new(contents: Contents, language: String, failed: Arc<AtomicBool>) -> Engine {
         Engine {
             contents,
             language,
@@ -377,6 +395,7 @@ impl Engine {
             toc: None,
             glyphs: Glyphs::default(),
             reading: None,
+            failed,
         }
     }
 
@@ -424,7 +443,11 @@ impl Engine {
         if self.cfg.width == 0 || self.cfg.height == 0 || index >= self.contents.items.len() {
             return None;
         }
-        let text = self.source_text(index)?;
+        let Some(text) = self.source_text(index) else {
+            eprintln!("Can't read the book's item {}.", index);
+            self.failed.store(true, Ordering::Relaxed);
+            return None;
+        };
         let cfg = self.cfg.clone();
         let fonts = self.fonts.get_or_insert_with(|| style::font_context(&cfg)).clone();
         let item = self.contents.items[index].clone();
