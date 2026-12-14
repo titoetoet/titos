@@ -108,16 +108,13 @@ pub fn strip_labels(line: &str) -> String {
         .to_string()
 }
 
-/// The task items (`- [ ]`, `- [x]`), and how many are ticked.
+/// The task items (`- [ ]`, `- [x]`), and how many are ticked: those the viewer shows as tasks
+/// (not an example in a code block).
 fn tasks_of(text: &str) -> (usize, usize) {
-    text.lines().fold((0, 0), |(all, done), l| {
-        let t = l.trim_start();
-        let t = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| t.strip_prefix("+ "));
-        match t {
-            Some(t) if t.starts_with("[ ]") => (all + 1, done),
-            Some(t) if t.starts_with("[x]") || t.starts_with("[X]") => (all + 1, done + 1),
-            _ => (all, done),
-        }
+    crate::markdown::parse(text).iter().fold((0, 0), |(all, done), b| match b.kind {
+        crate::markdown::BlockKind::Task { done: true, .. } => (all + 1, done + 1),
+        crate::markdown::BlockKind::Task { .. } => (all + 1, done),
+        _ => (all, done),
     })
 }
 

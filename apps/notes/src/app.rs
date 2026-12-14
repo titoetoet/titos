@@ -981,8 +981,10 @@ impl NotesApp {
                             ConfirmKind::Trash => self.store.move_to(&path, Folder::Trash).map(|_| ()),
                             ConfirmKind::DeleteForever => self.store.delete_forever(&path),
                         };
-                        // A note in the trash reminds of nothing.
-                        if result.is_ok() {
+                        // A note in the trash reminds of nothing. Not again when it's deleted for
+                        // good: its name may be a newer note's by then (`notes:<file name>`),
+                        // whose reminder that would take away.
+                        if result.is_ok() && kind == ConfirmKind::Trash {
                             self.set_reminder(&path, None, hub);
                         }
                         if let Err(e) = result {
@@ -1148,7 +1150,11 @@ impl NotesApp {
                 if let Some(path) = &es.path {
                     let pinned = self.active.iter().any(|n| n.path == *path && n.pinned);
                     items.push((if pinned { "Unpin" } else { "Pin" }.to_string(), Action::PinEditing, false));
-                    items.push((self.reminder_label(path), Action::RemindEditing, false));
+                    // Only for the notes' own files: the calendar knows a note by its file name,
+                    // which a file elsewhere (opened from the File Manager) may share.
+                    if self.active.iter().any(|n| n.path == *path) {
+                        items.push((self.reminder_label(path), Action::RemindEditing, false));
+                    }
                     items.push(("Move to trash".to_string(), Action::TrashEditing, false));
                 }
                 let anchor = self.button_rect(&mut context.fonts, action);

@@ -382,7 +382,9 @@ fn exdates(recurrence: &[String]) -> Vec<NaiveDate> {
         .filter_map(|line| line.strip_prefix("EXDATE"))
         .filter_map(|rest| rest.split_once(':').map(|(_, v)| v))
         .flat_map(|values| values.split(','))
-        .filter_map(|v| NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d").ok())
+        // As DTSTART is read: 20261213T180000Z is the 14th at UTC+7.
+        .filter_map(|v| parse_ical_time(v.trim()).map(|t| t.date())
+            .or_else(|| NaiveDate::parse_from_str(v.get(..8)?, "%Y%m%d").ok()))
         .collect()
 }
 
