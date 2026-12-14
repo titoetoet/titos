@@ -43,7 +43,9 @@ struct Vocabulary {
 }
 
 lazy_static! {
-    static ref CACHE: Mutex<Option<Vocabulary>> = Mutex::new(None);
+    // The words, and whether the file may be written: not when it was there but couldn't be
+    // read (an I/O error, a version's format this one doesn't know), the words stay in it.
+    static ref CACHE: Mutex<Option<(Vocabulary, bool)>> = Mutex::new(None);
 }
 
 /// The form a word is kept and matched in: lowercase, its punctuation left out.
@@ -61,17 +63,34 @@ fn file() -> PathBuf {
     std::env::temp_dir().join(format!("titos-{}-{}", std::process::id(), VOCABULARY_FILE))
 }
 
-fn with<T>(f: impl FnOnce(&mut Vocabulary) -> T) -> T {
-    let mut cache = CACHE.lock().unwrap();
-    let vocabulary = cache.get_or_insert_with(|| {
-        fs::read_to_string(file()).ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
-    });
-    f(vocabulary)
+fn read() -> (Vocabulary, bool) {
+    match fs::read_to_string(file()) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(vocabulary) => (vocabulary, true),
+            Err(e) => {
+                eprintln!("Can't parse {}: {:#}.", VOCABULARY_FILE, e);
+                (Vocabulary::default(), false)
+            },
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vocabulary::default(), true),
+        Err(e) => {
+            eprintln!("Can't read {}: {:#}.", VOCABULARY_FILE, e);
+            (Vocabulary::default(), false)
+        },
+    }
 }
 
-fn save(vocabulary: &Vocabulary) {
+fn with<T>(f: impl FnOnce(&mut Vocabulary, bool) -> T) -> T {
+    let mut cache = CACHE.lock().unwrap();
+    let (vocabulary, writable) = cache.get_or_insert_with(read);
+    f(vocabulary, *writable)
+}
+
+fn save(vocabulary: &Vocabulary, writable: bool) {
+    if !writable {
+        eprintln!("{} couldn't be read: not saving over it.", VOCABULARY_FILE);
+        return;
+    }
     if let Ok(text) = serde_json::to_string(vocabulary) {
         if let Err(e) = crate::feeds::write_atomically(&file(), text.as_bytes()) {
             eprintln!("Can't save {}: {:#}.", VOCABULARY_FILE, e);
@@ -85,7 +104,7 @@ pub fn add(book: &str, word: &str, sentence: &str, pos: usize) -> bool {
     if word.is_empty() {
         return false;
     }
-    with(|v| {
+    with(|v, writable| {
         let words = v.books.entry(book.to_string()).or_default();
         if words.iter().any(|w| w.word == word) {
             return false;
@@ -97,24 +116,24 @@ pub fn add(book: &str, word: &str, sentence: &str, pos: usize) -> bool {
             date: Local::now().format("%Y-%m-%d").to_string(),
             carded: false,
         });
-        save(v);
+        save(v, writable);
         true
     })
 }
 
 /// The words looked up in `book`, the first first.
 pub fn words(book: &str) -> Vec<Word> {
-    with(|v| v.books.get(book).cloned().unwrap_or_default())
+    with(|v, _| v.books.get(book).cloned().unwrap_or_default())
 }
 
 /// `word` is no longer listed for `book`.
 pub fn remove(book: &str, word: &str) {
-    with(|v| {
+    with(|v, writable| {
         if let Some(words) = v.books.get_mut(book) {
             let len = words.len();
             words.retain(|w| w.word != word);
             if words.len() != len {
-                save(v);
+                save(v, writable);
             }
         }
     })
@@ -122,12 +141,12 @@ pub fn remove(book: &str, word: &str) {
 
 /// These words of `book` are in Flashcards now.
 pub fn set_carded(book: &str, carded: &[String]) {
-    with(|v| {
+    with(|v, writable| {
         if let Some(words) = v.books.get_mut(book) {
             for w in words.iter_mut().filter(|w| carded.contains(&w.word)) {
                 w.carded = true;
             }
-            save(v);
+            save(v, writable);
         }
     })
 }

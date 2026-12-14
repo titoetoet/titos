@@ -34,22 +34,38 @@ const MAX_LIST_SIZE: u64 = 16 << 20;
 pub struct Config {
     pub enabled: bool,
     pub lists: Vec<String>,
+    /// `adblock.toml` was there but couldn't be read: `save` keeps a copy of it first.
+    #[serde(skip)]
+    unreadable: bool,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { enabled: false, lists: DEFAULT_LISTS.iter().map(|s| s.to_string()).collect() }
+        Config { enabled: false, lists: DEFAULT_LISTS.iter().map(|s| s.to_string()).collect(), unreadable: false }
     }
 }
 
 impl Config {
     pub fn load(dir: &Path) -> Config {
-        fs::read_to_string(dir.join(CONFIG_FILE)).ok()
-            .and_then(|s| toml::from_str(&s).map_err(|e| eprintln!("Can't parse {}: {}.", CONFIG_FILE, e)).ok())
-            .unwrap_or_default()
+        match fs::read_to_string(dir.join(CONFIG_FILE)) {
+            Ok(s) => toml::from_str(&s).unwrap_or_else(|e| {
+                eprintln!("Can't parse {}: {}.", CONFIG_FILE, e);
+                Config { unreadable: true, ..Config::default() }
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+            Err(e) => {
+                eprintln!("Can't read {}: {}.", CONFIG_FILE, e);
+                Config { unreadable: true, ..Config::default() }
+            },
+        }
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
+        let path = dir.join(CONFIG_FILE);
+        if self.unreadable && path.exists() {
+            crate::titos_file::keep_aside(&path)
+                .map_err(|e| format!("{} couldn't be read, nor copied aside: {}", CONFIG_FILE, e))?;
+        }
         let text = format!("# Ad blocking in web pages (Settings → Browser). Filter lists in Adblock Plus' format.\n{}",
                            toml::to_string(self).unwrap_or_default());
         write_atomic(&dir.join(CONFIG_FILE), text.as_bytes())

@@ -103,15 +103,26 @@ pub struct Config {
     openrouter: Option<ProviderConf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     custom: Option<ProviderConf>,
+    /// `ai.toml` was there but couldn't be read: `save` keeps a copy of it first.
+    #[serde(skip)]
+    unreadable: bool,
 }
 
 impl Config {
     /// Reads `ai.toml` in `dir`; a missing or broken file gives the defaults.
     pub fn load(dir: &Path) -> Config {
         let path = dir.join(CONFIG_FILE);
-        let config: Config = fs::read_to_string(&path).ok()
-            .and_then(|s| toml::from_str(&s).map_err(|e| eprintln!("Can't parse {}: {}.", path.display(), e)).ok())
-            .unwrap_or_default();
+        let config = match fs::read_to_string(&path) {
+            Ok(s) => toml::from_str::<Config>(&s).unwrap_or_else(|e| {
+                eprintln!("Can't parse {}: {}.", path.display(), e);
+                Config { unreadable: true, ..Config::default() }
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+            Err(e) => {
+                eprintln!("Can't read {}: {}.", path.display(), e);
+                Config { unreadable: true, ..Config::default() }
+            },
+        };
         config.migrated()
     }
 
@@ -196,6 +207,11 @@ impl Config {
     /// Writes `ai.toml` in `dir`, readable by its owner only.
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         let path = dir.join(CONFIG_FILE);
+        // Its keys for the other providers are in there.
+        if self.unreadable && path.exists() {
+            crate::titos_file::keep_aside(&path)
+                .map_err(|e| format!("{} couldn't be read, nor copied aside: {}", CONFIG_FILE, e))?;
+        }
         let tmp = dir.join(format!("{}.{}.tmp", CONFIG_FILE, std::process::id()));
         let result = (|| {
             let mut file = fs::File::create(&tmp)?;
@@ -341,6 +357,20 @@ pub fn test(r: &Resolved) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unparsable_file_is_kept_aside_before_saving() {
+        let dir = std::env::temp_dir().join(format!("titos-ai-bad-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(CONFIG_FILE), "provider = \"openai\"\n[openai\napi-key = \"sk-1\"").unwrap();
+        let config = Config::load(&dir);
+        config.save(&dir).unwrap();
+        let aside: Vec<_> = fs::read_dir(&dir).unwrap().flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("ai.toml.bad-")).collect();
+        assert_eq!(aside.len(), 1);
+        assert!(fs::read_to_string(aside[0].path()).unwrap().contains("sk-1"));
+        fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn reads_the_first_version() {

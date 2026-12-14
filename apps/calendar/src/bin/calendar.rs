@@ -13,10 +13,7 @@ pub fn main() -> Result<(), Error> {
     app::run_kindle(&SPEC, |context, hub| {
         let path = default_path();
         println!("Calendar in {}.", path.display());
-        let store = Store::open(&path).unwrap_or_else(|e| {
-            eprintln!("Can't read the calendar: {:#}.", e);
-            Store::empty(&path)
-        });
+        let store = Store::open_or_keep(&path);
         let mut app = CalendarApp::new(store, context.fb.rect(), hub);
         if let Some(day) = date_arg() {
             app.select(day);

@@ -336,7 +336,14 @@ pub fn is_deck_file(path: &Path) -> bool {
 impl Store {
     pub fn new(dir: &Path) -> Result<Store, Error> {
         fs::create_dir_all(dir).with_context(|| format!("can't create {}", dir.display()))?;
-        let log = fs::read(dir.join(LOG_FILE)).unwrap_or_default();
+        // Unreadable (an I/O error): not taken as no answers, which would save a schedule that
+        // has none of them and replay them all once the log reads again.
+        let log_path = dir.join(LOG_FILE);
+        let log = match fs::read(&log_path) {
+            Ok(log) => log,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(Error::new(e).context(format!("can't read {}", log_path.display()))),
+        };
         let schedule_path = dir.join(SCHEDULE_FILE);
         let mut schedule_locked = false;
         let (states, applied) = match fs::read(&schedule_path) {

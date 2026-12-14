@@ -2644,10 +2644,7 @@ impl ui::app::App for NotesApp {
 /// The calendar's file (Calendar's, shared), where the notes' reminders are.
 fn open_calendar() -> Calendar {
     let path = calendar_store::default_path();
-    Calendar::open(&path).unwrap_or_else(|e| {
-        eprintln!("Can't read the calendar: {:#}.", e);
-        Calendar::empty(&path)
-    })
+    Calendar::open_or_keep(&path)
 }
 
 /// Where the notes live: `$NOTES_DIR`, or `default`.

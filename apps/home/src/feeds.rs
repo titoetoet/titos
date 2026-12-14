@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -146,6 +146,10 @@ pub struct FeedStore {
     pub feeds: Vec<Feed>,
     pub items: Vec<Item>,
     dir: PathBuf,
+    /// The subscriptions' file is there but couldn't be read: it isn't saved over.
+    config_unreadable: bool,
+    /// The items' file is there but couldn't be read (not just parsed): it isn't saved over.
+    items_unreadable: bool,
 }
 
 fn default_feeds() -> Vec<Feed> {
@@ -213,24 +217,42 @@ impl FeedStore {
 
     pub fn load_from(dir: &Path) -> FeedStore {
         let config_path = dir.join(CONFIG_FILE);
+        let mut config_unreadable = false;
         let feeds = match fs::read_to_string(&config_path) {
             Ok(text) => toml::from_str::<Config>(&text)
                 .map(|c| c.feeds)
                 .unwrap_or_else(|e| {
                     eprintln!("Can't parse {}: {:#}.", config_path.display(), e);
+                    config_unreadable = true;
                     Vec::new()
                 }),
-            Err(_) => {
+            // The first time: the default subscriptions.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let feeds = default_feeds();
-                let store = FeedStore { feeds: feeds.clone(), items: Vec::new(), dir: dir.to_path_buf() };
+                let store = FeedStore { feeds: feeds.clone(), items: Vec::new(), dir: dir.to_path_buf(),
+                                        config_unreadable: false, items_unreadable: false };
                 store.save_config().map_err(|e| eprintln!("Can't save feeds: {:#}.", e)).ok();
                 feeds
             },
+            Err(e) => {
+                eprintln!("Can't read {}: {:#}.", config_path.display(), e);
+                config_unreadable = true;
+                Vec::new()
+            },
         };
-        let items = fs::read_to_string(dir.join(ITEMS_FILE)).ok()
-            .and_then(|text| serde_json::from_str::<Vec<Item>>(&text)
-                .map_err(|e| eprintln!("Can't parse feed items: {:#}.", e)).ok())
-            .unwrap_or_default();
+        let mut items_unreadable = false;
+        let items = match fs::read_to_string(dir.join(ITEMS_FILE)) {
+            // Unparsable: only articles fetched again at the next update, they go.
+            Ok(text) => serde_json::from_str::<Vec<Item>>(&text)
+                .map_err(|e| eprintln!("Can't parse feed items: {:#}.", e))
+                .unwrap_or_default(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => {
+                eprintln!("Can't read feed items: {:#}.", e);
+                items_unreadable = true;
+                Vec::new()
+            },
+        };
         // Articles saved by an older version.
         let suffix = format!("-{}.html", ARTICLES_VERSION);
         if let Ok(entries) = fs::read_dir(dir.join(ARTICLES_DIR)) {
@@ -240,10 +262,13 @@ impl FeedStore {
                 }
             }
         }
-        FeedStore { feeds, items, dir: dir.to_path_buf() }
+        FeedStore { feeds, items, dir: dir.to_path_buf(), config_unreadable, items_unreadable }
     }
 
     pub fn save_config(&self) -> Result<(), Error> {
+        if self.config_unreadable {
+            return Err(format_err!("{} couldn't be read: not saving over it", CONFIG_FILE));
+        }
         fs::create_dir_all(&self.dir)?;
         let text = toml::to_string(&Config { feeds: self.feeds.clone() })?;
         let header = "# Feeds shown in Titos' Feeds tab. One [[feed]] per subscription:\n\
@@ -254,6 +279,10 @@ impl FeedStore {
     /// Written by a thread of its own (the flash is slow to sync): the last state asked
     /// for is the one written. `flush_saves` waits for it.
     pub fn save_items(&self) {
+        if self.items_unreadable {
+            eprintln!("Feed items couldn't be read: not saving over them.");
+            return;
+        }
         match serde_json::to_vec(&self.items) {
             Ok(buf) => {
                 let mut pending = SAVES.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -1311,6 +1340,23 @@ pub fn relative_time(published: i64, now: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unparsable_subscriptions_are_not_saved_over() {
+        let dir = std::env::temp_dir().join(format!("titos-feeds-bad-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(CONFIG_FILE), "[[feed]\nbroken").unwrap();
+        let store = FeedStore::load_from(&dir);
+        assert!(store.feeds.is_empty());
+        assert!(store.save_config().is_err());
+        assert_eq!(fs::read_to_string(dir.join(CONFIG_FILE)).unwrap(), "[[feed]\nbroken");
+        // No file: the default subscriptions, saved.
+        fs::remove_file(dir.join(CONFIG_FILE)).unwrap();
+        let store = FeedStore::load_from(&dir);
+        assert!(!store.feeds.is_empty());
+        assert!(dir.join(CONFIG_FILE).exists());
+        fs::remove_dir_all(&dir).ok();
+    }
 
     const RSS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:media="http://search.yahoo.com/mrss/">
