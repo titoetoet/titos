@@ -362,9 +362,12 @@ fn main() -> Result<(), Error> {
                     }
                     view = next_view;
                 },
-                Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..)) if !view.is::<Home>() => {
+                Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..) |
+                            HomeAction::ArticleRead(..)) if !view.is::<Home>() => {
                     if let Some(home) = history.get_mut(0).filter(|view| view.is::<Home>()) {
                         home.handle_event(&evt, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), &mut context);
+                    } else if let Event::Home(HomeAction::ArticleRead(ref id)) = evt {
+                        home::view::home::mark_article_read(id);
                     }
                 },
                 Event::Back => {

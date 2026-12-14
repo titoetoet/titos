@@ -769,9 +769,13 @@ pub fn run() -> Result<(), Error> {
             // feeds' update, finished while a reader was open (else stuck on "Updating…").
             Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..) |
                         HomeAction::FeedFetched(..) | HomeAction::FeedsDone { .. } |
-                        HomeAction::FeedThumbs | HomeAction::ArticlesPrefetched) if !view.is::<Home>() => {
+                        HomeAction::FeedThumbs | HomeAction::ArticlesPrefetched |
+                        HomeAction::ArticleRead(..)) if !view.is::<Home>() => {
                 if let Some(entry) = history.get_mut(0).filter(|entry| entry.view.is::<Home>()) {
                     entry.view.handle_event(&evt, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), &mut context);
+                } else if let Event::Home(HomeAction::ArticleRead(ref id)) = evt {
+                    // No Home with a store of its own: nothing to save over.
+                    home::view::home::mark_article_read(id);
                 }
             },
             Event::Back => {

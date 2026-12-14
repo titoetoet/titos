@@ -110,6 +110,10 @@ pub struct FlashApp {
     deck_page: usize,
     answered: usize,
     day: i64,
+    /// The last save failed (said once until one succeeds again).
+    save_failed: bool,
+    /// Exit was asked while the reviews couldn't be saved: asked again, it quits anyway.
+    exit_unsaved: bool,
 }
 
 pub fn now() -> i64 {
@@ -119,7 +123,7 @@ pub fn now() -> i64 {
 impl FlashApp {
     /// Copies a deck into the decks directory (a new name if it's taken) and selects it.
     pub fn import(&mut self, path: &Path, hub: &Hub) {
-        self.save();
+        self.save_or_notify(hub);
         match self.store.import(path) {
             Ok((name, count)) => {
                 hub.send(Event::Notify(format!("Imported {} cards into {}.", count, name))).ok();
@@ -165,14 +169,38 @@ impl FlashApp {
             deck_page: 0,
             answered: 0,
             day: crate::store::day_of(now()),
+            save_failed: false,
+            exit_unsaved: false,
         };
         app.rebuild_queue();
         app
     }
 
-    pub fn save(&mut self) {
-        if let Err(e) = self.store.save() {
-            eprintln!("Can't save the schedule: {:#}.", e);
+    pub fn save(&mut self) -> Result<(), String> {
+        match self.store.save() {
+            Ok(()) => {
+                self.save_failed = false;
+                Ok(())
+            },
+            Err(e) => {
+                eprintln!("Can't save the schedule: {:#}.", e);
+                self.save_failed = true;
+                Err(format!("Can't save the reviews: {:#}.", e))
+            },
+        }
+    }
+
+    /// Saves, saying so when it fails (once, not at every clock tick while it keeps failing).
+    fn save_or_notify(&mut self, hub: &Hub) -> bool {
+        let was_failing = self.save_failed;
+        match self.save() {
+            Ok(()) => true,
+            Err(msg) => {
+                if !was_failing {
+                    hub.send(Event::Notify(msg)).ok();
+                }
+                false
+            },
         }
     }
 
@@ -394,7 +422,10 @@ impl FlashApp {
             },
             Action::Import(path) => self.import(&path, hub),
             Action::Reload => {
-                self.save();
+                // Reloading drops what isn't saved.
+                if !self.save_or_notify(hub) {
+                    return;
+                }
                 let name = self.deck.and_then(|d| self.store.decks.get(d)).map(|d| d.name.clone());
                 self.store.reload();
                 self.deck = name.and_then(|n| self.store.decks.iter().position(|d| d.name == n));
@@ -402,7 +433,13 @@ impl FlashApp {
                 hub.send(Event::Notify(format!("{} decks.", self.store.decks.len()))).ok();
             },
             Action::Exit => {
-                self.save();
+                if let Err(msg) = self.save() {
+                    if !self.exit_unsaved {
+                        self.exit_unsaved = true;
+                        hub.send(Event::Notify(format!("{} Exit again to leave without them.", msg))).ok();
+                        return;
+                    }
+                }
                 hub.send(Event::Quit).ok();
                 return;
             },
@@ -435,7 +472,7 @@ impl FlashApp {
                         self.revealed = false;
                         self.answered += 1;
                         if self.answered.is_multiple_of(20) {
-                            self.save();
+                            self.save_or_notify(hub);
                         }
                     },
                     Err(e) => { hub.send(Event::Notify(format!("{:#}", e))).ok(); },
@@ -906,7 +943,7 @@ impl View for FlashApp {
                 true
             },
             Event::ClockTick => {
-                self.save();
+                self.save_or_notify(hub);
                 let day = crate::store::day_of(now());
                 if day != self.day {
                     // A new day: new cards and today's reviews.
@@ -983,7 +1020,7 @@ impl View for FlashApp {
 
 impl ui::app::App for FlashApp {
     fn name(&self) -> &str { "Flashcards" }
-    fn on_quit(&mut self) { self.save(); }
+    fn on_quit(&mut self) { self.save().ok(); }
 
     /// With the logo, drawn straight to the framebuffer before `powerd` suspends.
     fn render_sleep(&self, fb: &mut dyn Framebuffer, fonts: &mut Fonts) {
