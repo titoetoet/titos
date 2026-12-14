@@ -58,7 +58,9 @@ Khác với thiết kế bên dưới:
   (`titos/.update-stage`; tmpfs `/var` chỉ còn ~55 MB, không đủ), rồi cài Titos trước, từng app sau
   bằng `kindle-install.sh` (`KINDLE_INSTALL_FROM`: thư mục đã giải nén, chỉ đổi tên), mỗi thư mục
   giữ bản cũ trong `<thư mục>/.prev`; `titos/.prev/.dirs` liệt kê các thư mục. Một app cài hỏng ⇒
-  `rollback.sh` trả lại tất cả những gì đã cài: không bao giờ Titos mới với app cũ. Gói cũ chỉ có
+  `rollback.sh` trả lại tất cả những gì đã cài: không bao giờ Titos mới với app cũ. Bị ngắt
+  giữa chừng (mất điện): `titos/.update-installing` còn đó ⇒ `titos.sh` khi khởi động trả lại tất cả
+  như vậy (app được ghi vào `.dirs` trước khi cài; `.update-pending` ghi trước khi bỏ dấu). Gói cũ chỉ có
   Titos (không có `titos/VERSION`) vẫn cài được. `rollback.sh` trả lại các app trong `.dirs` rồi
   Titos. Khởi động, `titos.sh` khôi phục `.deploy-items` của Titos và của mọi thư mục bên cạnh.
 - Rescue: lựa chọn **Previous version** có mã 14 (13 đã là Amazon UI).

@@ -11,6 +11,8 @@
 # Exit status 0: installed. 3: it failed and the folders installed before couldn't all be put
 # back (info.log says which; their .prev is left for rollback.sh). Otherwise nothing changed:
 # every folder is its old version, whole.
+# While the folders are being swapped, .update-installing is in Titos' folder: cut off then
+# (power lost, killed), titos.sh puts them all back when it starts, not Titos new and an app old.
 set -e
 TITOS=$1
 PKG=$2
@@ -65,20 +67,36 @@ for f in "$STAGE"/*; do
 	APPS="$APPS $d"
 done
 
-# Titos first: its .prev holds .dirs.
-KINDLE_INSTALL_FROM=$STAGE/titos KINDLE_INSTALL_KEEP=.prev sh "$TMP/kindle-install.sh" "$TITOS" titos apps
+MARK=$TITOS/.update-installing
+date > "$MARK"
+sync
+# Titos first: its .prev holds .dirs. Failing, it is its old version again (kindle-install.sh).
+if ! KINDLE_INSTALL_FROM=$STAGE/titos KINDLE_INSTALL_KEEP=.prev sh "$TMP/kindle-install.sh" "$TITOS" titos apps; then
+	rm -f "$MARK"
+	exit 1
+fi
 echo titos > "$TITOS/.prev/.dirs"
 for d in $APPS; do
-	if KINDLE_INSTALL_FROM=$STAGE/$d KINDLE_INSTALL_KEEP=.prev sh "$TMP/kindle-install.sh" "$ROOT/$d" "$d"; then
-		echo "$d" >> "$TITOS/.prev/.dirs"
-	else
+	# Listed before it is installed: cut off once it is, rollback.sh still puts it back. A .prev
+	# left there from before isn't this update's.
+	rm -rf "$ROOT/$d/.prev"
+	echo "$d" >> "$TITOS/.prev/.dirs"
+	sync
+	if ! KINDLE_INSTALL_FROM=$STAGE/$d KINDLE_INSTALL_KEEP=.prev sh "$TMP/kindle-install.sh" "$ROOT/$d" "$d"; then
 		# This one is its old version again (kindle-install.sh); the ones before it too.
 		echo "Installing $d failed: putting back the previous version." >&2
 		if ! sh "$TMP/rollback.sh" "$TITOS" >&2; then
+			# The mark stays: titos.sh tries again when it next starts.
 			echo "Putting back the previous version failed: Titos and the apps may not all be the same version." >&2
 			exit 3
 		fi
+		rm -f "$MARK"
 		exit 1
 	fi
 done
+# Not confirmed until the new Titos has drawn its home screen (it removes this file): written
+# before the mark goes, so there's no moment where neither is there.
+cp "$TITOS/VERSION" "$TITOS/.update-pending" 2> /dev/null || echo unknown > "$TITOS/.update-pending"
+sync
+rm -f "$MARK"
 echo "Installed $(cat "$TITOS/VERSION" 2> /dev/null):${APPS:- Titos only}."
