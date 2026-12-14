@@ -215,10 +215,30 @@ impl CalendarApp {
         self.month = calendar::month_start(day);
     }
 
-    fn save_store(&self) {
-        if let Err(e) = self.store.save() {
+    /// False if it couldn't be saved (said so).
+    fn save_store(&self) -> bool {
+        match self.try_save_store() {
+            Ok(()) => true,
+            Err(e) => {
+                self.hub.send(UiEvent::Notify(e)).ok();
+                false
+            },
+        }
+    }
+
+    fn try_save_store(&self) -> Result<(), String> {
+        self.store.save().map_err(|e| {
             eprintln!("Can't save the calendar: {:#}.", e);
-            self.hub.send(UiEvent::Notify(format!("Can't save: {}", e))).ok();
+            format!("Can't save: {}", e)
+        })
+    }
+
+    /// Puts `event`'s id back as it was (`old`, or not there) after a save failed: what's on
+    /// screen stays what's in the file.
+    fn undo_upsert(&mut self, id: &str, old: Option<Event>) {
+        match old {
+            Some(old) => self.store.upsert(old),
+            None => self.store.delete(id),
         }
     }
 
@@ -414,18 +434,25 @@ impl CalendarApp {
         rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));
     }
 
-    /// Back from the editor: saved if it has a title (a new one without is dropped).
+    /// Back from the editor: saved if it has a title (a new one without is dropped). If it
+    /// can't be saved, the editor stays, with the changes.
     fn close_editor(&mut self, rq: &mut RenderQueue) {
         if let Screen::Edit(es) = std::mem::replace(&mut self.screen, Screen::Month) {
-            let mut event = es.event;
+            let mut event = es.event.clone();
             event.summary = es.title.text.trim().to_string();
             event.description = es.notes.text.trim().to_string();
             if !event.summary.is_empty() {
                 let day = event.start.naive().date();
-                let changed = self.store.get(&event.id).is_none_or(|old| *old != event);
+                let old = self.store.get(&event.id).cloned();
+                let changed = old.as_ref().is_none_or(|old| *old != event);
                 if changed {
+                    let id = event.id.clone();
                     self.store.upsert(event);
-                    self.save_store();
+                    if !self.save_store() {
+                        self.undo_upsert(&id, old);
+                        self.screen = Screen::Edit(es);
+                        return;
+                    }
                 }
                 if es.is_new {
                     self.select(day);
@@ -557,7 +584,11 @@ impl CalendarApp {
                 self.store.upsert(e);
             }
         }
-        self.save_store();
+        if let Err(e) = self.try_save_store() {
+            // Nothing imported: what's on screen is what's in the file.
+            self.store = Store::open_or_keep(&self.store.path.clone());
+            return e;
+        }
         format!("Imported: {} new, {} updated", added, updated)
     }
 
@@ -616,8 +647,14 @@ impl CalendarApp {
             Action::ConfirmDelete => {
                 self.dialog = None;
                 if let Screen::Edit(es) = std::mem::replace(&mut self.screen, Screen::Month) {
+                    let old = self.store.get(&es.event.id).cloned();
                     self.store.delete(&es.event.id);
-                    self.save_store();
+                    if !self.save_store() {
+                        if let Some(old) = old {
+                            self.store.upsert(old);
+                        }
+                        self.screen = Screen::Edit(es);
+                    }
                 }
                 self.kbd = None;
                 rq.add(RenderData::new(self.id, self.rect, UpdateMode::Gui));

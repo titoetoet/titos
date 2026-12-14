@@ -711,8 +711,15 @@ impl NotesApp {
 
     fn open_editor(&mut self, path: Option<PathBuf>, rq: &mut RenderQueue, context: &mut Context) {
         self.popup = None;
+        // Unreadable: no empty editor that would save over the note.
         let text = match &path {
-            Some(p) => self.store.load(p).unwrap_or_default(),
+            Some(p) => match self.store.load_for_edit(p) {
+                Ok(text) => text,
+                Err(e) => {
+                    eprintln!("Can't edit: {:#}.", e);
+                    return self.open_list(rq);
+                },
+            },
             None => String::new(),
         };
         // A new note written while a label is chosen gets the label.
@@ -748,7 +755,7 @@ impl NotesApp {
     /// `--open <path>` (File Manager, through the hand-off): the file in the editor, saved in
     /// place. One that can't be written where it is is copied into the notes first.
     pub fn open_file(&mut self, path: &Path, context: &mut Context) {
-        let text = match self.store.load(path) {
+        let text = match self.store.load_for_edit(path) {
             Ok(text) => text,
             Err(e) => return eprintln!("Can't open {}: {:#}.", path.display(), e),
         };
@@ -770,25 +777,45 @@ impl NotesApp {
 
     /// Saves the note being edited, if it changed. Returns its path.
     pub fn save(&mut self) -> Option<PathBuf> {
+        self.try_save().unwrap_or_else(|e| {
+            eprintln!("Can't save the note: {:#}.", e);
+            match &self.screen {
+                Screen::Edit(es) => es.path.clone(),
+                _ => None,
+            }
+        })
+    }
+
+    /// Saves the note being edited, if it changed: its path, or why it couldn't be saved (the
+    /// changes are still in the editor).
+    fn try_save(&mut self) -> Result<Option<PathBuf>, ui::anyhow::Error> {
         if let Screen::Edit(es) = &mut self.screen {
             if !es.editor.dirty {
-                return es.path.clone();
+                return Ok(es.path.clone());
             }
             if es.path.is_none() && store::title_of(&es.editor.text).is_none() {
-                return None;
+                return Ok(None);
             }
-            match self.store.save(es.path.as_deref(), &es.editor.text) {
-                Ok(path) => {
-                    es.path = Some(path);
-                    es.editor.dirty = false;
-                    es.saved = Some(ui::chrono::Local::now().format("%H:%M").to_string());
-                    self.stale = true;
-                },
-                Err(e) => eprintln!("Can't save the note: {:#}.", e),
-            }
-            return es.path.clone();
+            let path = self.store.save(es.path.as_deref(), &es.editor.text)?;
+            es.path = Some(path);
+            es.editor.dirty = false;
+            es.saved = Some(ui::chrono::Local::now().format("%H:%M").to_string());
+            self.stale = true;
+            return Ok(es.path.clone());
         }
-        None
+        Ok(None)
+    }
+
+    /// Saves before leaving the editor: on an error, says so and stays in it (`None`).
+    fn save_to_leave(&mut self, hub: &Hub) -> Option<Option<PathBuf>> {
+        match self.try_save() {
+            Ok(path) => Some(path),
+            Err(e) => {
+                eprintln!("Can't save the note: {:#}.", e);
+                hub.send(Event::Notify(format!("Can't save the note: {}. It's still here.", e))).ok();
+                None
+            },
+        }
     }
 
     fn set_telex(&mut self, enable: bool) {
@@ -865,12 +892,13 @@ impl NotesApp {
         self.full_refresh(rq);
     }
 
-    /// Sets the note's reminder at `at`, or takes it away (`None`), in the calendar.
-    fn set_reminder(&mut self, path: &Path, at: Option<NaiveDateTime>, hub: &Hub) {
+    /// Sets the note's reminder at `at`, or takes it away (`None`), in the calendar. False if
+    /// it couldn't be saved (said so).
+    fn set_reminder(&mut self, path: &Path, at: Option<NaiveDateTime>, hub: &Hub) -> bool {
         let url = Self::note_url(path);
         let existing = self.calendar.by_source(&url).cloned();
         match (at, existing) {
-            (None, None) => return,
+            (None, None) => return true,
             (None, Some(e)) => self.calendar.delete(&e.id),
             (Some(at), existing) => {
                 let title = fs::read_to_string(path).ok().and_then(|t| store::title_of(&t)).unwrap_or_else(|| "Note".to_string());
@@ -887,7 +915,11 @@ impl NotesApp {
         }
         if let Err(e) = self.calendar.save() {
             hub.send(Event::Notify(format!("Can't save the reminder: {}", e))).ok();
+            // What's shown is what's in the calendar's file.
+            self.calendar = open_calendar();
+            return false;
         }
+        true
     }
 
     fn picker_tap(&mut self, point: Point, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
@@ -897,8 +929,9 @@ impl NotesApp {
             PickerHit::Ok => {
                 let Some(p) = self.picker.take() else { return };
                 let at = p.value();
-                self.set_reminder(&p.action, Some(at), hub);
-                hub.send(Event::Notify(format!("Reminder set for {}", at.format("%a %-d %b, %H:%M")))).ok();
+                if self.set_reminder(&p.action, Some(at), hub) {
+                    hub.send(Event::Notify(format!("Reminder set for {}", at.format("%a %-d %b, %H:%M")))).ok();
+                }
                 self.full_refresh(rq);
             },
             PickerHit::Remove => {
@@ -984,7 +1017,9 @@ impl NotesApp {
                 self.full_refresh(rq);
             },
             Action::Back => {
-                self.save();
+                if matches!(self.screen, Screen::Edit(_)) && self.save_to_leave(hub).is_none() {
+                    return;
+                }
                 self.open_list(rq);
             },
             Action::Edit => {
@@ -1001,9 +1036,10 @@ impl NotesApp {
                 }
             },
             Action::Done => {
-                match self.save() {
-                    Some(path) => self.open_view(path, 0, rq, context),
-                    None => self.open_list(rq),
+                match self.save_to_leave(hub) {
+                    None => (),
+                    Some(Some(path)) => self.open_view(path, 0, rq, context),
+                    Some(None) => self.open_list(rq),
                 }
             },
             Action::ToggleTelex => {
@@ -1058,7 +1094,7 @@ impl NotesApp {
                 }
             },
             Action::RemindEditing => {
-                if let Some(path) = self.save() {
+                if let Some(Some(path)) = self.save_to_leave(hub) {
                     self.hide_keyboard();
                     self.open_reminder(path, rq);
                 }
@@ -1120,7 +1156,7 @@ impl NotesApp {
                 self.full_refresh(rq);
             },
             Action::PinEditing => {
-                let Some(path) = self.save() else { return };
+                let Some(Some(path)) = self.save_to_leave(hub) else { return };
                 let pinned = self.active.iter().any(|n| n.path == path && n.pinned);
                 if let Err(e) = self.store.set_pinned(&path, !pinned) {
                     hub.send(Event::Notify(format!("{}", e))).ok();
@@ -1128,7 +1164,7 @@ impl NotesApp {
                 self.reload_notes();
             },
             Action::TrashEditing => {
-                let Some(path) = self.save() else { return };
+                let Some(Some(path)) = self.save_to_leave(hub) else { return };
                 let Screen::Edit(es) = &self.screen else { return };
                 let title = store::title_of(&es.editor.text).unwrap_or_default();
                 self.confirm = Some(confirm(path, &title, ConfirmKind::Trash));
