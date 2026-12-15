@@ -6,35 +6,41 @@ cách phát hành). Tài liệu này là phía Titos.
 
 ## Người dùng thấy gì
 
-Mọi thứ về giao diện nằm ở **Settings → Home → Appearance** (từ 2026-12-15, trước đó rải trên
-trang Home): Theme ở trên cùng (đặt mọi thứ bên dưới cùng lúc), rồi **Each on its own**: Home
-layout, Icons, System font, Book font, Home picture, Sleep screen, Dark mode. Đổi một mục sau khi
-chọn theme thì theme vẫn giữ, tên ghi thêm “(changed)”. Layout: xem [LAYOUTS.md](LAYOUTS.md).
+Mọi thứ về giao diện nằm ở **Settings → Appearance**, một nhóm của trang chính (từ 2026-12-15;
+trước đó là Settings → Home → Appearance, còn việc tải nằm riêng ở Home → Downloads). Theme ở
+trên cùng (đặt mọi thứ bên dưới cùng lúc), rồi **Each on its own**: Home layout, Icons, System
+font, Home picture, Sleep screen, Name on Home; cuối cùng **Extras**. Đổi một mục sau khi chọn
+theme thì theme vẫn giữ, tên ghi thêm “(changed)”. Layout: xem [LAYOUTS.md](LAYOUTS.md).
 
-- **Settings → Home → Appearance → Icons**: các icon pack trên máy (chọn bằng vòng tròn như trước). Gói tải
-  từ catalog hiện tên và phiên bản; có bản mới thì nút **Update** nằm cạnh vòng tròn. Bên dưới:
-  **Download icon packs**, các gói của catalog chưa có trên máy, mỗi gói một nút **Download**.
-- **Settings → Home → Downloads**: mọi loại gói. Gói đã tải có **Update** (nếu có bản mới) hoặc
-  **Remove** (hỏi lại trước khi xóa); gói chưa tải có **Download**. Dòng phụ của mục Downloads
-  trên trang Home ghi số bản cập nhật.
-- **Settings → Reading → Fonts**, và cuối các trang chọn tranh (Sleep screen, Home picture →
-  Pictures): lối vào trang Downloads của đúng loại đó.
-- **Look for new packs**: hỏi lại catalog (bật Wi-Fi nếu Wi-Fi chỉ tắt để tiết kiệm pin). Tự hỏi
-  khi mở các trang trên nếu catalog đã cũ hơn 6 giờ và Wi-Fi đang nối; không thì dùng catalog lưu
-  lần trước (đọc được khi không có mạng).
+Nguyên tắc: **tải ngay ở chỗ chọn, mỗi thứ một chỗ**.
+
+- **Themes, Home layout, Icons, Home picture → Pictures, Sleep screen**: các thứ đã có trên máy ở
+  trên (chọn bằng vòng tròn), rồi **More themes / More layouts / More icon packs / More
+  pictures**: gói của catalog chưa có trên máy, mỗi gói một nút **Download**.
+- **Font sách**: trong reader, **Aa → Typeface**. Font của catalog chưa tải hiện màu xám cuối lưới,
+  ghi “Download · cỡ”; chạm vào là tải (bật Wi-Fi nếu cần) rồi dùng luôn
+  (`view/reader/font_extras.rs`). Settings không còn lối vào font sách.
+- **Appearance → Extras**: chỉ để quản lý gói đã tải, theo loại: **Update** (có bản mới) hoặc
+  **Remove** (hỏi lại trước khi xóa); **Update all** ở trên cùng khi có bản mới. Dòng phụ của
+  mục Extras ghi số bản cập nhật đang chờ.
+- Catalog tự đọc lại khi mở các trang trên nếu đã cũ hơn 6 giờ và Wi-Fi đang nối; không thì dùng
+  catalog lưu lần trước (đọc được khi không có mạng; reader cũng đọc bản này). Không có nút “Look
+  for new packs”: chỉ khi chưa từng đọc được (**See what's available**) hoặc lỗi (**Try again**)
+  mới có một dòng để hỏi lại.
 
 Gỡ icon pack đang dùng thì Titos quay về icon mặc định.
 
 ### Themes
 
-**Settings → Home → Appearance → Theme**. Một theme đặt cùng lúc nhiều cài đặt:
-layout Home, icon pack, font hệ thống, font đọc sách, tranh Home, màn hình ngủ, dark mode (mục
-nào theme không ghi thì giữ nguyên). Trang Themes:
+**Settings → Appearance → Theme**. Một theme đặt cùng lúc nhiều cài đặt:
+layout Home, icon pack, font hệ thống, tranh Home, màn hình ngủ (mục nào theme không ghi thì giữ
+nguyên). `reading-font` và `dark-mode` trong `theme.toml` được đọc nhưng bỏ qua: font sách và
+trang tối là của reader. Trang Themes:
 
 - **Titos' own look**: không dùng theme; chọn nó là trả lại các cài đặt từ trước khi dùng theme.
-- Các theme đã tải, chọn bằng vòng tròn (hỏi lại, nói rõ theme đặt những gì); **Update** cạnh
-  theme có bản mới. Cập nhật theme đang dùng thì áp dụng lại luôn.
-- **Download themes**: theme của catalog. Tải theme là tải luôn các gói nó cần (`requires`);
+- Các theme đã tải, chọn bằng vòng tròn (hỏi lại, nói rõ theme đặt những gì). Bản mới cập nhật
+  ở Extras; cập nhật theme đang dùng thì áp dụng lại luôn.
+- **More themes**: theme của catalog. Tải theme là tải luôn các gói nó cần (`requires`);
   chọn một theme thiếu gói (bị xóa) thì các gói đó được tải lại trước.
 
 Lần đầu chọn một theme, Settings lưu các cài đặt nó sẽ đổi vào

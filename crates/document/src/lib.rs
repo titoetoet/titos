@@ -11,7 +11,7 @@ pub use crate::config::LayoutConfig;
 pub mod helpers;
 pub mod book;
 mod blitz;
-pub use blitz::family_names;
+pub use blitz::{family_names, reload_fonts};
 pub use graphics::image;
 
 use std::path::Path;

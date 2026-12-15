@@ -638,6 +638,8 @@ pub enum EntryId {
     SearchDirection(LinearDir),
     SetButtonScheme(ButtonScheme),
     SetFontFamily(String),
+    /// A book font of the extras' catalog, by id: downloaded, then used (`reader::font_extras`).
+    DownloadFont(String),
     SetFontSize(i32),
     SetTextAlign(TextAlign),
     SetMarginWidth(i32),

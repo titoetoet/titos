@@ -896,10 +896,18 @@ enum Item {
     Control(Control, Rectangle),
 }
 
-/// The typefaces to choose from, a page of them at a time.
+/// The typefaces to choose from, a page of them at a time: the families on the Kindle, then
+/// the catalog's fonts not downloaded yet (`offered`), after them in the grid.
 struct FontList {
     families: Vec<String>,
+    offered: Vec<::ui::extras::Pack>,
     page: usize,
+}
+
+impl FontList {
+    fn len(&self) -> usize {
+        self.families.len() + self.offered.len()
+    }
 }
 
 /// The sheets: a card above the toolbar's items, over the scrubber, as low as it can be so
@@ -1091,7 +1099,7 @@ impl ReadingSettings {
         if let Some(list) = &self.fonts {
             items.push(Item::Control(Control::BackToTabs, rect![header.min.x - px(16.0), header.min.y, header.min.x + px(380.0), header.max.y]));
             let (cols, per_page) = self.fonts_grid();
-            let pages = list.families.len().div_ceil(per_page).max(1);
+            let pages = list.len().div_ceil(per_page).max(1);
             if pages > 1 {
                 let x1 = close.min.x - px(16.0);
                 let p = rect![x1 - px(300.0), header.min.y, x1, header.max.y];
@@ -1105,7 +1113,7 @@ impl ReadingSettings {
             let inner = rect![b.min.x + pad, b.min.y + pad, b.max.x - pad, b.max.y - pad];
             let w = (inner.width() as i32 - (cols as i32 - 1) * gap) / cols as i32;
             let start = list.page * per_page;
-            for (k, i) in (start..list.families.len().min(start + per_page)).enumerate() {
+            for (k, i) in (start..list.len().min(start + per_page)).enumerate() {
                 let (row, col) = ((k / cols) as i32, (k % cols) as i32);
                 let x = inner.min.x + col * (w + gap);
                 let y = inner.min.y + row * (px(FAMILY) + gap);
@@ -1367,7 +1375,9 @@ impl ReadingSettings {
                 Action::Settings(Some(tab))
             },
             Control::Typeface => {
-                self.fonts = Some(FontList { families: Self::families(context, &state.font_family), page: 0 });
+                let families = Self::families(context, &state.font_family);
+                let offered = super::font_extras::offered(context, &families);
+                self.fonts = Some(FontList { families, offered, page: 0 });
                 self.redraw(rq);
                 return;
             },
@@ -1379,7 +1389,7 @@ impl ReadingSettings {
             Control::FontsPage(dir) => {
                 let per_page = self.fonts_grid().1;
                 if let Some(list) = self.fonts.as_mut() {
-                    let pages = list.families.len().div_ceil(per_page).max(1);
+                    let pages = list.len().div_ceil(per_page).max(1);
                     let page = (list.page as isize + dir).rem_euclid(pages as isize) as usize;
                     if page != list.page {
                         list.page = page;
@@ -1390,10 +1400,14 @@ impl ReadingSettings {
             },
             Control::Family(i) => {
                 if let Some(list) = self.fonts.take() {
-                    let family = list.families[i].clone();
                     self.redraw(rq);
-                    if family != state.font_family {
-                        bus.push_back(Event::Select(EntryId::SetFontFamily(family)));
+                    if let Some(family) = list.families.get(i) {
+                        if *family != state.font_family {
+                            bus.push_back(Event::Select(EntryId::SetFontFamily(family.clone())));
+                        }
+                    } else if let Some(pack) = list.offered.get(i - list.families.len()) {
+                        // Downloaded, then used: the reader says when it's ready.
+                        bus.push_back(Event::Select(EntryId::DownloadFont(pack.id.clone())));
                     }
                 }
                 return;
@@ -1616,6 +1630,17 @@ impl ReadingSettings {
             },
             Control::Family(i) => {
                 let Some(list) = &self.fonts else { return };
+                // The catalog's, not downloaded: in gray, with its size.
+                if i >= list.families.len() {
+                    let Some(pack) = list.offered.get(i - list.families.len()) else { return };
+                    let x = r.min.x + px(24.0);
+                    let width = Some(r.width() as i32 - px(96.0));
+                    draw_text(fb, fonts, &LABEL, &pack.name, x, r.min.y + px(44.0), width, MUTED);
+                    let size = ::ui::extras::size_label(pack.size);
+                    draw_text(fb, fonts, &KIND, &format!("Download · {}", size), x, r.min.y + px(76.0), width, MUTED);
+                    draw_icon(fb, "download", px(40.0), pt!(r.max.x - px(40.0), r.center().y), MUTED);
+                    return;
+                }
                 let family = &list.families[i];
                 let active = *family == state.font_family;
                 if active {

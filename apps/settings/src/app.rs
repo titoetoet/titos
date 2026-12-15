@@ -105,11 +105,10 @@ const SKETCH_H: f32 = 1000.0;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Page {
     Main,
-    // The six groups.
+    // The six groups (Appearance, below, is the first).
     Reading,
     Light,
     Resting,
-    Home,
     Connections,
     Kindle,
     // Reading: what holding the upper (true) or the lower page-turn button does; Explain's
@@ -129,19 +128,21 @@ pub enum Page {
     WifiIdle,
     // The battery, and what it lost while asleep (power-watch's battery.log).
     Battery,
-    // Home: the picture behind it (Default, None or Pictures, then the pictures to choose
-    // from), the system font, the icon pack, the applications.
+    // Appearance: Home's picture (Default, None or Pictures, then the pictures to choose
+    // from), the system font, the icon pack. Each page offers the catalog's others too.
     HomePicture,
     HomePictures,
     // The Kindle's name, on the Wibu banner.
     Name(NameForm),
     SystemFont,
     IconPack,
-    // Downloads (docs/titos/EXTRAS.md): the packs of one kind, or of all of them.
-    Extras(Option<ExtraKind>),
+    // Extras (docs/titos/EXTRAS.md): what was downloaded, to update or remove. Downloading is
+    // on each thing's own page (Themes, Home layout, Icons, pictures; fonts in the reader).
+    Extras,
     // Themes: choose one (it sets several things at once), or go back to one's own settings.
     Themes,
-    // What Titos looks like: the theme, then each thing it sets, one by one.
+    // What Titos looks like (a group of the main page): the theme, then each thing it sets,
+    // one by one, the name on Home, Extras.
     Appearance,
     // The home layouts, sketched: Titos', downloaded, the catalog's; one of them large.
     Layouts,
@@ -171,7 +172,6 @@ impl Page {
             Page::Reading => "Reading",
             Page::Light => "Light and night",
             Page::Resting => "Resting",
-            Page::Home => "Home",
             Page::Connections => "Connections",
             Page::Kindle => "This Kindle",
             Page::ButtonHold(true) => "Upper button held",
@@ -194,8 +194,7 @@ impl Page {
             Page::HomePictures => "Pictures",
             Page::SystemFont => "System font",
             Page::IconPack => "Icons",
-            Page::Extras(Some(kind)) => kind.title(),
-            Page::Extras(None) => "Downloads",
+            Page::Extras => "Extras",
             Page::Themes => "Themes",
             Page::Appearance => "Appearance",
             Page::Layouts => "Home layout",
@@ -348,10 +347,12 @@ enum Action {
     NameReset,
     SetUiFont(UiFont),
     SetIcons(String),
-    // Extras: download (or update) a pack of the catalog, take one away, look at the catalog again.
+    // Extras: download (or update) a pack of the catalog, take one away, look at the catalog
+    // again (when it couldn't be read), update every pack the catalog has news of.
     ExtraInstall(String),
     ExtraRemove(String),
     ExtrasRefresh,
+    ExtrasUpdateAll,
     // Use a downloaded theme (asked first), or go back to the settings from before themes.
     ApplyTheme(String),
     NoTheme,
@@ -952,8 +953,11 @@ impl SettingsApp {
                 Done::ExtraInstalled(id, name, result) => {
                     self.data.installing.retain(|i| i != &id);
                     self.read_installed();
-                    if matches!(self.page(), Page::IconPack) {
-                        self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
+                    match self.page() {
+                        Page::IconPack => self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir()),
+                        Page::Wallpaper(_) => self.data.pictures = sys::pictures(false),
+                        Page::HomePicture | Page::HomePictures => self.data.pictures = sys::pictures(true),
+                        _ => (),
                     }
                     let apply = self.data.apply_after.as_ref() == Some(&id);
                     if apply {
@@ -1075,15 +1079,12 @@ impl SettingsApp {
                 self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
                 self.load_extras(hub, false);
             },
-            Page::Extras(_) | Page::Themes | Page::Appearance | Page::Layouts | Page::LayoutPreview(_) => self.load_extras(hub, false),
-            Page::Home | Page::Storage | Page::Apps | Page::App(_) => {
-                if page == Page::Home {
-                    self.load_extras(hub, false);
-                }
-                if page != Page::Home && (self.data.storage.is_none() || page == Page::Storage) {
+            Page::Extras | Page::Themes | Page::Appearance | Page::Layouts | Page::LayoutPreview(_) => self.load_extras(hub, false),
+            Page::Storage | Page::Apps | Page::App(_) => {
+                if self.data.storage.is_none() || page == Page::Storage {
                     self.spawn(hub, || Done::Storage(storage()));
                 }
-                if page != Page::Home && (self.data.sizes.is_none() || page == Page::Storage) {
+                if self.data.sizes.is_none() || page == Page::Storage {
                     self.spawn(hub, || Done::Sizes(app_sizes(), cache_size()));
                 }
             },
@@ -1155,6 +1156,14 @@ impl SettingsApp {
             ui::net::ensure_online(ui::net::WAIT);
             Done::ExtraInstalled(id, pack.name.clone(), extras::install_with_requires(&places, &catalog.packs, &pack))
         });
+    }
+
+    /// The downloaded packs the catalog has another version of.
+    fn updates(&self) -> Vec<String> {
+        let Some(c) = &self.data.catalog else { return Vec::new() };
+        self.data.installed.packs.iter()
+            .filter(|i| c.get(&i.id).is_some_and(|p| extras::status(&self.data.installed, p) == extras::Status::Update))
+            .map(|i| i.id.clone()).collect()
     }
 
     /// What's on the Kindle: downloaded here (the registry) or copied by hand.
@@ -1625,7 +1634,7 @@ impl SettingsApp {
                 let Some(Page::Name(f)) = self.stack.last() else { return };
                 let name = if action == Action::NameReset { String::new() } else { f.text.text.trim().to_string() };
                 self.conf.set_home_name(&name);
-                // Back to Home's page, which says the name; Home shows it once Settings is left.
+                // Back to Appearance, which says the name; Home shows it once Settings is left.
                 self.back(hub, rq, context);
             },
             Action::SetUiFont(font) => {
@@ -1649,6 +1658,12 @@ impl SettingsApp {
             },
             Action::ExtrasRefresh => {
                 self.load_extras(hub, true);
+                self.refresh_body(rq);
+            },
+            Action::ExtrasUpdateAll => {
+                for id in self.updates() {
+                    self.install_extra(id, hub);
+                }
                 self.refresh_body(rq);
             },
             // Straight away, like a layout: Titos' own look puts the settings from before back.

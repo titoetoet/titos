@@ -1,4 +1,5 @@
 pub mod chrome;
+mod font_extras;
 mod bilingual;
 mod contents;
 mod results_bar;
@@ -4152,6 +4153,10 @@ impl Reader {
             },
             Event::Select(EntryId::SetFontFamily(ref font_family)) => {
                 self.set_font_family(font_family, hub, rq, context);
+                true
+            },
+            Event::Select(EntryId::DownloadFont(ref id)) => {
+                font_extras::download(id, hub, context);
                 true
             },
             Event::Select(EntryId::SetTextAlign(text_align)) => {

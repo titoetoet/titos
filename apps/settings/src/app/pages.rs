@@ -29,7 +29,6 @@ impl SettingsApp {
             Page::Reading => self.reading_rows(),
             Page::Light => self.light_rows(),
             Page::Resting => self.resting_rows(),
-            Page::Home => self.home_rows(),
             Page::Connections => self.connections_rows(),
             Page::Kindle => self.kindle_rows(),
 
@@ -86,10 +85,14 @@ impl SettingsApp {
             },
             Page::Wallpaper(deep) => self.wallpaper_rows(*deep),
             Page::HomePicture => self.home_picture_rows(),
-            Page::HomePictures => self.picture_rows(&c.home_picture(), true, Action::SetHomePicture),
+            Page::HomePictures => {
+                let mut rows = self.picture_rows(&c.home_picture(), true, Action::SetHomePicture);
+                rows.extend(self.more_rows(ExtraKind::Pictures, "More pictures"));
+                rows
+            },
             Page::SystemFont => self.system_font_rows(),
             Page::IconPack => self.icon_pack_rows(),
-            Page::Extras(kind) => self.extras_rows(*kind),
+            Page::Extras => self.extras_rows(),
             Page::Themes => self.theme_rows(),
             Page::Appearance => self.appearance_rows(),
             Page::Layouts => self.layout_rows(),
@@ -203,9 +206,12 @@ impl SettingsApp {
                     info("Date", now.format("%A, %B %-d, %Y").to_string()),
                     info("Time", clock(c.clock_24h(), &now)),
                     info("Time zone", zone_label(&d.zone, d.offset)),
+                    Row::new(Kind::Choice { icon: "clock", title: "Clock".to_string(), sub: None,
+                                            options: vec!["24-hour".to_string(), "12-hour".to_string()],
+                                            actions: vec![Action::SetClock24(true), Action::SetClock24(false)],
+                                            chosen: (!c.clock_24h()) as usize }, None),
                     nav("refresh-cw", if d.syncing { "Syncing…" } else { "Sync time now" },
                         Some("From the internet (needs Wi-Fi)".to_string()), None, Action::SyncTime),
-                    Row::new(Kind::Text("The clock's 12 or 24 hours: Home. The time zone: This Kindle → Time zone.".to_string()), None),
                 ]
             },
             Page::TimeZone => sys::ZONES.iter().map(|&(name, tz)| {
@@ -242,7 +248,7 @@ impl SettingsApp {
 
     fn main_rows(&self) -> Vec<Row> {
         let groups: [(&str, &str, String, Page); 6] = [
-            ("home-o", "Home", self.home_summary(), Page::Home),
+            ("layers", "Appearance", self.appearance_sub(), Page::Appearance),
             ("book-open", "Reading", self.reading_summary(), Page::Reading),
             ("sun", "Light and night", self.light_summary(), Page::Light),
             ("moon", "Resting", self.resting_summary(), Page::Resting),
@@ -351,12 +357,6 @@ impl SettingsApp {
             s.push_str(" · Wi-Fi off asleep");
         }
         s
-    }
-
-    fn home_summary(&self) -> String {
-        let c = &self.conf;
-        format!("{} layout · {} clock · {} apps", layout_name(&c.home_layout(), &self.data.installed),
-                if c.clock_24h() { "24-hour" } else { "12-hour" }, installed_apps().len())
     }
 
     fn connections_summary(&self) -> String {
@@ -586,6 +586,7 @@ impl SettingsApp {
             }
         }
         rows.extend(self.picture_rows(&s, false, |value| Action::SetWallpaper(deep, value)));
+        rows.extend(self.more_rows(ExtraKind::Pictures, "More pictures"));
         rows
     }
 
@@ -607,7 +608,7 @@ impl SettingsApp {
                      Some(Action::SetHomePicture("none:".to_string()))),
             Row::new(Kind::Radio { title: "Pictures".to_string(), sub: Some(sub), on: picture },
                      Some(Action::Open(Page::HomePictures))),
-            Row::new(Kind::Text("Your picture fills the screen behind both layouts, cut to its shape and \
+            Row::new(Kind::Text("Your picture fills the screen behind every layout, cut to its shape and \
                                 faded as much as text needs to stay readable. Changes when you leave Settings. Sleep screen pictures \
                                 have a folder of their own, under Resting.".to_string()), None),
         ]
@@ -644,7 +645,7 @@ impl SettingsApp {
                 .filter(|e| e.file_name().to_string_lossy().starts_with("ui-")).count();
             let count = if icons > 0 { plural(icons, "icon") } else { "Missing".to_string() };
             let on = chosen == *pack;
-            // Downloaded: its name and version (updates are in Downloads).
+            // Downloaded: its name and version (updates are in Extras).
             let row = match self.data.installed.get(pack) {
                 Some(i) => Row::new(Kind::Pack { title: i.name.clone(), sub: format!("{} · version {}", count, i.version), on: Some(on),
                                                  button: None, dim: false },
@@ -653,7 +654,8 @@ impl SettingsApp {
             };
             rows.push(row);
         }
-        rows.push(Row::new(Kind::Text(format!("An icon pack is a folder in “{}”: from Home → Downloads, or copied over USB with \
+        rows.extend(self.more_rows(ExtraKind::Icons, "More icon packs"));
+        rows.push(Row::new(Kind::Text(format!("An icon pack is a folder in “{}”: downloaded here, or copied over USB with \
             its SVG icons named as Titos' (ui-wifi.svg, ui-home.svg…). An icon it lacks is Titos'. Changes when you leave Settings.", folder)), None));
         rows
     }
@@ -713,41 +715,56 @@ impl SettingsApp {
         Row::new(Kind::Pack { title: p.name.clone(), sub: sub.join(" · "), on: None, button, dim: false }, action)
     }
 
-    /// Where the catalog stands: looking, why it couldn't, or a way to look again.
-    fn catalog_row(&self) -> Row {
+    /// Where the catalog stands, when there's something to say: looking, why it couldn't (and
+    /// a way to try again), or that it was never read. Read, there's no row: it's read again
+    /// by itself when it's old and Wi-Fi is on.
+    fn catalog_row(&self) -> Option<Row> {
         let d = &self.data;
         if self.conf.extras_catalog().trim().is_empty() {
-            return Row::new(Kind::Hint { icon: "info", text: "Downloads are turned off ([extras] catalog in titos.toml).".to_string() }, None);
+            return Some(Row::new(Kind::Hint { icon: "info", text: "Downloads are turned off ([extras] catalog in titos.toml).".to_string() }, None));
         }
         let (title, sub) = if d.catalog_loading {
-            ("Looking for packs…".to_string(), "Asking the catalog online".to_string())
+            ("Looking for more…", "Asking the catalog online".to_string())
         } else if let Some(e) = &d.catalog_error {
-            ("Look again".to_string(), e.clone())
-        } else if let Some(c) = &d.catalog {
-            let when = ui::chrono::TimeZone::timestamp_opt(&ui::chrono::Local, c.fetched, 0).single()
-                .map_or(String::new(), |t| t.format("%b %-d, %H:%M").to_string());
-            ("Look for new packs".to_string(), format!("Last looked {}", when))
+            ("Try again", e.clone())
+        } else if d.catalog.is_none() {
+            ("See what's available", "Connects to Wi-Fi".to_string())
         } else {
-            ("Look for packs".to_string(), "Connects to Wi-Fi".to_string())
+            return None;
         };
-        Row::new(Kind::Nav { icon: "refresh", title, sub: Some(sub), value: None, chevron: false, big: false, dim: d.catalog_loading },
-                 (!d.catalog_loading).then_some(Action::ExtrasRefresh))
+        Some(Row::new(Kind::Nav { icon: "refresh", title: title.to_string(), sub: Some(sub), value: None, chevron: false, big: false,
+                                  dim: d.catalog_loading },
+                      (!d.catalog_loading).then_some(Action::ExtrasRefresh)))
     }
 
-    /// The Downloads row's subtitle on Home.
-    fn downloads_sub(&self) -> String {
-        let updates = self.data.catalog.as_ref().map_or(0, |c| {
-            c.packs.iter().filter(|p| extras::status(&self.data.installed, p) == Status::Update).count()
-        });
+    /// The catalog's packs of `kind` not on the Kindle yet, under `title`, to download here;
+    /// then where the catalog stands, if it says anything.
+    fn more_rows(&self, kind: ExtraKind, title: &str) -> Vec<Row> {
+        let offered: Vec<&Pack> = self.offered(kind).filter(|p| !self.here(&p.id)).collect();
+        let mut rows = Vec::new();
+        if !offered.is_empty() {
+            rows.push(section(title));
+            rows.extend(offered.into_iter().map(|p| self.pack_row(p, false)));
+        }
+        rows.extend(self.catalog_row());
+        rows
+    }
+
+    /// Extras' row on Appearance: updates waiting, else what was downloaded.
+    fn extras_sub(&self) -> String {
+        let updates = self.updates().len();
+        let count = self.data.installed.packs.len();
         if updates > 0 {
-            format!("{} available", plural(updates, "update"))
+            format!("{} waiting", plural(updates, "update"))
+        } else if count > 0 {
+            format!("{} downloaded · update or remove them", plural(count, "pack"))
         } else {
-            "Themes, layouts, icon packs, fonts, pictures".to_string()
+            "Nothing downloaded yet".to_string()
         }
     }
 
-    /// Titos' own look (the settings from before themes), then the downloaded themes (chosen
-    /// with their ring). Downloading and updating them is Downloads' alone.
+    /// Titos' own look (the settings from before themes), the downloaded themes (chosen with
+    /// their ring), then the catalog's others, to download. Updates are in Extras.
     fn theme_rows(&self) -> Vec<Row> {
         let d = &self.data;
         let current = self.conf.theme();
@@ -764,26 +781,37 @@ impl SettingsApp {
                                             button: None, dim: false },
                                Some(Action::ApplyTheme(id.clone()))));
         }
-        rows.push(Row::new(Kind::Text("A theme sets the home layout, icons, system font and pictures in one go; the book \
-            font and dark pages stay the reader's. Titos' own look puts back your settings from before. More themes, and \
-            their updates: Home → Downloads. Changes when you leave Settings.".to_string()), None));
+        rows.extend(self.more_rows(ExtraKind::Themes, "More themes"));
+        rows.push(Row::new(Kind::Text("A theme sets the home layout, icons, system font and pictures in one go, and downloads \
+            the packs it uses; the book font and dark pages stay the reader's. Titos' own look puts back your settings from \
+            before. Changes when you leave Settings.".to_string()), None));
         rows
     }
 
-    /// The packs of `kind` (or of every kind): downloaded ones first (Update or Remove), then the
-    /// catalog's others (Download).
-    fn extras_rows(&self, kind: Option<ExtraKind>) -> Vec<Row> {
+    /// What was downloaded, by kind, to update or remove: Update all first when the catalog
+    /// has news. Nothing to download here: that's on each thing's own page.
+    fn extras_rows(&self) -> Vec<Row> {
         let d = &self.data;
         let mut rows = Vec::new();
-        let kinds: Vec<ExtraKind> = kind.map_or(ExtraKind::ALL.to_vec(), |k| vec![k]);
-        for k in kinds {
+        let updates = self.updates().len();
+        if updates > 0 {
+            let busy = !d.installing.is_empty();
+            rows.push(Row::new(Kind::Nav { icon: "download", title: if busy { "Updating…".to_string() } else { "Update all".to_string() },
+                                           sub: Some(plural(updates, "update")), value: None, chevron: false, big: false, dim: busy },
+                               (!busy).then_some(Action::ExtrasUpdateAll)));
+        } else if let Some(c) = d.catalog.as_ref().filter(|_| !d.catalog_loading && d.catalog_error.is_none() && !d.installed.packs.is_empty()) {
+            let when = ui::chrono::TimeZone::timestamp_opt(&ui::chrono::Local, c.fetched, 0).single()
+                .map_or(String::new(), |t| t.format("%b %-d, %H:%M").to_string());
+            rows.push(Row::new(Kind::Hint { icon: "check", text: format!("Everything is up to date (checked {}).", when) }, None));
+        }
+        rows.extend(self.catalog_row());
+        for k in ExtraKind::ALL {
             let installed: Vec<_> = d.installed.packs.iter().filter(|p| p.kind == k).collect();
-            let offered: Vec<&Pack> = self.offered(k).filter(|p| d.installed.get(&p.id).is_none()).collect();
-            if kind.is_none() && installed.is_empty() && offered.is_empty() {
+            if installed.is_empty() {
                 continue;
             }
-            rows.push(section(if installed.is_empty() { k.title().to_string() } else { format!("{} ({} downloaded)", k.title(), installed.len()) }));
-            for i in &installed {
+            rows.push(section(format!("{} ({})", k.title(), installed.len())));
+            for i in installed {
                 match self.catalog_pack(&i.id) {
                     Some(p) => rows.push(self.pack_row(p, true)),
                     // No longer in the catalog: it can still be removed.
@@ -792,36 +820,15 @@ impl SettingsApp {
                                                Some(Action::ExtraRemove(i.id.clone())))),
                 }
             }
-            for p in offered {
-                // Layouts sketched, as on their page: a tap opens one large, to download and use.
-                let sketch = (k == ExtraKind::Layouts && !self.here(&p.id))
-                    .then(|| p.sketch.as_deref().and_then(|t| ui::home_layout::parse(t).ok())).flatten();
-                match sketch {
-                    Some(sketch) => {
-                        let about = if p.description.is_empty() { format!("By {}", p.author) } else { p.description.clone() };
-                        rows.push(Row::new(Kind::Layout { sketch: Some(sketch), title: p.name.clone(),
-                                                          sub: format!("{} · {}", about, extras::size_label(p.size)),
-                                                          on: None, button: Some(self.extra_button(p)) },
-                                           Some(Action::Open(Page::LayoutPreview(p.id.clone())))));
-                    },
-                    None => rows.push(self.pack_row(p, true)),
-                }
-            }
-            if installed.is_empty() && self.offered(k).next().is_none() && !d.catalog_loading {
-                rows.push(Row::new(Kind::Text(format!("No {} in the catalog yet.", k.title().to_lowercase())), None));
-            }
         }
-        rows.push(self.catalog_row());
-        rows.push(Row::new(Kind::Text(match kind {
-            Some(ExtraKind::Icons) => "Choose a downloaded icon pack under Home → Appearance → Icons.",
-            Some(ExtraKind::Fonts) => "Downloaded fonts are in the reader's Display sheet, under Typeface.",
-            Some(ExtraKind::Pictures) => "Downloaded pictures are with yours: Home → Home picture, Resting → Sleep screen.",
-            Some(ExtraKind::Themes) => "Choose a downloaded theme under Home → Appearance → Theme.",
-            Some(ExtraKind::Layouts) => "Choose a downloaded layout under Home → Appearance → Home layout.",
-            None => "Themes, layouts, icon packs, fonts and pictures made for Titos, all downloaded and updated here. Each is \
-                     checked before it's installed, and holds no programs. Choose them under Home → Appearance; fonts in the \
-                     reader's Display sheet.",
-        }.to_string()), None));
+        let text = if d.installed.packs.is_empty() {
+            "Nothing downloaded yet. Themes, home layouts, icon packs and pictures are offered on their own pages in \
+             Appearance; book fonts in the reader, under Aa → Typeface."
+        } else {
+            "Downloaded themes, layouts, icon packs, fonts and pictures. More of them are offered on their own pages in \
+             Appearance; book fonts in the reader, under Aa → Typeface."
+        };
+        rows.push(Row::new(Kind::Text(text.to_string()), None));
         rows
     }
 
@@ -851,25 +858,6 @@ impl SettingsApp {
         rows
     }
 
-    fn home_rows(&self) -> Vec<Row> {
-        let c = &self.conf;
-        let now = ui::chrono::Local::now();
-        let h24 = c.clock_24h();
-        let name = c.home_name();
-        vec![
-            nav("layers", "Appearance", Some(self.appearance_sub()), None, Action::Open(Page::Appearance)),
-            Row::new(Kind::Choice { icon: "clock", title: "Clock".to_string(),
-                                    sub: Some(format!("It's {} now", clock(h24, &now))),
-                                    options: vec!["24-hour".to_string(), "12-hour".to_string()],
-                                    actions: vec![Action::SetClock24(true), Action::SetClock24(false)], chosen: (!h24) as usize }, None),
-            nav("edit", &format!("Name: {}", if name.is_empty() { "Titos" } else { &name }),
-                Some("Beside the logo on Home (Wibu)".to_string()), None,
-                Action::Open(Page::Name(NameForm { text: TextField::new(&name), telex: false }))),
-            nav("download", "Downloads", Some(self.downloads_sub()), None, Action::Open(Page::Extras(None))),
-            nav("layout-grid", "Applications", Some(format!("{} installed, their sizes", installed_apps().len())), None, Action::Open(Page::Apps)),
-        ]
-    }
-
     /// The theme in use, and whether it was changed since.
     fn theme_label(&self) -> String {
         let Some(id) = self.conf.theme() else { return "None".to_string() };
@@ -878,7 +866,7 @@ impl SettingsApp {
         if changed { format!("{} (changed)", name) } else { name }
     }
 
-    /// Appearance's row on Home: the theme, else the layout and the icons.
+    /// Appearance's row on the main page: the theme, else the layout, the icons, the font.
     fn appearance_sub(&self) -> String {
         let c = &self.conf;
         if c.theme().is_some() {
@@ -898,6 +886,7 @@ impl SettingsApp {
             .filter(|d| !d.is_empty())
             .unwrap_or_else(|| "How Home is laid out".to_string());
         let changed = self.theme_label().ends_with("(changed)");
+        let name = c.home_name();
         vec![
             nav("layers", &format!("Theme: {}", self.theme_label()),
                 Some(if changed { "You changed some of it below".to_string() } else { "Sets everything below in one go".to_string() }),
@@ -914,13 +903,18 @@ impl SettingsApp {
                 Action::Open(Page::HomePicture)),
             nav("moon", &format!("Sleep screen: {}", wallpaper_name(&c.wallpaper(false))), None, None,
                 Action::Open(Page::Wallpaper(false))),
+            nav("edit", &format!("Name on Home: {}", if name.is_empty() { "Titos" } else { &name }),
+                Some("Beside the logo (Wibu layout)".to_string()), None,
+                Action::Open(Page::Name(NameForm { text: TextField::new(&name), telex: false }))),
+            section("Downloaded"),
+            nav("download", "Extras", Some(self.extras_sub()), None, Action::Open(Page::Extras)),
             // No closing text: it took a second page of its own. The Theme and Home layout pages
             // say when changes show.
         ]
     }
 
-    /// The layouts, sketched: Titos', then the downloaded ones. A tap opens one large.
-    /// The catalog's are in Downloads (sketched there too).
+    /// The layouts, sketched: Titos', the downloaded ones, then the catalog's others (sketched
+    /// from the catalog, to download). A tap opens one large. Updates are in Extras.
     fn layout_rows(&self) -> Vec<Row> {
         let d = &self.data;
         let current = self.conf.home_layout();
@@ -939,9 +933,19 @@ impl SettingsApp {
                                               on: Some(&current == id), button: None },
                                Some(Action::Open(Page::LayoutPreview(id.clone())))));
         }
+        let offered: Vec<&Pack> = self.offered(ExtraKind::Layouts).filter(|p| !self.here(&p.id)).collect();
+        if !offered.is_empty() {
+            rows.push(section("More layouts"));
+        }
+        for p in offered {
+            let sketch = p.sketch.as_deref().and_then(|t| ui::home_layout::parse(t).ok());
+            let about = if p.description.is_empty() { format!("By {}", p.author) } else { p.description.clone() };
+            rows.push(Row::new(Kind::Layout { sketch, title: p.name.clone(), sub: about, on: None, button: Some(self.extra_button(p)) },
+                               Some(Action::Open(Page::LayoutPreview(p.id.clone())))));
+        }
+        rows.extend(self.catalog_row());
         rows.push(Row::new(Kind::Text("A layout places Home's cards; it holds no pictures: the home picture stays \
-            behind it, whichever layout. Tap one to see it large. More layouts, and their updates: Home → Downloads. \
-            Changes when you leave Settings.".to_string()), None));
+            behind it, whichever layout. Tap one to see it large. Changes when you leave Settings.".to_string()), None));
         rows
     }
 
@@ -1028,6 +1032,7 @@ impl SettingsApp {
         };
         vec![
             nav("database", "Storage", Some(storage), None, Action::Open(Page::Storage)),
+            nav("layout-grid", "Applications", Some(format!("{} installed, their sizes", installed_apps().len())), None, Action::Open(Page::Apps)),
             nav("calendar", "Date and time", Some(format!("{} · {}", now.format("%b %-d, %Y"), clock(c.clock_24h(), &now))), None,
                 Action::Open(Page::DateTime)),
             nav("globe", "Time zone", Some(zone_label(&d.zone, d.offset)), None, Action::Open(Page::TimeZone)),
