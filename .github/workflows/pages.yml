@@ -1,0 +1,50 @@
+# The install page on GitHub Pages (docs/titos/INSTALL.md): https://titoetoet.github.io/titos/,
+# which the Kindle's browser opens; its Install button downloads Titos.sh. Built by
+# deploy/installer-build.sh from system/install/.
+#
+# Once, in the repository's Settings → Pages: Source = GitHub Actions.
+# Runs when the page or the installer change on main, after each release (release.yml starts it,
+# for the version line), or by hand (Actions → Pages → Run workflow).
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - system/install/**
+      - deploy/installer-build.sh
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the installer
+        run: sh tools/test-installer.sh
+      - name: Build the page
+        run: sh deploy/installer-build.sh target/site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: target/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

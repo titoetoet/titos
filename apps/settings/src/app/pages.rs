@@ -1092,6 +1092,9 @@ impl SettingsApp {
                     format!("Last: {} ({})", p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()), sys::human_size(*size))
                 })), None, if d.backing_up { Action::Unavailable("Backing up…") } else { Action::Backup }),
             nav("list", "Logs", Some("What Titos and its scripts wrote".to_string()), None, Action::Open(Page::Logs)),
+            toggle("play", "Open at startup",
+                   Some(if d.autostart { "Titos opens when the Kindle starts" } else { "Open Titos from the Library: Titos" }),
+                   d.autostart, Action::SetAutostart(!d.autostart)),
             nav("refresh", "Software update", Some(format!("{}: look for a newer Titos", titos_version())), None,
                 Action::TitosUpdate(UpdateRequest::Check)),
         ];

@@ -58,6 +58,7 @@ struct Fake {
     profiles: Vec<(i64, String)>,
     screensaver: u32,
     usb_ssh: bool,
+    autostart: bool,
     bt: bool,
     // Address, name.
     bt_paired: Vec<(String, String)>,
@@ -76,6 +77,7 @@ static FAKE_DEVICE: LazyLock<Mutex<Fake>> = LazyLock::new(|| Mutex::new(Fake {
     profiles: vec![(1, "TitosX_5G".to_string()), (2, "Home".to_string()), (3, "Office".to_string())],
     screensaver: 600,
     usb_ssh: true,
+    autostart: false,
 }));
 
 fn fake_device() -> std::sync::MutexGuard<'static, Fake> {
@@ -889,6 +891,42 @@ pub fn set_usb_ssh(on: bool) -> Result<(), String> {
     }
     run("sh", &[USB_SSH, if on { "on" } else { "drive" }]).map(|_| ())
         .ok_or_else(|| "Couldn't switch the USB mode.".to_string())
+}
+
+/// Titos' script that makes it open when the Kindle starts, or not (/mnt/us/emergency.sh's block,
+/// the Paperwhite's upstart job).
+const AUTOSTART: &str = "/var/local/titos/scripts/autostart.sh";
+/// Left by the installer (system/install/installer.sh): Settings' first start asks about
+/// opening at startup.
+const WELCOME: &str = "/var/local/titos/.welcome";
+
+/// Titos opens by itself when the Kindle starts (Settings → This Kindle → Open at startup).
+pub fn autostart() -> bool {
+    if fake() {
+        return fake_device().autostart;
+    }
+    run("sh", &[AUTOSTART, "status"]).is_some()
+}
+
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    if fake() {
+        fake_device().autostart = on;
+        return Ok(());
+    }
+    if !std::path::Path::new(AUTOSTART).exists() {
+        return Err("Titos' autostart.sh is missing: update Titos.".to_string());
+    }
+    run("sh", &[AUTOSTART, if on { "on" } else { "off" }]).map(|_| ())
+        .ok_or_else(|| "Couldn't change how Titos starts (Logs: the installer's).".to_string())
+}
+
+/// Titos was just installed: ask about opening at startup, once. In the emulator, with
+/// `SETTINGS_WELCOME=1`.
+pub fn take_welcome() -> bool {
+    if fake() {
+        return std::env::var("SETTINGS_WELCOME").is_ok_and(|v| v == "1");
+    }
+    std::fs::remove_file(WELCOME).is_ok()
 }
 
 pub fn usb_drive_mode() -> bool {

@@ -56,8 +56,14 @@ cp "$ROOT/LICENSE-AGPLv3" "$ROOT/NOTICE.md" dist/
 # The installer and the hard-linker go with every release: an update installs with the scripts
 # it brings (docs/titos/UPDATE.md §5).
 cp "$ROOT/deploy/kindle-install.sh" "$ROOT/deploy/kindle-dedupe.sh" dist/scripts/
-# The boot starter, for post-update.sh to refresh /mnt/us/emergency.sh.
-cp "$ROOT/system/emergency.sh" dist/scripts/
+# What Titos puts on /mnt/us (scripts/kindle-setup.sh) and the boot job, so that a release
+# installs on a Kindle that has never seen the computer (system/install/Titos.sh).
+mkdir -p dist/scripts/kindle
+cp "$ROOT/system/custom-mode.sh" "$ROOT/system/kaf-holder.lua" "$ROOT/system/progress.sh" \
+	"$ROOT/system/kpm-app.sh" "$ROOT/system/upstart/titos.conf" dist/scripts/kindle/
+cp -R "$ROOT/system/progress" dist/scripts/kindle/
+cp "$ROOT/system/emergency.sh" dist/scripts/kindle/titos-autostart.sh
+cp "$ROOT/system/applications/titos.sh" dist/scripts/kindle/titos-launcher.sh
 # "<version> <build> <commit>", for the scripts on the Kindle.
 echo "$TITOS_VERSION $TITOS_BUILD $TITOS_GIT" > dist/VERSION
 

@@ -63,6 +63,14 @@ run = "apps/rescue/run-emulator.sh"
 description = "Test vòng lặp của system/titos.sh trên host (hand-off, crash, màn hình cứu hộ) với Titos/app/lipc giả"
 run = "sh tools/test-titos-sh.sh -v"
 
+[tasks."installer:build"]
+description = "Trang cài đặt (GitHub Pages) và Titos.sh vào target/site/: trình duyệt của Kindle tải Titos.sh, nó tự cài (docs/titos/INSTALL.md)"
+run = "sh deploy/installer-build.sh"
+
+[tasks."installer:test"]
+description = "Test installer (system/install/installer.sh) và scripts/autostart.sh trên host, với một bản phát hành giả qua HTTP"
+run = "sh tools/test-installer.sh"
+
 [tasks."koa2:dropbear"]
 env = { KINDLE_HOST = "koa2", KINDLE_TARGET = "armv7-unknown-linux-gnueabi" }
 description = "Build dropbear của Jobman (tĩnh, soft-float) cho KOA2 → thirdparty/koa2-ssh/dropbearmulti"
@@ -564,7 +572,10 @@ ssh "$KINDLE_HOST" "mkdir -p /mnt/us/custom /mnt/us/Applications/Titos && rm -f 
 scp system/kpm-app.sh "$KINDLE_HOST:/mnt/us/custom/"
 scp system/applications/titos.sh "$KINDLE_HOST:/mnt/us/Applications/Titos/titos.sh"
 ssh "$KINDLE_HOST" sh /mnt/us/custom/kpm-app.sh add titos Titos /mnt/us/Applications/Titos/titos.sh
-scp system/emergency.sh "$KINDLE_HOST:/mnt/us/emergency.sh"
+# Tự mở Titos khi boot: khối có đánh dấu trong /mnt/us/emergency.sh (system/scripts/autostart.sh, như
+# Settings → This Kindle → Open at startup); tắt: ssh kindle sh /var/local/titos/scripts/autostart.sh off
+scp system/emergency.sh "$KINDLE_HOST:/mnt/us/custom/titos-autostart.sh"
+ssh "$KINDLE_HOST" sh -s on < system/scripts/autostart.sh
 '''
 
 [tasks."koa2:install"]
