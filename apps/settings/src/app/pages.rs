@@ -9,7 +9,7 @@ use ui::{adblock, ai};
 use ui::extras::{self, ExtraKind, Pack, Status};
 use crate::conf::BUTTON_HOLD_ACTIONS;
 use crate::sys::{self, Network, LEVEL_MAX};
-use crate::{logs, power};
+use crate::power;
 use super::*;
 
 /// The orientations: the rotation lock's value, the choice's label, what it does.
@@ -86,11 +86,7 @@ impl SettingsApp {
             },
             Page::Wallpaper(deep) => self.wallpaper_rows(*deep),
             Page::HomePicture => self.home_picture_rows(),
-            Page::HomePictures => {
-                let mut rows = self.picture_rows(&c.home_picture(), true, Action::SetHomePicture);
-                rows.push(self.more_pictures_row());
-                rows
-            },
+            Page::HomePictures => self.picture_rows(&c.home_picture(), true, Action::SetHomePicture),
             Page::SystemFont => self.system_font_rows(),
             Page::IconPack => self.icon_pack_rows(),
             Page::Extras(kind) => self.extras_rows(*kind),
@@ -215,20 +211,6 @@ impl SettingsApp {
             Page::TimeZone => sys::ZONES.iter().map(|&(name, tz)| {
                 radio(&format!("{} · {}", sys::offset_label(sys::posix_offset(tz)), city(name)), d.zone == name, Action::SetZone(name))
             }).collect(),
-            Page::Logs => (0..logs::LOGS.len()).map(|i| {
-                let (name, _, what) = logs::LOGS[i];
-                let size = std::fs::metadata(logs::path(i)).ok().map_or("Missing".to_string(), |m| sys::human_size(m.len()));
-                nav("file", name, Some(what.to_string()), Some(size), Action::Open(Page::Log(i)))
-            }).collect(),
-            Page::Log(i) => {
-                if let Some(e) = &d.log_error {
-                    vec![Row::new(Kind::Text(e.clone()), None)]
-                } else if d.log_lines.is_empty() {
-                    vec![Row::new(Kind::Text(format!("{} is empty.", logs::LOGS[*i].1)), None)]
-                } else {
-                    d.log_lines.iter().map(|l| Row::new(Kind::Mono(l.clone()), None)).collect()
-                }
-            },
             Page::About => {
                 let mut rows = vec![
                     info("Model", CURRENT_DEVICE.marketing_name()),
@@ -340,8 +322,8 @@ impl SettingsApp {
             parts.push(format!("Warmer from {}", c.warmth_schedule_time(0)));
         }
         let night = match (c.night_dark(), c.night_wifi_off()) {
-            (true, true) => Some("dark and Wi-Fi off"),
-            (true, false) => Some("dark"),
+            (true, true) => Some("dark pages and Wi-Fi off"),
+            (true, false) => Some("dark pages"),
             (false, true) => Some("Wi-Fi off"),
             (false, false) => None,
         };
@@ -403,8 +385,8 @@ impl SettingsApp {
             .map(|t| ui::chrono::DateTime::<ui::chrono::Local>::from(t).format("last backup %b %-d").to_string())
             .unwrap_or_else(|| "no backup yet".to_string());
         match d.usage {
-            Some(u) => format!("{} free · {} · logs, restart", sys::human_size(u.free), backup),
-            None => format!("Storage, date and time · {} · logs, restart", backup),
+            Some(u) => format!("{} free · {} · update, restart", sys::human_size(u.free), backup),
+            None => format!("Storage, date and time · {} · update, restart", backup),
         }
     }
 
@@ -436,8 +418,6 @@ impl SettingsApp {
             nav("sparkle", "Explain", Some(format!("Asks {} about words and passages", self.data.ai.current().name)), None,
                 Action::Open(Page::Ai)),
             nav("globe", "Web pages", Some(format!("{} in pages opened in Full page", adblock)), None, Action::Open(Page::Browser)),
-            nav("type", "Fonts", Some("Download fonts for your books".to_string()), None,
-                Action::Open(Page::Extras(Some(ExtraKind::Fonts)))),
         ]
     }
 
@@ -465,7 +445,8 @@ impl SettingsApp {
             ]);
         }
         rows.push(section("Night"));
-        rows.push(toggle("contrast", "Dark mode at night", None, c.night_dark(), Action::ToggleNightDark));
+        rows.push(toggle("contrast", "Dark pages at night", Some("In the reader only: Titos' other screens stay light"),
+                         c.night_dark(), Action::ToggleNightDark));
         rows.push(toggle("wifi-off", "Wi-Fi off at night", None, c.night_wifi_off(), Action::ToggleNightWifi));
         if c.night_dark() || c.night_wifi_off() {
             rows.push(nav("moon", &format!("Night from {}", c.night_time(0)), None, None, Action::Open(Page::NightTime(0))));
@@ -605,7 +586,6 @@ impl SettingsApp {
             }
         }
         rows.extend(self.picture_rows(&s, false, |value| Action::SetWallpaper(deep, value)));
-        rows.push(self.more_pictures_row());
         rows
     }
 
@@ -664,34 +644,16 @@ impl SettingsApp {
                 .filter(|e| e.file_name().to_string_lossy().starts_with("ui-")).count();
             let count = if icons > 0 { plural(icons, "icon") } else { "Missing".to_string() };
             let on = chosen == *pack;
-            // Downloaded: its name, and Update beside it when the catalog has another version.
-            let row = match (self.data.installed.get(pack), self.catalog_pack(pack)) {
-                (Some(i), offered) => {
-                    let update = offered.filter(|p| extras::status(&self.data.installed, p) == Status::Update);
-                    let sub = match update {
-                        Some(p) => format!("{} · {} → {}", count, i.version, p.version),
-                        None => format!("{} · version {}", count, i.version),
-                    };
-                    Row::new(Kind::Pack { title: i.name.clone(), sub, on: Some(on), button: update.map(|p| self.extra_button(p)), dim: false },
-                             Some(Action::SetIcons(pack.clone())))
-                },
-                (None, _) => Row::new(Kind::Radio { title: pack.clone(), sub: Some(count), on }, Some(Action::SetIcons(pack.clone()))),
+            // Downloaded: its name and version (updates are in Downloads).
+            let row = match self.data.installed.get(pack) {
+                Some(i) => Row::new(Kind::Pack { title: i.name.clone(), sub: format!("{} · version {}", count, i.version), on: Some(on),
+                                                 button: None, dim: false },
+                                    Some(Action::SetIcons(pack.clone()))),
+                None => Row::new(Kind::Radio { title: pack.clone(), sub: Some(count), on }, Some(Action::SetIcons(pack.clone()))),
             };
             rows.push(row);
         }
-        let offered: Vec<&Pack> = self.offered(ExtraKind::Icons).filter(|p| !packs.contains(&p.id)).collect();
-        if !offered.is_empty() {
-            rows.push(section(format!("Download icon packs ({})", offered.len())));
-            for p in offered {
-                rows.push(self.pack_row(p, false));
-            }
-        }
-        rows.push(self.catalog_row());
-        if self.data.installed.packs.iter().any(|p| p.kind == ExtraKind::Icons) {
-            rows.push(nav("download", "Downloaded icon packs", Some("Update or remove them".to_string()), None,
-                          Action::Open(Page::Extras(Some(ExtraKind::Icons)))));
-        }
-        rows.push(Row::new(Kind::Text(format!("An icon pack is a folder in “{}”: downloaded here, or copied over USB with \
+        rows.push(Row::new(Kind::Text(format!("An icon pack is a folder in “{}”: from Home → Downloads, or copied over USB with \
             its SVG icons named as Titos' (ui-wifi.svg, ui-home.svg…). An icon it lacks is Titos'. Changes when you leave Settings.", folder)), None));
         rows
     }
@@ -784,8 +746,8 @@ impl SettingsApp {
         }
     }
 
-    /// Titos' own look (the settings from before themes), the downloaded themes (chosen with
-    /// their ring, Update beside it), then the catalog's others.
+    /// Titos' own look (the settings from before themes), then the downloaded themes (chosen
+    /// with their ring). Downloading and updating them is Downloads' alone.
     fn theme_rows(&self) -> Vec<Row> {
         let d = &self.data;
         let current = self.conf.theme();
@@ -798,32 +760,14 @@ impl SettingsApp {
         for (id, theme) in &d.themes {
             let name = d.installed.get(id).map(|p| p.name.clone())
                 .or_else(|| self.catalog_pack(id).map(|p| p.name.clone())).unwrap_or_else(|| id.clone());
-            let update = self.catalog_pack(id).filter(|p| extras::status(&d.installed, p) == Status::Update);
-            let sub = match update {
-                Some(p) => format!("Update {} → {}", d.installed.get(id).map_or("", |i| i.version.as_str()), p.version),
-                None => theme_summary(theme, &d.installed),
-            };
-            rows.push(Row::new(Kind::Pack { title: name, sub, on: Some(current.as_ref() == Some(id)),
-                                            button: update.map(|p| self.extra_button(p)), dim: false },
+            rows.push(Row::new(Kind::Pack { title: name, sub: theme_summary(theme, &d.installed), on: Some(current.as_ref() == Some(id)),
+                                            button: None, dim: false },
                                Some(Action::ApplyTheme(id.clone()))));
         }
-        let offered: Vec<&Pack> = self.offered(ExtraKind::Themes).filter(|p| !self.here(&p.id)).collect();
-        if !offered.is_empty() {
-            rows.push(section(format!("Download themes ({})", offered.len())));
-            for p in offered {
-                rows.push(self.pack_row(p, false));
-            }
-        }
-        rows.push(self.catalog_row());
-        rows.push(Row::new(Kind::Text("A theme sets the home layout, icons, fonts and pictures in one go, and downloads \
-            the packs it uses. Titos' own look puts back your settings from before. Changes when you leave Settings.".to_string()), None));
+        rows.push(Row::new(Kind::Text("A theme sets the home layout, icons, system font and pictures in one go; the book \
+            font and dark pages stay the reader's. Titos' own look puts back your settings from before. More themes, and \
+            their updates: Home → Downloads. Changes when you leave Settings.".to_string()), None));
         rows
-    }
-
-    /// The pictures' pages end with the way to more of them.
-    fn more_pictures_row(&self) -> Row {
-        nav("download", "Download pictures", Some("Packs of pictures for Home and the sleep screen".to_string()), None,
-            Action::Open(Page::Extras(Some(ExtraKind::Pictures))))
     }
 
     /// The packs of `kind` (or of every kind): downloaded ones first (Update or Remove), then the
@@ -849,7 +793,19 @@ impl SettingsApp {
                 }
             }
             for p in offered {
-                rows.push(self.pack_row(p, true));
+                // Layouts sketched, as on their page: a tap opens one large, to download and use.
+                let sketch = (k == ExtraKind::Layouts && !self.here(&p.id))
+                    .then(|| p.sketch.as_deref().and_then(|t| ui::home_layout::parse(t).ok())).flatten();
+                match sketch {
+                    Some(sketch) => {
+                        let about = if p.description.is_empty() { format!("By {}", p.author) } else { p.description.clone() };
+                        rows.push(Row::new(Kind::Layout { sketch: Some(sketch), title: p.name.clone(),
+                                                          sub: format!("{} · {}", about, extras::size_label(p.size)),
+                                                          on: None, button: Some(self.extra_button(p)) },
+                                           Some(Action::Open(Page::LayoutPreview(p.id.clone())))));
+                    },
+                    None => rows.push(self.pack_row(p, true)),
+                }
             }
             if installed.is_empty() && self.offered(k).next().is_none() && !d.catalog_loading {
                 rows.push(Row::new(Kind::Text(format!("No {} in the catalog yet.", k.title().to_lowercase())), None));
@@ -857,12 +813,14 @@ impl SettingsApp {
         }
         rows.push(self.catalog_row());
         rows.push(Row::new(Kind::Text(match kind {
-            Some(ExtraKind::Icons) => "Choose a downloaded icon pack under Home → Icons.",
+            Some(ExtraKind::Icons) => "Choose a downloaded icon pack under Home → Appearance → Icons.",
             Some(ExtraKind::Fonts) => "Downloaded fonts are in the reader's Display sheet, under Typeface.",
             Some(ExtraKind::Pictures) => "Downloaded pictures are with yours: Home → Home picture, Resting → Sleep screen.",
             Some(ExtraKind::Themes) => "Choose a downloaded theme under Home → Appearance → Theme.",
             Some(ExtraKind::Layouts) => "Choose a downloaded layout under Home → Appearance → Home layout.",
-            None => "Themes, layouts, icon packs, fonts and pictures made for Titos. Each is checked before it's installed, and holds no programs.",
+            None => "Themes, layouts, icon packs, fonts and pictures made for Titos, all downloaded and updated here. Each is \
+                     checked before it's installed, and holds no programs. Choose them under Home → Appearance; fonts in the \
+                     reader's Display sheet.",
         }.to_string()), None));
         rows
     }
@@ -939,7 +897,6 @@ impl SettingsApp {
             .or_else(|| self.data.layouts.iter().find(|(i, _)| i == &layout).map(|(_, l)| l.description.clone()))
             .filter(|d| !d.is_empty())
             .unwrap_or_else(|| "How Home is laid out".to_string());
-        let book_font = c.reading_font().unwrap_or_else(|| "Titos' default".to_string());
         let changed = self.theme_label().ends_with("(changed)");
         vec![
             nav("layers", &format!("Theme: {}", self.theme_label()),
@@ -952,21 +909,18 @@ impl SettingsApp {
                 Action::Open(Page::IconPack)),
             nav("type", &format!("System font: {}", c.ui_font().name()), Some("Titos' screens and every app".to_string()), None,
                 Action::Open(Page::SystemFont)),
-            nav("book-open", &format!("Book font: {}", book_font), Some("Chosen while reading · download more".to_string()), None,
-                Action::Open(Page::Extras(Some(ExtraKind::Fonts)))),
             nav("image", &format!("Home picture: {}", home_picture_name(&c.home_picture())),
                 Some(picture_name(&c.home_picture()).unwrap_or_else(|| "Behind the home screen, whatever the layout".to_string())), None,
                 Action::Open(Page::HomePicture)),
             nav("moon", &format!("Sleep screen: {}", wallpaper_name(&c.wallpaper(false))), None, None,
                 Action::Open(Page::Wallpaper(false))),
-            toggle("contrast", "Dark mode", Some("White on black, everywhere"), c.inverted(), Action::ToggleDark),
             // No closing text: it took a second page of its own. The Theme and Home layout pages
             // say when changes show.
         ]
     }
 
-    /// The layouts, sketched: Titos', the downloaded ones (Update beside them), then the
-    /// catalog's others (sketched too, from the catalog). A tap opens one large.
+    /// The layouts, sketched: Titos', then the downloaded ones. A tap opens one large.
+    /// The catalog's are in Downloads (sketched there too).
     fn layout_rows(&self) -> Vec<Row> {
         let d = &self.data;
         let current = self.conf.home_layout();
@@ -981,29 +935,13 @@ impl SettingsApp {
             rows.push(section(format!("Downloaded ({})", d.layouts.len())));
         }
         for (id, layout) in &d.layouts {
-            let update = self.catalog_pack(id).filter(|p| extras::status(&d.installed, p) == Status::Update);
-            let sub = match update {
-                Some(p) => format!("Update {} → {}", d.installed.get(id).map_or("", |i| i.version.as_str()), p.version),
-                None => layout.description.clone(),
-            };
-            rows.push(Row::new(Kind::Layout { sketch: Some(layout.clone()), title: layout.name.clone(), sub, on: Some(&current == id),
-                                              button: update.map(|p| self.extra_button(p)) },
+            rows.push(Row::new(Kind::Layout { sketch: Some(layout.clone()), title: layout.name.clone(), sub: layout.description.clone(),
+                                              on: Some(&current == id), button: None },
                                Some(Action::Open(Page::LayoutPreview(id.clone())))));
         }
-        let offered: Vec<&Pack> = self.offered(ExtraKind::Layouts).filter(|p| !self.here(&p.id)).collect();
-        if !offered.is_empty() {
-            rows.push(section(format!("Download layouts ({})", offered.len())));
-        }
-        for p in offered {
-            let sketch = p.sketch.as_deref().and_then(|t| ui::home_layout::parse(t).ok());
-            let about = if p.description.is_empty() { format!("By {}", p.author) } else { p.description.clone() };
-            rows.push(Row::new(Kind::Layout { sketch, title: p.name.clone(), sub: about,
-                                              on: None, button: Some(self.extra_button(p)) },
-                               Some(Action::Open(Page::LayoutPreview(p.id.clone())))));
-        }
-        rows.push(self.catalog_row());
         rows.push(Row::new(Kind::Text("A layout places Home's cards; it holds no pictures: the home picture stays \
-            behind it, whichever layout. Tap one to see it large. Changes when you leave Settings.".to_string()), None));
+            behind it, whichever layout. Tap one to see it large. More layouts, and their updates: Home → Downloads. \
+            Changes when you leave Settings.".to_string()), None));
         rows
     }
 
@@ -1088,7 +1026,7 @@ impl SettingsApp {
             (None, Some(u)) => format!("{} free of {}", sys::human_size(u.free), sys::human_size(u.total)),
             _ => "Measuring…".to_string(),
         };
-        let mut rows = vec![
+        vec![
             nav("database", "Storage", Some(storage), None, Action::Open(Page::Storage)),
             nav("calendar", "Date and time", Some(format!("{} · {}", now.format("%b %-d, %Y"), clock(c.clock_24h(), &now))), None,
                 Action::Open(Page::DateTime)),
@@ -1097,24 +1035,12 @@ impl SettingsApp {
                 Some(d.backups.first().map_or("Notes, highlights, flashcards, settings, to the USB drive".to_string(), |(p, size)| {
                     format!("Last: {} ({})", p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()), sys::human_size(*size))
                 })), None, if d.backing_up { Action::Unavailable("Backing up…") } else { Action::Backup }),
-            nav("list", "Logs", Some("What Titos and its scripts wrote".to_string()), None, Action::Open(Page::Logs)),
-            toggle("play", "Open at startup",
-                   Some(if d.autostart { "Titos opens when the Kindle starts" } else { "Open Titos from the Library: Titos" }),
-                   d.autostart, Action::SetAutostart(!d.autostart)),
             nav("refresh", "Software update", Some(format!("{}: look for a newer Titos", titos_version())), None,
                 Action::TitosUpdate(UpdateRequest::Check)),
-        ];
-        // Only when the last update kept the version before it (Titos' .prev).
-        if Path::new(TITOS_PREVIOUS).exists() {
-            rows.push(nav("history", "Previous version", Some("Put back the version (Titos and apps) the last update replaced".to_string()), None,
-                          Action::TitosUpdate(UpdateRequest::Previous)));
-        }
-        rows.extend([
             nav("rotate-cw", "Restart Titos", Some("Reload launcher and apps".to_string()), None, Action::RestartTitos),
             nav("power", "Restart the Kindle", Some("About a minute".to_string()), None, Action::Reboot),
             nav("info", "About", Some(format!("Titos · {}", CURRENT_DEVICE.marketing_name())), None, Action::Open(Page::About)),
-        ]);
-        rows
+        ]
     }
 
     // -------------------------------------------------------------------- Connections

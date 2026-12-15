@@ -896,11 +896,11 @@ pub fn set_usb_ssh(on: bool) -> Result<(), String> {
 /// Titos' script that makes it open when the Kindle starts, or not (/mnt/us/emergency.sh's block,
 /// the Paperwhite's upstart job).
 const AUTOSTART: &str = "/var/local/titos/scripts/autostart.sh";
-/// Left by the installer (system/install/installer.sh): Settings' first start asks about
-/// opening at startup.
+/// Left by older installers, whose first start of Settings asked about opening at startup:
+/// Settings turns it on.
 const WELCOME: &str = "/var/local/titos/.welcome";
 
-/// Titos opens by itself when the Kindle starts (Settings → This Kindle → Open at startup).
+/// Titos opens by itself when the Kindle starts (always on: the installer turns it on).
 pub fn autostart() -> bool {
     if fake() {
         return fake_device().autostart;
@@ -920,7 +920,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
         .ok_or_else(|| "Couldn't change how Titos starts (Logs: the installer's).".to_string())
 }
 
-/// Titos was just installed: ask about opening at startup, once. In the emulator, with
+/// An older installer left its welcome: once. In the emulator, with
 /// `SETTINGS_WELCOME=1`.
 pub fn take_welcome() -> bool {
     if fake() {

@@ -272,11 +272,8 @@ install() {
 	rm -f "$ERROR_TXT"
 	sync
 
-	# Its first start asks whether Titos should open at startup (Settings, which reads .welcome).
-	if [ -f "$TITOS/apps/settings.sh" ]; then
-		date > "$TITOS/.welcome"
-		printf '{"app": "settings"}\n' > "$HANDOFF.new" && mv -f "$HANDOFF.new" "$HANDOFF"
-	fi
+	# Titos opens at startup: always, nothing to ask.
+	[ -f "$TITOS/scripts/autostart.sh" ] && sh "$TITOS/scripts/autostart.sh" on >> "$LOG" 2>&1
 	say "Titos $VERSION is installed. Opening it…"
 	log "Installed Titos $VERSION build $BUILD."
 	open_titos

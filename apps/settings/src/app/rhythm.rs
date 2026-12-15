@@ -1,6 +1,6 @@
 //! The day rhythm strip at the top of Light and night: a day from 0 to 24 h, the warmer
 //! light of the evening (a ramp of grays from "warmer from" to "warmest at", then flat until
-//! "back to normal at") in its upper lane, the night (dark mode, Wi-Fi off, from "night
+//! "back to normal at") in its upper lane, the night (dark pages, Wi-Fi off, from "night
 //! from" to "morning at") in its lower lane, the times where things change above it and a
 //! mark for now. Grays without text on them: drawn with a normal (Gui) update.
 
@@ -202,8 +202,8 @@ pub fn draw(fb: &mut dyn Framebuffer, fonts: &mut Fonts, r: &Rectangle, rhythm: 
     x += px(60.0);
     x += draw_label(fb, fonts, &sans(60), warm_text, &lr, x, GRAY04) + px(40.0);
     let night_text = match rhythm.night {
-        Some(Night { dark: true, wifi_off: true, .. }) => "Night: dark mode, Wi-Fi off",
-        Some(Night { dark: true, .. }) => "Night: dark mode",
+        Some(Night { dark: true, wifi_off: true, .. }) => "Night: dark pages, Wi-Fi off",
+        Some(Night { dark: true, .. }) => "Night: dark pages",
         Some(_) => "Night: Wi-Fi off",
         None => "Nothing at night",
     };

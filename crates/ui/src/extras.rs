@@ -587,10 +587,10 @@ fn unpack(data: &[u8], kind: ExtraKind) -> Result<Vec<(String, Vec<u8>)>, String
 /// layout = "wibu"                 # home.layout: classic, dashboard, wibu or a layout pack's id
 /// icons = "wibu"                  # appearance.icons: an icon pack's id, or "default"
 /// system-font = "noto-serif"      # appearance.font
-/// reading-font = "Literata"       # reading.font-family (a font's family name)
+/// reading-font = "Literata"       # ignored: the book font is chosen while reading
 /// home-picture = "home/hills.png" # home.picture: one of the theme's, "titos:" or "none:"
 /// sleep-screen = "sleep/moon.png" # rest.sleep-screen: one of the theme's, "logo:" or "cover:"
-/// dark-mode = false               # appearance.dark-mode
+/// dark-mode = false               # ignored: dark pages are the reader's (Aa → Theme)
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
@@ -605,10 +605,12 @@ pub struct ThemeSettings {
     pub layout: Option<String>,
     pub icons: Option<String>,
     pub system_font: Option<String>,
+    /// Read but not applied: the book font is the reader's (its Display sheet).
     pub reading_font: Option<String>,
     /// As in titos.toml once read by [`theme`]: a picture's full path, or "titos:", "none:".
     pub home_picture: Option<String>,
     pub sleep_screen: Option<String>,
+    /// Read but not applied: dark pages are the reader's (its Theme sheet).
     pub dark_mode: Option<bool>,
 }
 

@@ -152,14 +152,11 @@ pub fn render_sleep_screen(fb: &mut dyn Framebuffer, fonts: &mut Fonts, name: &s
     draw_centered(fb, fonts, &sans(66), "Sleeping — press the power button to wake up", &bottom, GRAY07);
 }
 
-/// The context of an app, in the system font and dark mode as the user set them for Titos
-/// and every app (`font` and `dark-mode` in Titos' `titos.toml`, changed in Settings or, dark
-/// mode, the Quick Panel).
-pub fn build_context(mut fb: Box<dyn Framebuffer>, battery: Box<dyn Battery>) -> Result<Context, Error> {
+/// The context of an app, in the system font the user set for Titos and every app (`font` in
+/// Titos' `titos.toml`). Always black on white: dark mode is the reader's alone, an e-ink
+/// screen ghosts too much inverted for menus, keyboards and quick redraws.
+pub fn build_context(fb: Box<dyn Framebuffer>, battery: Box<dyn Battery>) -> Result<Context, Error> {
     let fonts = Fonts::load_with(widgets::ui_font()).context("can't load fonts")?;
-    if widgets::titos_setting(&["appearance", "dark-mode"]).and_then(|v| v.as_bool()).unwrap_or(false) {
-        fb.set_inverted(true);
-    }
     // Titos' levels (the emulators show them; on the Kindle the Quick Panel reads powerd's).
     let level = |key: &str| widgets::titos_setting(&["light", key]).and_then(|v| v.as_float().or(v.as_integer().map(|i| i as f64)));
     let levels = LightLevels { intensity: level("intensity").unwrap_or(0.0) as f32, warmth: level("warmth").unwrap_or(0.0) as f32 };

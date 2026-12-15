@@ -33,7 +33,7 @@ pub struct TitosToml {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Appearance {
-    /// Titos and every app in dark mode (white on black).
+    /// Dark pages in the reader (white on black); the rest of Titos and the apps stay light.
     pub dark_mode: bool,
     /// The system font (`graphics::font::UiFont`'s keys).
     pub font: String,

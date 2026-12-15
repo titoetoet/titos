@@ -101,8 +101,7 @@ sh "$INSTALLER" install > /dev/null 2>&1 || true
 check "Oasis 3: Titos installed" '[ -x "$K/local/titos/titos" ] && [ -f "$K/local/titos/VERSION" ]'
 check "Oasis 3: the apps beside it" '[ -f "$K/local/settings/settings" ]'
 check "Oasis 3: /mnt/us/custom set up" '[ -f "$K/us/custom/custom-mode.sh" ] && [ -f "$K/us/custom/titos-autostart.sh" ] && [ -f "$K/us/custom/progress/layout.sh" ]'
-check "Oasis 3: the welcome question next" '[ -f "$K/local/titos/.welcome" ] && grep -q settings "$K/handoff.json"'
-check "Oasis 3: not opening at startup before it's asked" '! [ -e "$K/us/emergency.sh" ]'
+check "Oasis 3: opens at startup, nothing asked" 'grep -q "titos-autostart.sh" "$K/us/emergency.sh" && ! [ -e "$K/local/titos/.welcome" ] && ! [ -e "$K/handoff.json" ]'
 check "Oasis 3: nothing left behind" '! [ -e "$K/local/.titos-install" ] && ! [ -e "$K/us/.titos-install" ] && ! [ -e "$K/state/titos-installer.lock" ]'
 check "Oasis 3: no error in the Library" '! [ -e "$K/us/documents/Titos install - error.txt" ]'
 

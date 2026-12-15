@@ -302,6 +302,7 @@ fn main() -> Result<(), Error> {
                         }
                     }
                     let path = info.file.path.clone();
+                    context.fb.set_inverted(context.settings.inverted);
                     if let Some(r) = Reader::new(context.fb.rect(), *info, &tx, &mut context) {
                         let mut next_view = Box::new(r) as Box<dyn View>;
                         transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
@@ -346,6 +347,7 @@ fn main() -> Result<(), Error> {
                 },
                 Event::OpenHtml(ref html, ref link_uri) => {
                     view.children_mut().retain(|child| !child.is::<Menu>());
+                    context.fb.set_inverted(context.settings.inverted);
                     let r = Reader::from_html(context.fb.rect(), html, link_uri.as_deref(), &tx, &mut context);
                     let mut next_view = Box::new(r) as Box<dyn View>;
                     transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
@@ -354,6 +356,7 @@ fn main() -> Result<(), Error> {
                 },
                 Event::ReplaceHtml(ref html) => {
                     view.children_mut().retain(|child| !child.is::<Menu>());
+                    context.fb.set_inverted(context.settings.inverted);
                     let r = Reader::from_html(context.fb.rect(), html, None, &tx, &mut context);
                     let mut next_view = Box::new(r) as Box<dyn View>;
                     transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
@@ -445,6 +448,7 @@ fn main() -> Result<(), Error> {
                 Event::Select(EntryId::SystemInfo) => {
                     view.children_mut().retain(|child| !child.is::<Menu>());
                     let html = sys_info_as_html();
+                    context.fb.set_inverted(context.settings.inverted);
                     let r = Reader::from_html(context.fb.rect(), &html, None, &tx, &mut context);
                     let mut next_view = Box::new(r) as Box<dyn View>;
                     transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
@@ -465,9 +469,12 @@ fn main() -> Result<(), Error> {
                 Event::Select(EntryId::SetButtonScheme(button_scheme)) => {
                     context.settings.button_scheme = button_scheme;
                 },
+                // As on the Kindle: dark pages in the reader only (`reader::follow_dark`).
                 Event::Select(EntryId::ToggleInverted) => {
-                    context.fb.toggle_inverted();
-                    rq.add(RenderData::new(view.id(), context.fb.rect(), UpdateMode::Gui));
+                    if view.is::<Reader>() {
+                        handle_event(view.as_mut(), &evt, &tx, &mut bus, &mut rq, &mut context);
+                    }
+                    context.settings.inverted = !context.settings.inverted;
                 },
                 Event::Select(EntryId::TakeScreenshot) => {
                     let name = Local::now().format("screenshot-%Y%m%d_%H%M%S.png");
@@ -539,6 +546,7 @@ fn main() -> Result<(), Error> {
             }
         }
 
+        reader::follow_dark(view.as_ref(), &mut rq, &mut context);
         process_render_queue(view.as_ref(), &mut rq, &mut context, &mut updating);
 
         while let Some(ce) = bus.pop_front() {

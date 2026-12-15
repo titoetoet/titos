@@ -89,7 +89,6 @@ impl SettingsApp {
             },
             Kind::Field { .. } => px(190.0),
             Kind::Button { .. } => px(160.0),
-            Kind::Mono(_) => metrics(fonts, &MONO).line_height,
         }
     }
 
@@ -272,11 +271,6 @@ impl SettingsApp {
                     rounded(fb, &b, px(18.0), WHITE, Some((px(3.0).max(1), GRAY08)));
                     draw_centered(fb, fonts, &bold(TITLE_SIZE), title, &b, GRAY06);
                 }
-                sep_x = i32::MAX;
-            },
-            Kind::Mono(line) => {
-                let mm = metrics(fonts, &MONO);
-                draw_text(fb, fonts, &MONO, line, left, r.min.y + mm.ascender, Some(right - left), BLACK);
                 sep_x = i32::MAX;
             },
         }

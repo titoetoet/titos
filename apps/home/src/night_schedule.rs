@@ -1,4 +1,5 @@
-//! The night: from `start` to `morning`, Titos can turn dark mode on (`dark`) and Wi-Fi off
+//! The night: from `start` to `morning`, Titos can turn dark mode on (`dark`: dark pages in the
+//! reader, the only place Titos is ever dark) and Wi-Fi off
 //! (`wifi-off`), and puts back what it changed in the morning. Saved as `[night]`.
 //!
 //! Contract shared by the Settings app (`TitosConf::night_*`) and Titos' runtime; the runtime
@@ -159,8 +160,8 @@ impl NightSchedule {
 /// On a tick, while awake (not on the sleep screen), and once when Titos starts: dark mode and
 /// Wi-Fi as the night wants them, changed with Titos' own events.
 pub fn update(context: &mut Context, hub: &Hub) {
-    // The screen as it is: the emulator's toggle doesn't keep `settings.inverted`.
-    let dark_on = context.fb.inverted();
+    // The setting, not the screen: the screen is inverted only in the reader.
+    let dark_on = context.settings.inverted;
     let wifi_on = context.settings.wifi;
     let now = Local::now().naive_local();
     let changes = context.settings.night.step(now, dark_on, wifi_on);

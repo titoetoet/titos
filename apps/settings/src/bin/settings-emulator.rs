@@ -27,7 +27,6 @@ fn main() -> Result<(), Error> {
             }
         }
         let conf = TitosConf::load(&path);
-        context.fb.set_inverted(conf.inverted());
         println!("Titos settings in {}.", path.display());
         let mut settings = SettingsApp::new(context.fb.rect(), conf);
         settings.start(hub);

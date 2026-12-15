@@ -1487,8 +1487,6 @@ impl Home {
                                    EntryId::Rotate(CURRENT_DEVICE.from_canonical(n)), n == rotation)
         }).collect();
         let mut entries = vec![EntryKind::Command("Frontlight".to_string(), EntryId::ShowFrontlight),
-                               EntryKind::CheckBox("Invert Colors".to_string(), EntryId::ToggleInverted,
-                                                   context.fb.inverted()),
                                EntryKind::Separator,
                                EntryKind::SubMenu("Rotate".to_string(), rotate)];
         if CURRENT_DEVICE.has_gyroscope() {

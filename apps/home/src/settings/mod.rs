@@ -131,7 +131,7 @@ pub struct Settings {
     pub frontlight: bool,
     /// `connections.wifi`.
     pub wifi: bool,
-    /// `appearance.dark-mode`.
+    /// `appearance.dark-mode`: dark pages, in the reader only (`view::reader::follow_dark`).
     pub inverted: bool,
     /// `appearance.font`: the system font (read by `ui::widgets::ui_font`).
     pub ui_font: String,
