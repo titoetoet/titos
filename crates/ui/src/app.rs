@@ -184,6 +184,8 @@ pub fn dispatch<A: App>(app: &mut A, evt: &Event, hub: &Hub, bus: &mut Bus,
             return Flow::Quit;
         },
         Event::Notify(msg) => {
+            // In the log too: what the user was told, when something went wrong.
+            eprintln!("Notify: {}", msg);
             let notif = Notification::new(msg.clone(), hub, rq, context);
             app.children_mut().push(Box::new(notif) as Box<dyn View>);
         },
