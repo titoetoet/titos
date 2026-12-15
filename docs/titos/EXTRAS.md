@@ -81,13 +81,18 @@ không lẫn vào thư mục tranh của người dùng; titos.toml ghi đườn
 | Catalog đã lưu, `installed.json`, file tải tạm | `/mnt/us/.titos-extras/` | `settings-data/extras/` |
 
 **Chép tay** cũng được: một thư mục `<id>` đặt đúng chỗ ở bảng trên (icon pack, font: có file; layout:
-có `layout.toml`; theme: có `theme.toml`) được tính là đã có trên máy (`extras::on_kindle`). Settings hiện
-gói đó là "On this Kindle" thay cho nút Download, theme và layout chép tay có trong danh sách để chọn, và
-theme cần gói đó thì dùng luôn bản chép tay, không tải, không ghi đè. Gói chưa có thì vẫn có nút
-Download, và theme cần nó thì tự tải.
+có `layout.toml`; theme: có `theme.toml`) được tính là đã có trên máy (`extras::present`, câu trả lời
+duy nhất mọi trang dùng). Settings hiện gói đó là "On this Kindle" thay cho nút Download, theme và layout
+chép tay có trong danh sách để chọn, và theme cần gói đó thì dùng luôn bản chép tay.
 
-Tranh nằm chung thư mục với tranh của người dùng: gói không bao giờ ghi đè một file không phải
-của nó (cài báo lỗi thay vì đè).
+Cài vào chỗ đã có gì đó thì không bao giờ báo lỗi. Thư mục của gói (chép tay, hay một lần cài dở): file
+trùng tên được thay bằng file của gói, file khác để nguyên. Tranh nằm chung thư mục với ảnh của người
+dùng: ảnh trùng tên được giữ, gói bỏ file đó. Remove chỉ xoá file của gói.
+
+**Áp dụng theme**: chạm vào theme thì những gói nó cần mà chưa có được tải về một lần ("Downloading … for
+…"), xong thì áp dụng với những gì đang có ("… is on", hoặc "… is on, without …"). Không bao giờ tải lại
+sau đó, dù thiếu gì: mỗi lần chạm nhiều nhất hai thông báo. Chạm lại trong lúc đang tải thì không có gì
+thêm. Tải không được thì "… isn't on: …".
 
 ## Cấu hình (`titos.toml`)
 

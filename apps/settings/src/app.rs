@@ -991,19 +991,22 @@ impl SettingsApp {
                     if apply {
                         self.data.apply_after = None;
                     }
-                    let layout = self.data.installed.get(&id).is_some_and(|p| p.kind == ExtraKind::Layouts);
+                    let kind = self.data.installed.get(&id).map(|p| p.kind);
+                    let in_use = self.conf.theme().as_ref() == Some(&id);
                     match result {
+                        // The theme tapped, or the one in use updated: applied with what's there
+                        // now, which says what's missing, if anything. Never downloads again.
+                        Ok(_) if kind == Some(ExtraKind::Themes) && (apply || in_use) => self.apply_theme(&id, false, hub),
                         Ok(missing) if !missing.is_empty() => {
                             hub.send(Event::Notify(format!("{} is here, without {}.", name, missing.join(", ")))).ok();
                         },
-                        Ok(_) if apply && layout => {
+                        Ok(_) if apply && kind == Some(ExtraKind::Layouts) => {
                             self.conf.set_home_layout(&id);
                             self.save_conf(hub);
                             hub.send(Event::Notify(format!("{} is on. Titos shows it when you leave Settings.", name))).ok();
                         },
-                        // The theme in use, updated: what it sets now.
-                        Ok(_) if apply || self.conf.theme().as_ref() == Some(&id) => self.apply_theme(&id, hub),
                         Ok(_) => { hub.send(Event::Notify(format!("{} is ready.", name))).ok(); },
+                        Err(e) if apply => { hub.send(Event::Notify(format!("{} isn't on: {}", name, e))).ok(); },
                         Err(e) => { hub.send(Event::Notify(format!("{}: {}", name, e))).ok(); },
                     }
                 },
@@ -1209,9 +1212,18 @@ impl SettingsApp {
         self.data.layouts = self.read_layouts();
     }
 
-    /// A pack of the catalog that's here, downloaded or copied by hand.
+    /// Pack `id` is on the Kindle, downloaded or copied by hand (`extras::present`: the one
+    /// answer every page and the themes use).
     fn here(&self, id: &str) -> bool {
-        self.data.installed.get(id).is_some() || self.data.by_hand.iter().any(|i| i == id)
+        let kind = self.data.catalog.as_ref().and_then(|c| c.get(id)).map(|p| p.kind);
+        extras::present(&self.extras_places(), &self.data.installed, kind, id)
+    }
+
+    /// A pack's name: as downloaded, else as the catalog has it, else its id.
+    fn pack_name(&self, id: &str) -> String {
+        self.data.installed.get(id).map(|p| p.name.clone())
+            .or_else(|| self.data.catalog.as_ref().and_then(|c| c.get(id)).map(|p| p.name.clone()))
+            .unwrap_or_else(|| id.to_string())
     }
 
     /// The ids of the packs of `kind` here: downloaded, then copied by hand.
@@ -1243,10 +1255,12 @@ impl SettingsApp {
     }
 
     /// Uses theme `id`: the settings from before themes are kept the first time, to put back.
-    /// A pack it needs that isn't here is downloaded first, with the theme again.
-    fn apply_theme(&mut self, id: &str, hub: &Hub) {
+    /// `download`: the packs it needs that aren't on the Kindle are downloaded first (with the
+    /// theme, which is applied once they're in). Only a tap asks for that; once downloaded, the
+    /// theme is applied with what's there, never downloaded again: one round, whatever happens.
+    fn apply_theme(&mut self, id: &str, download: bool, hub: &Hub) {
         let places = self.extras_places();
-        let name = self.data.installed.get(id).map_or(id.to_string(), |p| p.name.clone());
+        let name = self.pack_name(id);
         let theme = match extras::theme(&places, id) {
             Ok(t) => t,
             Err(e) => {
@@ -1254,13 +1268,20 @@ impl SettingsApp {
                 return;
             },
         };
-        // Needed and not here: neither downloaded nor copied by hand.
-        let missing = theme.requires.iter().any(|r| !self.here(r));
-        if missing && self.data.catalog.as_ref().is_some_and(|c| c.get(id).is_some()) {
-            self.data.apply_after = Some(id.to_string());
-            self.install_extra(id.to_string(), hub);
-            hub.send(Event::Notify(format!("Downloading what {} uses…", name))).ok();
-            return;
+        let missing: Vec<String> = theme.requires.iter().filter(|r| !self.here(r)).cloned().collect();
+        if !missing.is_empty() && download {
+            // On its way already (tapped again): it's applied when it's in.
+            if self.data.installing.contains(&id.to_string()) {
+                self.data.apply_after = Some(id.to_string());
+                return;
+            }
+            if self.data.catalog.as_ref().is_some_and(|c| c.get(id).is_some()) {
+                self.data.apply_after = Some(id.to_string());
+                self.install_extra(id.to_string(), hub);
+                let what: Vec<String> = missing.iter().map(|r| self.pack_name(r)).collect();
+                hub.send(Event::Notify(format!("Downloading {} for {}…", what.join(", "), name))).ok();
+                return;
+            }
         }
         if self.conf.theme().is_none() {
             let before = toml::to_string(&self.conf.theme_values()).unwrap_or_default();
@@ -1272,8 +1293,14 @@ impl SettingsApp {
         let first = self.conf.theme().is_none();
         self.conf.apply_theme(id, &theme.settings);
         self.save_conf(hub);
-        let back = if first { " Titos' own look puts your settings back." } else { "" };
-        hub.send(Event::Notify(format!("{} is on. Titos shows it when you leave Settings.{}", name, back))).ok();
+        let msg = if missing.is_empty() {
+            let back = if first { " Titos' own look puts your settings back." } else { "" };
+            format!("{} is on. Titos shows it when you leave Settings.{}", name, back)
+        } else {
+            let what: Vec<String> = missing.iter().map(|r| self.pack_name(r)).collect();
+            format!("{} is on, without {} (not on the Kindle, not downloaded).", name, what.join(", "))
+        };
+        hub.send(Event::Notify(msg)).ok();
     }
 
     /// Back to the settings from before themes.
@@ -1694,7 +1721,7 @@ impl SettingsApp {
             // Straight away, like a layout: Titos' own look puts the settings from before back.
             Action::ApplyTheme(id) => {
                 if self.conf.theme().as_ref() != Some(&id) {
-                    self.apply_theme(&id, hub);
+                    self.apply_theme(&id, true, hub);
                 }
                 self.refresh_body(rq);
             },
@@ -1943,9 +1970,7 @@ impl SettingsApp {
                     },
                     Err(e) => { hub.send(Event::Notify(e)).ok(); },
                 }
-                self.data.installed = extras::Registry::load(&places);
-                self.data.themes = self.read_themes();
-                self.data.layouts = self.read_layouts();
+                self.read_installed();
                 self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
             },
             Action::AiRemoveKey => {

@@ -420,20 +420,15 @@ pub fn install_archive(places: &Places, pack: &Pack, archive: &Path) -> Result<I
     let mut registry = Registry::load(places);
     let old = registry.get(&pack.id).cloned();
     let root = places.root(pack.kind, &pack.id);
-    // Pictures share their folders: one of the user's, or of another pack, isn't replaced.
+    // What's already there isn't in the way. A pack's folder (copied by hand, or left by an
+    // install that didn't finish): a file of the same name is replaced by the pack's, any other
+    // is left as it is. Pictures share their folders with the user's own photos: one of the same
+    // name stays, and the pack goes without it. Only the pack's own files are its (Remove).
+    let mut files = files;
     if pack.kind == ExtraKind::Pictures {
-        for (name, _) in &files {
-            let ours = old.as_ref().is_some_and(|o| o.files.contains(name));
-            if !ours && root.join(name).exists() {
-                return Err(format!("“{}” is already in {}: not replaced.", name, root.display()));
-            }
-        }
-    } else if old.is_none() && root.exists() {
-        // Left by an install that didn't finish, or the same pack copied by hand: taken over.
-        // Anything else in it isn't this pack's, and stays untouched.
-        let foreign = files_under(&root).into_iter().find(|f| !files.iter().any(|(n, _)| n == f));
-        if let Some(f) = foreign {
-            return Err(format!("{} already has “{}”, which isn't from {}: not replaced.", root.display(), f, pack.name));
+        files.retain(|(name, _)| old.as_ref().is_some_and(|o| o.files.contains(name)) || !root.join(name).exists());
+        if files.is_empty() {
+            return Err(format!("Every picture of {} has the name of one already here.", pack.name));
         }
     }
 
@@ -490,24 +485,6 @@ pub fn remove(places: &Places, id: &str) -> Result<(), String> {
 fn lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// The files under `root`, as paths relative to it with `/`.
-fn files_under(root: &Path) -> Vec<String> {
-    fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
-        let Ok(entries) = fs::read_dir(dir) else { return };
-        for e in entries.flatten() {
-            let name = format!("{}{}", prefix, e.file_name().to_string_lossy());
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
-                walk(&e.path(), &format!("{}/", name), out);
-            } else {
-                out.push(name);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(root, "", &mut out);
-    out
 }
 
 fn remove_files(root: &Path, files: &[String], kind: ExtraKind) {
@@ -690,6 +667,13 @@ pub fn on_kindle(places: &Places, kind: ExtraKind, id: &str) -> bool {
     }
 }
 
+/// Pack `id` is on the Kindle: downloaded here, or copied by hand ([`on_kindle`]) as a pack of
+/// `kind` (unknown: as any kind). What everything that asks "is it there?" asks.
+pub fn present(places: &Places, registry: &Registry, kind: Option<ExtraKind>, id: &str) -> bool {
+    registry.get(id).is_some()
+        || kind.map_or(ExtraKind::ALL.to_vec(), |k| vec![k]).into_iter().any(|k| on_kindle(places, k, id))
+}
+
 /// The packs of `kind` copied by hand ([`on_kindle`], not in `registry`), by id.
 pub fn by_hand(places: &Places, registry: &Registry, kind: ExtraKind) -> Vec<String> {
     let dir = match kind {
@@ -700,7 +684,6 @@ pub fn by_hand(places: &Places, registry: &Registry, kind: ExtraKind) -> Vec<Str
         ExtraKind::Pictures => return Vec::new(),
     };
     let mut ids: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| e.file_name().to_str().map(str::to_string))
         .filter(|id| registry.get(id).is_none() && on_kindle(places, kind, id))
         .collect();
@@ -719,14 +702,16 @@ pub fn install_with_requires(places: &Places, catalog: &[Pack], pack: &Pack) -> 
     let mut missing = Vec::new();
     for id in &theme.requires {
         let registry = Registry::load(places);
-        match catalog.iter().find(|p| &p.id == id && p.kind != ExtraKind::Themes) {
+        let in_catalog = catalog.iter().find(|p| &p.id == id && p.kind != ExtraKind::Themes);
+        match in_catalog {
+            // There already (downloaded, or copied by hand): used as it is.
             Some(p) if status(&registry, p) == Status::Installed => (),
-            // Copied to the Kindle by hand (docs once said to): that one is used, as it is.
             Some(p) if registry.get(id).is_none() && on_kindle(places, p.kind, id) => (),
+            // Not there, or an older version of ours: downloaded.
             Some(p) => if let Err(e) = install(places, p) {
                 missing.push(format!("{} ({})", p.name, e));
             },
-            None if registry.get(id).is_some() => (),
+            None if present(places, &registry, None, id) => (),
             None => missing.push(id.clone()),
         }
     }
@@ -822,11 +807,13 @@ mod tests {
         fs::write(p.icons.join("cats/ui-wifi.svg"), b"old").unwrap();
         install_archive(&p, &pack, &path).unwrap();
         assert_eq!(fs::read(p.icons.join("cats/ui-wifi.svg")).unwrap(), b"<svg/>");
-        // Someone's own file in it: left alone.
+        // Someone's own file in it: left alone, and not the pack's.
         let (other, other_path) = pack_for(&p, "dogs", ExtraKind::Icons, "1.0", &data);
         fs::create_dir_all(p.icons.join("dogs")).unwrap();
         fs::write(p.icons.join("dogs/mine.svg"), b"mine").unwrap();
-        assert!(install_archive(&p, &other, &other_path).unwrap_err().contains("mine.svg"));
+        assert_eq!(install_archive(&p, &other, &other_path).unwrap().files, vec!["ui-wifi.svg"]);
+        remove(&p, "dogs").unwrap();
+        assert_eq!(fs::read(p.icons.join("dogs/mine.svg")).unwrap(), b"mine");
         // The same pack twice at once (two themes needing it): no error, one entry.
         remove(&p, "cats").unwrap();
         let threads: Vec<_> = (0..4).map(|_| {
@@ -859,7 +846,10 @@ mod tests {
         fs::write(p.pictures.join("home/sea.png"), b"mine").unwrap();
         let data = archive(&[("files/home/sea.png", b"theirs"), ("files/sleep/moon.png", b"m")]);
         let (pack, path) = pack_for(&p, "sea", ExtraKind::Pictures, "1", &data);
-        assert!(install_archive(&p, &pack, &path).is_err());
+        // The user's sea.png stays; the pack comes without its own.
+        assert_eq!(install_archive(&p, &pack, &path).unwrap().files, vec!["sleep/moon.png"]);
+        assert_eq!(fs::read(p.pictures.join("home/sea.png")).unwrap(), b"mine");
+        remove(&p, "sea").unwrap();
         assert_eq!(fs::read(p.pictures.join("home/sea.png")).unwrap(), b"mine");
 
         let data = archive(&[("files/home/hills.png", b"h"), ("files/sleep/moon.png", b"m"), ("files/other/x.png", b"x")]);
