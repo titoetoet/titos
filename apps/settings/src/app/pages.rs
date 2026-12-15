@@ -94,6 +94,7 @@ impl SettingsApp {
             Page::SystemFont => self.system_font_rows(),
             Page::IconPack => self.icon_pack_rows(),
             Page::Extras(kind) => self.extras_rows(*kind),
+            Page::Themes => self.theme_rows(),
             Page::Battery => self.battery_rows(),
 
             // ---------------------------------------------------------------- Home
@@ -775,6 +776,41 @@ impl SettingsApp {
         }
     }
 
+    /// Titos' own look (the settings from before themes), the downloaded themes (chosen with
+    /// their ring, Update beside it), then the catalog's others.
+    fn theme_rows(&self) -> Vec<Row> {
+        let d = &self.data;
+        let current = self.conf.theme();
+        let mut rows = vec![Row::new(Kind::Radio { title: "Titos' own look".to_string(),
+                                                   sub: Some("No theme: your own settings".to_string()), on: current.is_none() },
+                                     Some(Action::NoTheme))];
+        if !d.themes.is_empty() {
+            rows.push(section(format!("Themes ({})", d.themes.len())));
+        }
+        for (id, theme) in &d.themes {
+            let name = d.installed.get(id).map_or(id.clone(), |p| p.name.clone());
+            let update = self.catalog_pack(id).filter(|p| extras::status(&d.installed, p) == Status::Update);
+            let sub = match update {
+                Some(p) => format!("Update {} → {}", d.installed.get(id).map_or("", |i| i.version.as_str()), p.version),
+                None => theme_summary(theme),
+            };
+            rows.push(Row::new(Kind::Pack { title: name, sub, on: Some(current.as_ref() == Some(id)),
+                                            button: update.map(|p| self.extra_button(p)), dim: false },
+                               Some(Action::ApplyTheme(id.clone()))));
+        }
+        let offered: Vec<&Pack> = self.offered(ExtraKind::Themes).filter(|p| d.installed.get(&p.id).is_none()).collect();
+        if !offered.is_empty() {
+            rows.push(section(format!("Download themes ({})", offered.len())));
+            for p in offered {
+                rows.push(self.pack_row(p, false));
+            }
+        }
+        rows.push(self.catalog_row());
+        rows.push(Row::new(Kind::Text("A theme sets the home layout, icons, fonts and pictures in one go, and downloads \
+            the packs it uses. Titos' own look puts back your settings from before. Changes when you leave Settings.".to_string()), None));
+        rows
+    }
+
     /// The pictures' pages end with the way to more of them.
     fn more_pictures_row(&self) -> Row {
         nav("download", "Download pictures", Some("Packs of pictures for Home and the sleep screen".to_string()), None,
@@ -815,6 +851,7 @@ impl SettingsApp {
             Some(ExtraKind::Icons) => "Choose a downloaded icon pack under Home → Icons.",
             Some(ExtraKind::Fonts) => "Downloaded fonts are in the reader's Display sheet, under Typeface.",
             Some(ExtraKind::Pictures) => "Downloaded pictures are with yours: Home → Home picture, Resting → Sleep screen.",
+            Some(ExtraKind::Themes) => "Choose a downloaded theme under Home → Theme.",
             None => "Icon packs, fonts and pictures made for Titos. Each is checked before it's installed, and holds no programs.",
         }.to_string()), None));
         rows
@@ -853,7 +890,10 @@ impl SettingsApp {
         let now = ui::chrono::Local::now();
         let h24 = c.clock_24h();
         let name = c.home_name();
+        let theme = c.theme().map(|id| self.data.installed.get(&id).map_or(id.clone(), |p| p.name.clone()));
         vec![
+            nav("layers", &format!("Theme: {}", theme.as_deref().unwrap_or("None")),
+                Some("Layout, icons, fonts and pictures in one go".to_string()), None, Action::Open(Page::Themes)),
             choice("layout", "Home layout", Some(&format!("{}. Changes when you leave Settings.", LAYOUTS[chosen].2)),
                    &LAYOUTS.iter().map(|&(key, name, _)| (name, Action::SetHomeLayout(key))).collect::<Vec<_>>(), chosen),
             Row::new(Kind::Choice { icon: "clock", title: "Clock".to_string(),

@@ -8,7 +8,9 @@
 //!
 //! - `icons`: `/mnt/us/icons/<id>/` (`ui-*.svg`, Wibu's `art-*.png`);
 //! - `fonts`: `/mnt/us/fonts/<id>/` (the reader finds fonts in its subfolders);
-//! - `pictures`: `/mnt/us/wallpapers/home/` and `/mnt/us/wallpapers/sleep/`.
+//! - `pictures`: `/mnt/us/wallpapers/home/` and `/mnt/us/wallpapers/sleep/`;
+//! - `themes`: `/mnt/us/.titos-extras/themes/<id>/`: `theme.toml` (the settings it sets, the
+//!   packs it needs, see [`Theme`]) and pictures of its own (`home/`, `sleep/`).
 //!
 //! What was installed, and which files, is kept in `installed.json` (in [`Places::state`]), so
 //! that an update replaces exactly the pack's files and a removal takes them all away. A pack
@@ -47,16 +49,18 @@ pub enum ExtraKind {
     Icons,
     Fonts,
     Pictures,
+    Themes,
 }
 
 impl ExtraKind {
-    pub const ALL: [ExtraKind; 3] = [ExtraKind::Icons, ExtraKind::Fonts, ExtraKind::Pictures];
+    pub const ALL: [ExtraKind; 4] = [ExtraKind::Themes, ExtraKind::Icons, ExtraKind::Fonts, ExtraKind::Pictures];
 
     pub fn key(self) -> &'static str {
         match self {
             ExtraKind::Icons => "icons",
             ExtraKind::Fonts => "fonts",
             ExtraKind::Pictures => "pictures",
+            ExtraKind::Themes => "themes",
         }
     }
 
@@ -66,6 +70,7 @@ impl ExtraKind {
             ExtraKind::Icons => "Icon packs",
             ExtraKind::Fonts => "Fonts",
             ExtraKind::Pictures => "Pictures",
+            ExtraKind::Themes => "Themes",
         }
     }
 
@@ -102,7 +107,13 @@ impl Places {
             ExtraKind::Icons => self.icons.join(id),
             ExtraKind::Fonts => self.fonts.join(id),
             ExtraKind::Pictures => self.pictures.clone(),
+            ExtraKind::Themes => self.state.join("themes").join(id),
         }
+    }
+
+    /// Where Settings keeps the settings a theme replaced, to put them back.
+    pub fn before_theme(&self) -> PathBuf {
+        self.state.join("before-theme.toml")
     }
 
     fn installed_file(&self) -> PathBuf {
@@ -421,6 +432,9 @@ pub fn install_archive(places: &Places, pack: &Pack, archive: &Path) -> Result<I
         }
     }
     fs::remove_dir_all(&stage).ok();
+    if let Some(parent) = stage.parent() {
+        fs::remove_dir(parent).ok();
+    }
 
     let installed = Installed { id: pack.id.clone(), kind: pack.kind, name: pack.name.clone(), version: pack.version.clone(),
                                 files: files.into_iter().map(|(n, _)| n).collect() };
@@ -477,9 +491,17 @@ fn allowed(kind: ExtraKind, name: &str) -> bool {
     match kind {
         ExtraKind::Icons => depth == 1 && ((file.starts_with("ui-") && ext == "svg") || (file.starts_with("art-") && ext == "png") || license),
         ExtraKind::Fonts => depth <= 2 && (matches!(ext.as_str(), "ttf" | "otf") || license),
-        ExtraKind::Pictures => depth == 2 && matches!(path.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).as_deref(), Some("home" | "sleep"))
-            && matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg"),
+        ExtraKind::Pictures => is_picture_path(path),
+        ExtraKind::Themes => (depth == 1 && (file == "theme.toml" || license)) || is_picture_path(path),
     }
+}
+
+/// `home/<picture>` or `sleep/<picture>`.
+fn is_picture_path(path: &Path) -> bool {
+    let ext = path.extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase());
+    path.components().count() == 2
+        && matches!(path.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).as_deref(), Some("home" | "sleep"))
+        && matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg")
 }
 
 /// The files of a pack's archive (`files/…` in a .tar.gz), checked: plain files only, paths
@@ -519,6 +541,107 @@ fn unpack(data: &[u8], kind: ExtraKind) -> Result<Vec<(String, Vec<u8>)>, String
     files.sort_by(|a, b| a.0.cmp(&b.0));
     files.dedup_by(|a, b| a.0 == b.0);
     Ok(files)
+}
+
+// ---------------------------------------------------------------- Themes
+
+/// Titos' home layouts a theme may choose.
+pub const LAYOUTS: &[&str] = &["classic", "dashboard", "wibu"];
+
+/// A theme's `theme.toml`: the packs it needs (downloaded with it), then what it sets. A
+/// setting it leaves out stays as it is.
+///
+/// ```toml
+/// requires = ["wibu", "literata"]
+/// [settings]
+/// layout = "wibu"                 # home.layout: classic, dashboard, wibu
+/// icons = "wibu"                  # appearance.icons: an icon pack's id, or "default"
+/// system-font = "noto-serif"      # appearance.font
+/// reading-font = "Literata"       # reading.font-family (a font's family name)
+/// home-picture = "home/hills.png" # home.picture: one of the theme's, "titos:" or "none:"
+/// sleep-screen = "sleep/moon.png" # rest.sleep-screen: one of the theme's, "logo:" or "cover:"
+/// dark-mode = false               # appearance.dark-mode
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Theme {
+    pub requires: Vec<String>,
+    pub settings: ThemeSettings,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct ThemeSettings {
+    pub layout: Option<String>,
+    pub icons: Option<String>,
+    pub system_font: Option<String>,
+    pub reading_font: Option<String>,
+    /// As in titos.toml once read by [`theme`]: a picture's full path, or "titos:", "none:".
+    pub home_picture: Option<String>,
+    pub sleep_screen: Option<String>,
+    pub dark_mode: Option<bool>,
+}
+
+/// The theme `id` as installed, checked, its pictures made full paths.
+pub fn theme(places: &Places, id: &str) -> Result<Theme, String> {
+    let root = places.root(ExtraKind::Themes, id);
+    let text = fs::read_to_string(root.join("theme.toml")).map_err(|_| "The theme has no theme.toml.".to_string())?;
+    parse_theme(&text, &root)
+}
+
+fn parse_theme(text: &str, root: &Path) -> Result<Theme, String> {
+    let mut t: Theme = toml::from_str(text).map_err(|e| format!("Bad theme.toml: {}.", e.message()))?;
+    let s = &mut t.settings;
+    if let Some(l) = &s.layout {
+        if !LAYOUTS.contains(&l.as_str()) {
+            return Err(format!("Bad theme.toml: no layout called “{}”.", l));
+        }
+    }
+    if let Some(i) = &s.icons {
+        if i != crate::titos_file::DEFAULT_ICON_PACK && !valid_id(i) {
+            return Err(format!("Bad theme.toml: no icon pack called “{}”.", i));
+        }
+    }
+    let picture = |value: &str, folder: &str, specials: &[&str]| -> Result<String, String> {
+        if specials.contains(&value) {
+            return Ok(value.to_string());
+        }
+        match safe_path(value) {
+            Some(p) if p.starts_with(folder) && is_picture_path(&p) => Ok(root.join(p).to_string_lossy().into_owned()),
+            _ => Err(format!("Bad theme.toml: “{}” isn't one of the theme's pictures in {}/.", value, folder)),
+        }
+    };
+    if let Some(v) = s.home_picture.take() {
+        s.home_picture = Some(picture(&v, "home", &["titos:", "none:"])?);
+    }
+    if let Some(v) = s.sleep_screen.take() {
+        s.sleep_screen = Some(picture(&v, "sleep", &["logo:", "cover:"])?);
+    }
+    t.requires.retain(|r| valid_id(r));
+    Ok(t)
+}
+
+/// Installs `pack`, then, for a theme, the packs it needs that aren't here or have another
+/// version in `catalog`. Returns the names of the packs it needed and couldn't get.
+pub fn install_with_requires(places: &Places, catalog: &[Pack], pack: &Pack) -> Result<Vec<String>, String> {
+    install(places, pack)?;
+    if pack.kind != ExtraKind::Themes {
+        return Ok(Vec::new());
+    }
+    let theme = theme(places, &pack.id)?;
+    let mut missing = Vec::new();
+    for id in &theme.requires {
+        let registry = Registry::load(places);
+        match catalog.iter().find(|p| &p.id == id && p.kind != ExtraKind::Themes) {
+            Some(p) if status(&registry, p) == Status::Installed => (),
+            Some(p) => if let Err(e) = install(places, p) {
+                missing.push(format!("{} ({})", p.name, e));
+            },
+            None if registry.get(id).is_some() => (),
+            None => missing.push(id.clone()),
+        }
+    }
+    Ok(missing)
 }
 
 fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
@@ -631,10 +754,40 @@ mod tests {
     }
 
     #[test]
+    fn installs_and_reads_a_theme() {
+        let p = places("theme");
+        let toml = br#"requires = ["wibu", "../x"]
+[settings]
+layout = "wibu"
+icons = "wibu"
+reading-font = "Literata"
+home-picture = "home/hills.png"
+sleep-screen = "logo:"
+dark-mode = false
+"#;
+        let data = archive(&[("files/theme.toml", toml), ("files/home/hills.png", b"h"), ("files/run.sh", b"x")]);
+        let (pack, path) = pack_for(&p, "cozy", ExtraKind::Themes, "1", &data);
+        assert_eq!(install_archive(&p, &pack, &path).unwrap().files, vec!["home/hills.png", "theme.toml"]);
+        let t = theme(&p, "cozy").unwrap();
+        assert_eq!(t.requires, vec!["wibu"]);
+        assert_eq!(t.settings.layout.as_deref(), Some("wibu"));
+        assert_eq!(t.settings.home_picture, Some(p.state.join("themes/cozy/home/hills.png").to_string_lossy().into_owned()));
+        assert_eq!(t.settings.sleep_screen.as_deref(), Some("logo:"));
+        assert_eq!(t.settings.system_font, None);
+
+        let root = Path::new("/t");
+        assert!(parse_theme("[settings]\nlayout = \"grid\"", root).is_err());
+        assert!(parse_theme("[settings]\nhome-picture = \"../../etc/x.png\"", root).is_err());
+        assert!(parse_theme("[settings]\nhome-picture = \"sleep/x.png\"", root).is_err());
+        assert!(parse_theme("[settings]\nicons = \"a/b\"", root).is_err());
+        assert!(parse_theme("[settings]\nicons = \"default\"\nfuture = 1", root).is_ok());
+    }
+
+    #[test]
     fn reads_a_catalog() {
         let index = br#"{"format": 1, "packs": [
             {"id": "wibu", "kind": "icons", "name": "Wibu", "version": "1.0", "url": "icons-wibu-1.0.tar.gz", "size": 10, "sha256": "ab"},
-            {"id": "later", "kind": "themes", "name": "Later", "version": "1", "url": "t.tar.gz", "size": 1, "sha256": "ab"},
+            {"id": "later", "kind": "widgets", "name": "Later", "version": "1", "url": "t.tar.gz", "size": 1, "sha256": "ab"},
             {"id": "new", "kind": "fonts", "name": "New", "version": "1", "url": "f.tar.gz", "size": 1, "sha256": "ab", "min_build": 9999},
             {"id": "../x", "kind": "fonts", "name": "Bad", "version": "1", "url": "f.tar.gz", "size": 1, "sha256": "ab"}
         ]}"#;

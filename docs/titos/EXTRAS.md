@@ -20,6 +20,40 @@ cách phát hành). Tài liệu này là phía Titos.
 
 Gỡ icon pack đang dùng thì Titos quay về icon mặc định.
 
+### Themes
+
+**Settings → Home → Theme** (dòng đầu của trang Home). Một theme đặt cùng lúc nhiều cài đặt:
+layout Home, icon pack, font hệ thống, font đọc sách, tranh Home, màn hình ngủ, dark mode (mục
+nào theme không ghi thì giữ nguyên). Trang Themes:
+
+- **Titos' own look**: không dùng theme; chọn nó là trả lại các cài đặt từ trước khi dùng theme.
+- Các theme đã tải, chọn bằng vòng tròn (hỏi lại, nói rõ theme đặt những gì); **Update** cạnh
+  theme có bản mới. Cập nhật theme đang dùng thì áp dụng lại luôn.
+- **Download themes**: theme của catalog. Tải theme là tải luôn các gói nó cần (`requires`);
+  chọn một theme thiếu gói (bị xóa) thì các gói đó được tải lại trước.
+
+Lần đầu chọn một theme, Settings lưu các cài đặt nó sẽ đổi vào
+`/mnt/us/.titos-extras/before-theme.toml`; đổi qua lại giữa các theme không ghi đè file đó.
+Titos' own look (hoặc gỡ theme đang dùng) đặt lại đúng các giá trị đó (xóa những khóa trước đó
+chưa có) và xóa file. Theme đang dùng ghi ở `appearance.theme` trong titos.toml.
+
+`theme.toml` của một theme (đọc bằng `ui::extras::theme`, kiểm tra cả lúc build ở titos-extras):
+
+```toml
+requires = ["wibu", "literata"]   # gói của catalog mà theme dùng
+[settings]
+layout = "wibu"                   # classic | dashboard | wibu
+icons = "wibu"                    # id icon pack, hoặc "default"
+system-font = "noto-sans"         # khóa của UiFont
+reading-font = "Literata"         # tên họ font
+home-picture = "titos:"           # "titos:", "none:" hoặc home/<tranh của theme>
+sleep-screen = "sleep/moon.png"   # "logo:", "cover:" hoặc sleep/<tranh của theme>
+dark-mode = false
+```
+
+Tranh của theme nằm trong thư mục của theme (`/mnt/us/.titos-extras/themes/<id>/home|sleep/`),
+không lẫn vào thư mục tranh của người dùng; titos.toml ghi đường dẫn đầy đủ.
+
 ## Code
 
 - `crates/ui/src/extras.rs`: catalog (tải, kiểm tra chữ ký, lưu), cài (tải bằng curl, kiểm tra
@@ -37,6 +71,7 @@ Gỡ icon pack đang dùng thì Titos quay về icon mặc định.
 | Icon pack | `/mnt/us/icons/<id>/` | `settings-data/icons/` |
 | Font | `/mnt/us/fonts/<id>/` (hoặc `reading.font-folder`) | `settings-data/fonts/` |
 | Tranh | `/mnt/us/wallpapers/home/`, `…/sleep/` | `settings-data/wallpapers/` |
+| Theme (`theme.toml`, tranh của nó) | `/mnt/us/.titos-extras/themes/<id>/` | `settings-data/extras/themes/` |
 | Catalog đã lưu, `installed.json`, file tải tạm | `/mnt/us/.titos-extras/` | `settings-data/extras/` |
 
 Tranh nằm chung thư mục với tranh của người dùng: gói không bao giờ ghi đè một file không phải
@@ -64,9 +99,6 @@ cập nhật hệ thống (`titos-update.pub`): lộ khóa extras cũng không c
 
 ## Chưa làm
 
-- **Themes**: một gói gồm icon pack, tranh, font và một bộ cài đặt (layout Home, font hệ thống…)
-  áp dụng một lần. Cần `kind = "themes"` ở cả hai phía; Titos hiện bỏ qua kind lạ, nên catalog
-  có thể thêm themes mà không làm hỏng các bản Titos cũ.
-- Ảnh xem trước (preview) trong danh sách.
+- Ảnh xem trước (preview) trong danh sách, nhất là cho theme.
 - Thanh tiến độ khi tải (gói hiện chỉ vài MB).
-- Chưa thử trên Kindle thật. Trên giả lập: catalog phục vụ từ máy (tải, cập nhật 1.0.0 → 1.1.0, trang Downloads) và catalog thật trên GitHub, có ký (tải Wibu).
+- Chưa thử trên Kindle thật. Trên giả lập: catalog phục vụ từ máy (tải, cập nhật 1.0.0 → 1.1.0, trang Downloads) và catalog thật trên GitHub, có ký (tải Wibu); themes với catalog cục bộ có ký (tải Cozy Wibu kéo theo Wibu và Literata, áp dụng, đổi sang Quiet, Titos' own look trả lại cài đặt cũ).

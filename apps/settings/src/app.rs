@@ -144,6 +144,8 @@ pub enum Page {
     IconPack,
     // Downloads (docs/titos/EXTRAS.md): the packs of one kind, or of all of them.
     Extras(Option<ExtraKind>),
+    // Themes: choose one (it sets several things at once), or go back to one's own settings.
+    Themes,
     Apps,
     App(usize),
     // Connections.
@@ -197,6 +199,7 @@ impl Page {
             Page::IconPack => "Icons",
             Page::Extras(Some(kind)) => kind.title(),
             Page::Extras(None) => "Downloads",
+            Page::Themes => "Themes",
             Page::Apps => "Applications",
             Page::App(i) => APPS[*i].0,
             Page::Network => "Wi-Fi",
@@ -353,6 +356,9 @@ enum Action {
     ExtraInstall(String),
     ExtraRemove(String),
     ExtrasRefresh,
+    // Use a downloaded theme (asked first), or go back to the settings from before themes.
+    ApplyTheme(String),
+    NoTheme,
     ClearCache,
     SyncTime,
     SetZone(&'static str),
@@ -451,6 +457,45 @@ fn section(title: impl Into<String>) -> Row {
     Row::new(Kind::Section(title.into()), None)
 }
 
+/// What a theme sets, in a few words: "Wibu layout, Wibu icons, Literata for books".
+fn theme_summary(t: &extras::Theme) -> String {
+    let s = &t.settings;
+    let mut parts = Vec::new();
+    if let Some(l) = &s.layout {
+        parts.push(format!("{} layout", LAYOUTS.iter().find(|x| x.0 == l).map_or(l.as_str(), |x| x.1)));
+    }
+    if let Some(i) = &s.icons {
+        parts.push(if i == ui::titos_file::DEFAULT_ICON_PACK { "Titos' icons".to_string() } else { format!("{} icons", capitalized(i)) });
+    }
+    if let Some(f) = &s.system_font {
+        parts.push(format!("{} for menus", UiFont::from_key(f).name()));
+    }
+    if let Some(f) = &s.reading_font {
+        parts.push(format!("{} for books", f));
+    }
+    match s.home_picture.as_deref() {
+        Some("titos:") => parts.push("Titos' drawing on Home".to_string()),
+        Some("none:") => parts.push("a plain Home".to_string()),
+        Some(_) => parts.push("a home picture".to_string()),
+        None => (),
+    }
+    match s.sleep_screen.as_deref() {
+        Some("logo:") => parts.push("the logo to sleep".to_string()),
+        Some("cover:") => parts.push("the book's cover to sleep".to_string()),
+        Some(_) => parts.push("a sleep screen".to_string()),
+        None => (),
+    }
+    if let Some(d) = s.dark_mode {
+        parts.push(if d { "dark mode" } else { "light mode" }.to_string());
+    }
+    if parts.is_empty() { "nothing".to_string() } else { parts.join(", ") }
+}
+
+fn capitalized(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
 /// The label of a held button's action (`conf::BUTTON_HOLD_ACTIONS`).
 fn button_hold_label(key: &str) -> &'static str {
     BUTTON_HOLD_ACTIONS.iter().find(|(k, _)| *k == key).map_or("Nothing", |(_, label)| label)
@@ -521,7 +566,8 @@ enum Done {
     Adblock(Result<(i64, usize), String>),
     Catalog(Result<extras::Catalog, String>),
     // A pack downloaded and installed (its id, name), or why not.
-    ExtraInstalled(String, String, Result<(), String>),
+    // For a theme: the packs it needed and didn't get.
+    ExtraInstalled(String, String, Result<Vec<String>, String>),
 }
 
 #[derive(Default)]
@@ -585,6 +631,10 @@ struct Data {
     catalog_loading: bool,
     catalog_error: Option<String>,
     installing: Vec<String>,
+    // The installed themes, read (their names in the registry).
+    themes: Vec<(String, extras::Theme)>,
+    // A theme to use once it (and what it needs) is downloaded.
+    apply_after: Option<String>,
 }
 
 type Confirm = ui::widgets::Dialog<Action>;
@@ -910,11 +960,20 @@ impl SettingsApp {
                     if matches!(self.page(), Page::IconPack) {
                         self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
                     }
-                    let msg = match result {
-                        Ok(()) => format!("{} is ready.", name),
-                        Err(e) => format!("{}: {}", name, e),
-                    };
-                    hub.send(Event::Notify(msg)).ok();
+                    self.data.themes = self.read_themes();
+                    let apply = self.data.apply_after.as_ref() == Some(&id);
+                    if apply {
+                        self.data.apply_after = None;
+                    }
+                    match result {
+                        Ok(missing) if !missing.is_empty() => {
+                            hub.send(Event::Notify(format!("{} is here, without {}.", name, missing.join(", ")))).ok();
+                        },
+                        // The theme in use, updated: what it sets now.
+                        Ok(_) if apply || self.conf.theme().as_ref() == Some(&id) => self.apply_theme(&id, hub),
+                        Ok(_) => { hub.send(Event::Notify(format!("{} is ready.", name))).ok(); },
+                        Err(e) => { hub.send(Event::Notify(format!("{}: {}", name, e))).ok(); },
+                    }
                 },
                 Done::Backup(result) => {
                     self.data.backing_up = false;
@@ -1023,7 +1082,7 @@ impl SettingsApp {
                 self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
                 self.load_extras(hub, false);
             },
-            Page::Extras(_) => self.load_extras(hub, false),
+            Page::Extras(_) | Page::Themes => self.load_extras(hub, false),
             Page::Home | Page::Storage | Page::Apps | Page::App(_) => {
                 if page == Page::Home {
                     self.load_extras(hub, false);
@@ -1070,6 +1129,7 @@ impl SettingsApp {
         let places = self.extras_places();
         let build = sys::titos_build();
         self.data.installed = extras::Registry::load(&places);
+        self.data.themes = self.read_themes();
         let url = self.conf.extras_catalog();
         if self.data.catalog.is_none() {
             self.data.catalog = extras::cached(&places, &url, build);
@@ -1092,7 +1152,8 @@ impl SettingsApp {
     }
 
     fn install_extra(&mut self, id: String, hub: &Hub) {
-        let Some(pack) = self.data.catalog.as_ref().and_then(|c| c.get(&id)).cloned() else { return };
+        let Some(catalog) = self.data.catalog.clone() else { return };
+        let Some(pack) = catalog.get(&id).cloned() else { return };
         if self.data.installing.contains(&id) {
             return;
         }
@@ -1100,8 +1161,60 @@ impl SettingsApp {
         let places = self.extras_places();
         self.spawn(hub, move || {
             ui::net::ensure_online(ui::net::WAIT);
-            Done::ExtraInstalled(id, pack.name.clone(), extras::install(&places, &pack).map(|_| ()))
+            Done::ExtraInstalled(id, pack.name.clone(), extras::install_with_requires(&places, &catalog.packs, &pack))
         });
+    }
+
+    /// The installed themes that can be read, by name.
+    fn read_themes(&self) -> Vec<(String, extras::Theme)> {
+        let places = self.extras_places();
+        let mut themes: Vec<(String, extras::Theme)> = self.data.installed.packs.iter()
+            .filter(|p| p.kind == ExtraKind::Themes)
+            .filter_map(|p| Some((p.id.clone(), extras::theme(&places, &p.id).ok()?)))
+            .collect();
+        themes.sort_by_key(|(id, _)| self.data.installed.get(id).map(|p| p.name.to_lowercase()));
+        themes
+    }
+
+    /// Uses theme `id`: the settings from before themes are kept the first time, to put back.
+    /// A pack it needs that isn't here is downloaded first, with the theme again.
+    fn apply_theme(&mut self, id: &str, hub: &Hub) {
+        let places = self.extras_places();
+        let name = self.data.installed.get(id).map_or(id.to_string(), |p| p.name.clone());
+        let theme = match extras::theme(&places, id) {
+            Ok(t) => t,
+            Err(e) => {
+                hub.send(Event::Notify(format!("{}: {}", name, e))).ok();
+                return;
+            },
+        };
+        let missing = theme.requires.iter().any(|r| self.data.installed.get(r).is_none());
+        if missing && self.data.catalog.as_ref().is_some_and(|c| c.get(id).is_some()) {
+            self.data.apply_after = Some(id.to_string());
+            self.install_extra(id.to_string(), hub);
+            hub.send(Event::Notify(format!("Downloading what {} uses…", name))).ok();
+            return;
+        }
+        if self.conf.theme().is_none() {
+            let before = toml::to_string(&self.conf.theme_values()).unwrap_or_default();
+            if let Err(e) = std::fs::create_dir_all(&places.state).and_then(|_| std::fs::write(places.before_theme(), before)) {
+                hub.send(Event::Notify(format!("Can't keep your settings to put them back: {}.", e))).ok();
+                return;
+            }
+        }
+        self.conf.apply_theme(id, &theme.settings);
+        self.save_conf(hub);
+        hub.send(Event::Notify(format!("{} is on. Titos shows it when you leave Settings.", name))).ok();
+    }
+
+    /// Back to the settings from before themes.
+    fn no_theme(&mut self, hub: &Hub) {
+        let places = self.extras_places();
+        let before: toml::Table = std::fs::read_to_string(places.before_theme()).ok()
+            .and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
+        self.conf.restore_theme_values(&before);
+        self.save_conf(hub);
+        std::fs::remove_file(places.before_theme()).ok();
     }
 
     fn open(&mut self, page: Page, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
@@ -1495,6 +1608,23 @@ impl SettingsApp {
                 self.load_extras(hub, true);
                 self.refresh_body(rq);
             },
+            Action::ApplyTheme(id) => {
+                if self.conf.theme().as_ref() != Some(&id) {
+                    let name = self.data.installed.get(&id).map_or(id.clone(), |p| p.name.clone());
+                    let what = self.data.themes.iter().find(|(i, _)| i == &id).map(|(_, t)| theme_summary(t)).unwrap_or_default();
+                    let first = if self.conf.theme().is_none() { " Your settings are kept: Titos' own look puts them back." } else { "" };
+                    self.confirm = Some(Confirm::new(format!("Use {}?", name), format!("It sets: {}.{}", what, first),
+                                                     "Use".to_string(), Action::ApplyTheme(id)));
+                }
+                self.refresh_body(rq);
+            },
+            Action::NoTheme => {
+                if self.conf.theme().is_some() {
+                    self.no_theme(hub);
+                    hub.send(Event::Notify("Your own settings are back. Titos shows them when you leave Settings.".to_string())).ok();
+                }
+                self.refresh_body(rq);
+            },
             Action::ClearCache => {
                 self.confirm = Some(Confirm::new("Clear cache?".to_string(), "Book and feed thumbnails are made again when needed. Books, notes and saved articles stay.".to_string(), "Clear".to_string(), Action::ClearCache));
                 self.refresh_body(rq);
@@ -1693,7 +1823,12 @@ impl SettingsApp {
                 self.spawn(hub, || Done::Storage(storage()));
             },
             Action::BtForget(address, _) => self.bt_forget(address, hub),
+            Action::ApplyTheme(id) => self.apply_theme(&id, hub),
             Action::ExtraRemove(id) => {
+                // The theme in use: the settings from before it come back first.
+                if self.conf.theme().as_ref() == Some(&id) {
+                    self.no_theme(hub);
+                }
                 let places = self.extras_places();
                 let installed = extras::Registry::load(&places);
                 let was = installed.get(&id).cloned();
@@ -1709,6 +1844,7 @@ impl SettingsApp {
                     Err(e) => { hub.send(Event::Notify(e)).ok(); },
                 }
                 self.data.installed = extras::Registry::load(&places);
+                self.data.themes = self.read_themes();
                 self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
             },
             Action::AiRemoveKey => {
