@@ -960,8 +960,8 @@ impl SettingsApp {
             nav("moon", &format!("Sleep screen: {}", wallpaper_name(&c.wallpaper(false))), None, None,
                 Action::Open(Page::Wallpaper(false))),
             toggle("contrast", "Dark mode", Some("White on black, everywhere"), c.inverted(), Action::ToggleDark),
-            Row::new(Kind::Text("Changes when you leave Settings. Choosing one of these keeps the theme, \
-                marked “changed”; Titos' own look under Theme puts back your settings from before themes.".to_string()), None),
+            // No closing text: it took a second page of its own. The Theme and Home layout pages
+            // say when changes show.
         ]
     }
 
