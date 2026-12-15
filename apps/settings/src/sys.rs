@@ -241,6 +241,27 @@ pub fn icon_packs_dir() -> PathBuf {
     }
 }
 
+/// Where downloaded extras go (`settings-data/…` in the emulator). `font_folder`: the
+/// reader's, when set.
+pub fn extras_places(font_folder: Option<String>) -> ui::extras::Places {
+    if fake() {
+        let d = Path::new("settings-data");
+        return ui::extras::Places { icons: icon_packs_dir(), fonts: d.join("fonts"), pictures: d.join("wallpapers"), state: d.join("extras") };
+    }
+    let mut places = ui::extras::Places::kindle();
+    if let Some(f) = font_folder {
+        places.fonts = PathBuf::from(f);
+    }
+    places
+}
+
+/// Titos' build, from its VERSION file (0 when unknown).
+pub fn titos_build() -> u32 {
+    fs::read_to_string("/var/local/titos/VERSION").ok()
+        .and_then(|v| v.split_whitespace().nth(1).and_then(|b| b.parse().ok()))
+        .unwrap_or(0)
+}
+
 /// The subfolder of `wallpapers` for the home screen's pictures (true) or the sleep screens'.
 pub fn picture_subdir(home: bool) -> &'static str {
     if home { "home" } else { "sleep" }

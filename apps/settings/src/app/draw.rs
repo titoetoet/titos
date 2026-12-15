@@ -51,6 +51,16 @@ pub(super) fn choice_geometry(fonts: &mut Fonts, r: &Rectangle, title: &str, sub
     }
 }
 
+/// The button of a pack's row (Download, Update, Remove): at the right, before the ring
+/// when the pack can be chosen.
+pub(super) fn pack_button(fonts: &mut Fonts, r: &Rectangle, label: &str, ring: bool) -> Rectangle {
+    let right = r.max.x - px(MARGIN) - if ring { px(54.0) + px(32.0) } else { 0 };
+    let w = text_width(fonts, &bold(SUB_SIZE), label) + px(56.0);
+    let h = px(76.0);
+    let cy = r.center().y;
+    rect![right - w, cy - h / 2, right, cy + h - h / 2]
+}
+
 impl SettingsApp {
     pub(super) fn row_height(&self, row: &Row, fonts: &mut Fonts) -> i32 {
         match &row.kind {
@@ -69,6 +79,7 @@ impl SettingsApp {
             Kind::Net { .. } => px(NET_ROW),
             Kind::Info { .. } => px(INFO_ROW),
             Kind::Picture { .. } => px(PICTURE_ROW),
+            Kind::Pack { .. } => px(ROW_SUB),
             Kind::Storage => px(560.0),
             Kind::Text(text) => {
                 let lines = wrap_words(fonts, &sans(SUB_SIZE), text, self.rect.width() as i32 - 2 * px(MARGIN)).len().max(1);
@@ -169,6 +180,22 @@ impl SettingsApp {
                 ListRow::new(title).regular().subtitle(sub.as_deref()).control(Control::Radio(*on))
                     .separator(sep(Separator::Full)).draw(fb, fonts, &r);
                 return;
+            },
+            Kind::Pack { title, sub, on, button, dim } => {
+                let mut max_x = right;
+                if let Some(on) = on {
+                    let size = px(54.0);
+                    draw_radio(fb, pt!(right - size / 2, r.center().y), size, *on);
+                    max_x = right - size - px(32.0);
+                }
+                if let Some((label, _)) = button {
+                    let b = pack_button(fonts, &r, label, on.is_some());
+                    rounded(fb, &b, b.height() as i32 / 2, WHITE, Some((px(3.0).max(1), BLACK)));
+                    draw_centered(fb, fonts, &bold(SUB_SIZE), label, &b, BLACK);
+                    max_x = b.min.x - px(28.0);
+                }
+                self.title_sub(fb, fonts, &r, left, max_x, title, Some(sub), CHOICE_SIZE, if *dim { GRAY08 } else { BLACK });
+                sep_x = left;
             },
             Kind::Picture { path, title, sub, on } => {
                 let size = px(54.0);

@@ -8,6 +8,12 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 use ui::font::UiFont;
 
+/// What a theme may set (`ui::extras::ThemeSettings`), in titos.toml.
+const THEME_KEYS: &[&[&str]] = &[
+    &["home", "layout"], &["appearance", "icons"], &["appearance", "font"], &["reading", "font-family"],
+    &["home", "picture"], &["rest", "sleep-screen"], &["appearance", "dark-mode"],
+];
+
 pub use ui::titos_file::write_atomic;
 
 /// What a held page-turn button can do: Titos' `ButtonHoldAction`, and its label.
@@ -186,6 +192,60 @@ impl TitosConf {
 
     pub fn set_icons(&mut self, pack: &str) {
         self.set(&["appearance", "icons"], Value::String(pack.to_string()));
+    }
+
+    /// Where the extras' catalog is (`[extras] catalog`; empty: no downloads).
+    pub fn extras_catalog(&self) -> String {
+        self.str(&["extras", "catalog"]).unwrap_or(ui::extras::DEFAULT_CATALOG).to_string()
+    }
+
+    // ------------------------------------------------------------ Themes
+
+    /// The theme in use (`appearance.theme`, an extras' theme id), if any.
+    pub fn theme(&self) -> Option<String> {
+        self.str(&["appearance", "theme"]).filter(|s| !s.is_empty()).map(str::to_string)
+    }
+
+    /// The settings a theme sets, as they are now (to put back later): `"group.key"` → value,
+    /// the unset ones left out.
+    pub fn theme_values(&self) -> Table {
+        THEME_KEYS.iter().filter_map(|keys| Some((keys.join("."), self.get(keys)?.clone()))).collect()
+    }
+
+    /// Puts back what [`TitosConf::theme_values`] kept, and says no theme is in use.
+    pub fn restore_theme_values(&mut self, before: &Table) {
+        for keys in THEME_KEYS {
+            match before.get(&keys.join(".")) {
+                Some(v) => self.set(keys, v.clone()),
+                None => self.remove(keys),
+            }
+        }
+        self.remove(&["appearance", "theme"]);
+    }
+
+    /// Sets what theme `id` sets, and that it's in use.
+    pub fn apply_theme(&mut self, id: &str, s: &ui::extras::ThemeSettings) {
+        let string = |v: &String| Value::String(v.clone());
+        let pairs: [(&[&str], Option<Value>); 7] = [
+            (&["home", "layout"], s.layout.as_ref().map(string)),
+            (&["appearance", "icons"], s.icons.as_ref().map(string)),
+            (&["appearance", "font"], s.system_font.as_ref().map(|f| Value::String(UiFont::from_key(f).key().to_string()))),
+            (&["reading", "font-family"], s.reading_font.as_ref().map(string)),
+            (&["home", "picture"], s.home_picture.as_ref().map(string)),
+            (&["rest", "sleep-screen"], s.sleep_screen.as_ref().map(string)),
+            (&["appearance", "dark-mode"], s.dark_mode.map(Value::Boolean)),
+        ];
+        for (keys, value) in pairs {
+            if let Some(v) = value {
+                self.set(keys, v);
+            }
+        }
+        self.set(&["appearance", "theme"], Value::String(id.to_string()));
+    }
+
+    /// The reader's fonts' folder, where downloaded fonts go.
+    pub fn font_folder(&self) -> Option<String> {
+        self.str(&["reading", "font-folder"]).filter(|s| !s.is_empty()).map(str::to_string)
     }
 
     /// `None`: follow the accelerometer. Otherwise "portrait", "landscape" or "current".
@@ -563,5 +623,28 @@ mod tests {
         // A failed write (no such directory) leaves nothing behind.
         assert!(write_atomic(&dir.join("nope/titos.toml"), b"x").is_err());
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_theme_and_back() {
+        let dir = std::env::temp_dir().join(format!("settings-theme-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("titos.toml");
+        fs::write(&path, "[home]\nlayout = \"dashboard\"\n[appearance]\nicons = \"mine\"\n").unwrap();
+        let mut conf = TitosConf::load(&path);
+        let before = conf.theme_values();
+        let s = ui::extras::ThemeSettings { layout: Some("wibu".into()), icons: Some("wibu".into()), reading_font: Some("Literata".into()),
+                                            dark_mode: Some(true), ..Default::default() };
+        conf.apply_theme("cozy", &s);
+        assert_eq!(conf.home_layout(), "wibu");
+        assert_eq!(conf.icons(), "wibu");
+        assert!(conf.inverted());
+        assert_eq!(conf.theme().as_deref(), Some("cozy"));
+        conf.restore_theme_values(&before);
+        assert_eq!(conf.home_layout(), "dashboard");
+        assert_eq!(conf.icons(), "mine");
+        assert!(!conf.inverted());
+        assert_eq!(conf.str(&["reading", "font-family"]), None);
+        assert_eq!(conf.theme(), None);
     }
 }
