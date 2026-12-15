@@ -37,6 +37,7 @@ jobs:
     environment: release
     permissions:
       contents: write # gh release create/upload/edit
+      actions: write # gh workflow run pages.yml
     timeout-minutes: 120
     env:
       TITOS_RELEASE_NOTES: ${{ inputs.notes }}
@@ -104,6 +105,10 @@ jobs:
 
       - name: Đăng lên GitHub Releases
         run: mise run titos:publish
+
+      - name: Trang cài đặt (GitHub Pages) với version mới
+        # Release tạo bằng GITHUB_TOKEN không kích hoạt workflow khác, trừ workflow_dispatch.
+        run: gh workflow run pages.yml --ref main || echo "Pages: chạy tay Actions → Pages."
 
       - name: Xóa khóa
         if: always()

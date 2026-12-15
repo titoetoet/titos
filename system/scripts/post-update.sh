@@ -35,4 +35,7 @@ for conf in scripts/app-conf/*.conf ; do
 		fi
 	)
 done
+# What Titos needs on /mnt/us (custom-mode.sh, the progress screen, the boot script, the kpm
+# launcher), the version of this Titos (scripts/kindle-setup.sh).
+[ -f scripts/kindle-setup.sh ] && sh scripts/kindle-setup.sh "$APP"
 exit 0

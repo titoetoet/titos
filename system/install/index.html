@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install Titos</title>
+<!-- The page the Kindle's browser opens to install Titos (docs/titos/INSTALL.md). Plain HTML, no
+     script, black on white: the Kindle's browser on e-ink. deploy/installer-build.sh fills in
+     the version line and puts Titos.sh beside it. -->
+<style>
+  body { font-family: Georgia, serif; max-width: 40em; margin: 0 auto; padding: 1.2em; color: #000; background: #fff; font-size: 1.15em; line-height: 1.45; }
+  h1 { font-size: 2.2em; margin: 0.2em 0 0.1em; }
+  .version { color: #444; margin: 0 0 1.2em; }
+  a.install { display: block; text-align: center; font-size: 1.6em; padding: 0.7em; margin: 1em 0 1.4em; border: 4px solid #000; border-radius: 0.5em; color: #000; text-decoration: none; font-weight: bold; }
+  h2 { font-size: 1.25em; margin: 1.6em 0 0.4em; border-bottom: 2px solid #000; }
+  ol, ul { padding-left: 1.3em; }
+  li { margin: 0.35em 0; }
+  code { font-family: monospace; font-size: 0.95em; background: #eee; padding: 0 0.2em; }
+  .small { font-size: 0.9em; color: #333; }
+</style>
+</head>
+<body>
+<h1>Titos</h1>
+<p class="version">@VERSION@</p>
+<p>A reader and a few small apps for a jailbroken Kindle: its own home screen, EPUB reader,
+notes, calendar, flashcards and more. It replaces the Amazon home screen while it runs, and
+you can go back to Amazon's from it at any time.</p>
+
+<a class="install" href="Titos.sh" download="Titos.sh">Install Titos</a>
+
+<h2>What happens</h2>
+<ol>
+  <li>The Kindle downloads <b>Titos</b> (a small file) into your Library.</li>
+  <li>It installs by itself: the screen shows the steps. Keep Wi-Fi on; it takes a minute or two.</li>
+  <li>Titos opens and asks whether it should open by itself each time the Kindle starts.</li>
+</ol>
+<p>Afterwards, <b>Titos</b> stays in your Library: tap it to open Titos. Settings → This Kindle →
+<b>Open at startup</b> changes your answer. New versions come through Settings → This Kindle →
+Software update.</p>
+
+<h2>Before you install</h2>
+<ul>
+  <li>Your Kindle is <b>jailbroken</b>, with KPM (<code>;kpm install jobman</code> works).</li>
+  <li>It is a <b>Kindle Oasis 3</b> (firmware 5.18.2), Oasis 2 or Paperwhite 12. On another
+    Kindle the installer stops and changes nothing.</li>
+  <li>About 100 MB free.</li>
+</ul>
+
+<h2>If something goes wrong</h2>
+<ul>
+  <li>Nothing happened after the download: tap <b>Titos</b> in the Library.</li>
+  <li>It stopped: <b>Titos install - error.txt</b> in the Library says why. Tap <b>Titos</b> to try again.</li>
+  <li>To keep Titos from opening at startup, without Titos: put an empty file named
+    <code>DISABLE_LAUNCHER</code> on the Kindle's drive (USB).</li>
+  <li>Deleting <b>Titos</b> from the Library stops it opening at startup. Your books and notes stay.</li>
+</ul>
+
+<p class="small">Titos is a personal project, free software (AGPL-3.0):
+<a href="https://github.com/titoetoet/titos">github.com/titoetoet/titos</a>.</p>
+</body>
+</html>

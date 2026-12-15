@@ -328,6 +328,8 @@ enum Action {
     BtForget(String, String),
     ToggleAutoBrightness,
     SetUsbSsh(bool),
+    // Titos opens when the Kindle starts (scripts/autostart.sh).
+    SetAutostart(bool),
     Unavailable(&'static str),
     SetClock24(bool),
     Connect(String),
@@ -597,6 +599,8 @@ struct Data {
     // The USB cable carries SSH, not the drive (Titos' usb-ssh.sh); switching it.
     usb_ssh: bool,
     usb_switching: bool,
+    // Titos opens by itself when the Kindle starts.
+    autostart: bool,
     syncing: bool,
     connecting: Option<String>,
     bt: BtStatus,
@@ -682,6 +686,13 @@ impl SettingsApp {
             save_warned: false,
         };
         app.load_main_files();
+        // Just installed (system/install/installer.sh): how should Titos start?
+        if sys::take_welcome() {
+            app.confirm = Some(Confirm::new("Open Titos at startup?".to_string(),
+                "Titos is installed. It can open by itself each time the Kindle starts; otherwise open it \
+                 from the Library (Titos). Change it any time: This Kindle → Open at startup.".to_string(),
+                "At startup".to_string(), Action::SetAutostart(true)));
+        }
         app
     }
 
@@ -1095,6 +1106,9 @@ impl SettingsApp {
                 }
             },
             Page::Kindle | Page::DateTime | Page::TimeZone => {
+                if page == Page::Kindle {
+                    self.data.autostart = sys::autostart();
+                }
                 self.data.zone = sys::time_zone();
                 self.data.offset = sys::current_offset();
                 self.data.backups = backup::existing();
@@ -1636,6 +1650,10 @@ impl SettingsApp {
                     self.refresh_body(rq);
                 }
             },
+            Action::SetAutostart(on) => {
+                self.set_autostart(on, hub);
+                self.refresh_body(rq);
+            },
             Action::SyncTime => {
                 if !self.data.syncing {
                     self.data.syncing = true;
@@ -1797,6 +1815,18 @@ impl SettingsApp {
         }
     }
 
+    /// Titos opens when the Kindle starts, or not: a short script, run here.
+    fn set_autostart(&mut self, on: bool, hub: &Hub) {
+        match sys::set_autostart(on) {
+            Ok(()) => {
+                hub.send(Event::Notify(if on { "Titos opens when the Kindle starts." }
+                                       else { "Titos opens from the Library: Titos." }.to_string())).ok();
+            },
+            Err(e) => { hub.send(Event::Notify(e)).ok(); },
+        }
+        self.data.autostart = sys::autostart();
+    }
+
     /// Runs the action of the confirmation dialog.
     fn confirmed(&mut self, action: Action, hub: &Hub, rq: &mut RenderQueue) {
         match action {
@@ -1823,6 +1853,7 @@ impl SettingsApp {
                 self.spawn(hub, || Done::Storage(storage()));
             },
             Action::BtForget(address, _) => self.bt_forget(address, hub),
+            Action::SetAutostart(on) => self.set_autostart(on, hub),
             Action::ApplyTheme(id) => self.apply_theme(&id, hub),
             Action::ExtraRemove(id) => {
                 // The theme in use: the settings from before it come back first.
