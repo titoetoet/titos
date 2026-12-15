@@ -90,13 +90,23 @@ pub fn user_style_sheet(cfg: &LayoutConfig, web: bool) -> String {
     )
 }
 
+/// The fonts as read, for one folder at a time ([`font_context`], [`family_names`]).
+static FONTS: Mutex<Option<(String, FontContext)>> = Mutex::new(None);
+static NAMES: Mutex<Option<(std::path::PathBuf, Vec<String>)>> = Mutex::new(None);
+
+/// Fonts were added to the folder (a font downloaded in the reader): they're read again the
+/// next time they're asked for.
+pub fn reload_fonts() {
+    *FONTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *NAMES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// The fonts: the bundled ones, the ones in the chosen family's folder, the fallbacks; the
 /// chosen family is the serif one (what books ask for most), the bundled sans and monospace
 /// fonts the others. The files are read once per folder, for all the books open (the reader's,
 /// its table of contents, the home screen's): choosing another family of the same folder only
 /// changes which one is the serif.
 pub fn font_context(cfg: &LayoutConfig) -> FontContext {
-    static FONTS: Mutex<Option<(String, FontContext)>> = Mutex::new(None);
     let mut fonts = FONTS.lock().unwrap_or_else(|e| e.into_inner());
     let mut ctx = match fonts.as_ref() {
         Some((path, ctx)) if *path == cfg.font_path => ctx.clone(),
@@ -175,7 +185,6 @@ fn font_files(dir: &Path, deep: bool) -> Vec<std::path::PathBuf> {
 /// The families of the fonts in `dir` and its folders, by the names the layout knows them by
 /// (the typographic family, as `font-family` matches it). Read once per folder.
 pub fn family_names(dir: &Path) -> Vec<String> {
-    static NAMES: Mutex<Option<(std::path::PathBuf, Vec<String>)>> = Mutex::new(None);
     let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((d, n)) = names.as_ref() {
         if d == dir {

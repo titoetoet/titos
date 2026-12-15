@@ -1,4 +1,5 @@
 pub mod chrome;
+mod font_extras;
 mod bilingual;
 mod contents;
 mod results_bar;
@@ -117,6 +118,18 @@ pub fn open_url(url: &str, mode: WebMode, hub: &Hub, context: &Context) {
             },
         }
     });
+}
+
+/// Dark mode is the reader's alone (`appearance.dark-mode`, its Theme sheet): the screen is
+/// inverted while a reader is the view and dark mode is on, never elsewhere. Inverted, an e-ink
+/// screen ghosts too much for Home, menus and keyboards (A2 and DU have no waveforms for it).
+/// Called by the main loop before it renders: on a change, the whole screen again.
+pub fn follow_dark(view: &dyn View, rq: &mut RenderQueue, context: &mut Context) {
+    let dark = context.settings.inverted && view.is::<Reader>();
+    if context.fb.inverted() != dark {
+        context.fb.set_inverted(dark);
+        rq.add(RenderData::new(view.id(), context.fb.rect(), UpdateMode::Full));
+    }
 }
 
 pub struct Reader {
@@ -4140,6 +4153,10 @@ impl Reader {
             },
             Event::Select(EntryId::SetFontFamily(ref font_family)) => {
                 self.set_font_family(font_family, hub, rq, context);
+                true
+            },
+            Event::Select(EntryId::DownloadFont(ref id)) => {
+                font_extras::download(id, hub, context);
                 true
             },
             Event::Select(EntryId::SetTextAlign(text_align)) => {

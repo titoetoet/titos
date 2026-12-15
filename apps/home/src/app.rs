@@ -317,7 +317,8 @@ pub fn run() -> Result<(), Error> {
         }
     });
 
-    context.fb.set_inverted(context.settings.inverted);
+    // Dark mode is the reader's: Home starts black on white (`reader::follow_dark`).
+    context.fb.set_inverted(false);
 
     if context.settings.wifi {
         Command::new("scripts/wifi-enable.sh").status().ok();
@@ -668,6 +669,8 @@ pub fn run() -> Result<(), Error> {
                 }
                 let path = info.file.path.clone();
                 home::reading_stats::start(&path, info.reader.as_ref());
+                // Its pages are laid out (pictures kept as they are) for the screen as it'll be.
+                context.fb.set_inverted(context.settings.inverted);
                 if let Some(r) = Reader::new(context.fb.rect(), *info, &tx, &mut context) {
                     let mut next_view = Box::new(r) as Box<dyn View>;
                     transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
@@ -701,6 +704,7 @@ pub fn run() -> Result<(), Error> {
             Event::Select(EntryId::SystemInfo) => {
                 view.children_mut().retain(|child| !child.is::<Menu>());
                 let html = sys_info_as_html();
+                context.fb.set_inverted(context.settings.inverted);
                 let r = Reader::from_html(context.fb.rect(), &html, None, &tx, &mut context);
                 let mut next_view = Box::new(r) as Box<dyn View>;
                 transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
@@ -747,6 +751,7 @@ pub fn run() -> Result<(), Error> {
             },
             Event::OpenHtml(ref html, ref link_uri) => {
                 view.children_mut().retain(|child| !child.is::<Menu>());
+                context.fb.set_inverted(context.settings.inverted);
                 let r = Reader::from_html(context.fb.rect(), html, link_uri.as_deref(), &tx, &mut context);
                 let mut next_view = Box::new(r) as Box<dyn View>;
                 transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
@@ -761,6 +766,7 @@ pub fn run() -> Result<(), Error> {
             // Titos: the next feed article in place of the one read: no Home in between.
             Event::ReplaceHtml(ref html) => {
                 view.children_mut().retain(|child| !child.is::<Menu>());
+                context.fb.set_inverted(context.settings.inverted);
                 let r = Reader::from_html(context.fb.rect(), html, None, &tx, &mut context);
                 let mut next_view = Box::new(r) as Box<dyn View>;
                 transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
@@ -807,6 +813,7 @@ pub fn run() -> Result<(), Error> {
                             context.display.dims = dims;
                         }
                     }
+                    reader::follow_dark(view.as_ref(), &mut rq, &mut context);
                     view.handle_event(&Event::Reseed, &tx, &mut bus, &mut rq, &mut context);
                 } else if !view.is::<Home>() {
                     break;
@@ -855,12 +862,14 @@ pub fn run() -> Result<(), Error> {
             Event::Select(EntryId::Refresh) => {
                 rq.add(RenderData::new(view.id(), context.fb.rect(), UpdateMode::Full));
             },
+            // Dark pages on or off (the reader's Theme sheet, a held button, the night): the
+            // screen follows only in the reader (`reader::follow_dark`, below).
             Event::Select(EntryId::ToggleInverted) => {
-                // The reader keeps its pictures as they are on dark pages: it's told first.
-                handle_event(view.as_mut(), &evt, &tx, &mut bus, &mut rq, &mut context);
-                context.fb.toggle_inverted();
-                context.settings.inverted = context.fb.inverted();
-                rq.add(RenderData::new(view.id(), context.fb.rect(), UpdateMode::Full));
+                if view.is::<Reader>() {
+                    // The reader keeps its pictures as they are on dark pages: it's told first.
+                    handle_event(view.as_mut(), &evt, &tx, &mut bus, &mut rq, &mut context);
+                }
+                context.settings.inverted = !context.settings.inverted;
             },
             Event::Select(EntryId::ToggleDithered) => {
                 context.fb.toggle_dithered();
@@ -987,6 +996,7 @@ pub fn run() -> Result<(), Error> {
         }
 
         let handled = started.elapsed();
+        reader::follow_dark(view.as_ref(), &mut rq, &mut context);
         process_render_queue(view.as_ref(), &mut rq, &mut context, &mut updating);
         // Titos is up: an update that just installed it is good (titos.sh no longer goes back
         // to the version before it when it crashes).

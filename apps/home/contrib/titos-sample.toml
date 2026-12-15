@@ -5,7 +5,8 @@
 # when Titos starts, and kept as `Settings.toml.old`.
 
 [appearance]
-# Titos and every app in dark mode (white on black).
+# Dark pages in the reader (white on black). Only the reader: Home, menus and the apps stay
+# black on white, an e-ink screen ghosts too much inverted. Also the reader's Aa → Theme.
 dark-mode = false
 # The font of Titos' screens and every app (books keep their own).
 # Possible values: "noto-sans", "noto-serif", "libertinus-serif".
@@ -96,7 +97,7 @@ target = 50.0
 # intensity = 20.0
 # warmth = 0.0
 
-# From `start` to `morning`: dark mode, Wi-Fi off.
+# From `start` to `morning`: dark pages in the reader, Wi-Fi off.
 [night]
 dark = false
 wifi-off = false

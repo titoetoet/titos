@@ -637,7 +637,7 @@ pub enum QuickAction {
 }
 
 /// The Quick Panel below the status bar: the one every app has (`ui::quick_panel`), in
-/// Titos' view tree. Wi-Fi, dark mode and the rotation lock go through Titos' own events
+/// Titos' view tree. Wi-Fi and the rotation lock go through Titos' own events
 /// (its settings keep them); the frontlight is Titos'.
 pub struct QuickPanel {
     id: Id,
@@ -651,7 +651,6 @@ impl QuickPanel {
         let setup = ::ui::quick_panel::Setup {
             wifi: context.settings.wifi,
             bluetooth: ::ui::quick_panel::bluetooth_state(),
-            dark: context.fb.inverted(),
             auto_rotate: Some(context.settings.rotation_lock.is_none()),
             can_open_app: true,
             touch_lock: Some(crate::input::touch_locked()),
@@ -683,8 +682,6 @@ impl QuickPanel {
                     let hub = hub.clone();
                     ::ui::quick_panel::switch_bluetooth(on, move |msg| { hub.send(Event::Notify(msg)).ok(); });
                 },
-                // The whole screen is redrawn.
-                PanelAction::Dark(_) => { hub.send(Event::Select(EntryId::ToggleInverted)).ok(); },
                 // Auto-rotate off: the screen stays as it is, whatever the accelerometer says.
                 PanelAction::Rotate(auto) => {
                     let lock = if auto { None } else { Some(RotationLock::Current) };

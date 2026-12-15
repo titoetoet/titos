@@ -14,7 +14,7 @@ mod resources;
 mod source;
 mod style;
 
-pub use self::style::family_names;
+pub use self::style::{family_names, reload_fonts};
 
 use std::fs::File;
 use std::path::Path;

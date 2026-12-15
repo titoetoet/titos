@@ -13,8 +13,6 @@ const SPEC: AppSpec = AppSpec { id: "settings", name: "Settings", userstore: Use
 pub fn main() -> Result<(), Error> {
     app::run_kindle(&SPEC, |context, hub| {
         let conf = TitosConf::load(&conf_path(ui::titos_file::KINDLE_PATH));
-        // Dark mode: Titos' inverted colors.
-        context.fb.set_inverted(conf.inverted());
         let mut settings = SettingsApp::new(context.fb.rect(), conf);
         settings.start(hub);
         Ok(settings)

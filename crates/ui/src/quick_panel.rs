@@ -1,6 +1,6 @@
 //! The Quick Panel: pulled down from the status bar (a swipe down from it, or a tap on it)
 //! in Titos' home and in every app built on this crate. Quick toggles (Wi-Fi, Bluetooth,
-//! airplane mode, dark mode, automatic brightness, and auto-rotate where the screen turns),
+//! airplane mode, automatic brightness, and auto-rotate where the screen turns),
 //! the frontlight and warmth sliders, and a Now Playing bar that drives Audiobooks playing
 //! in the background (play/pause, back 15 s, sleep timer) over its control channel
 //! ([`widgets::now_playing_command`]).
@@ -9,12 +9,12 @@
 //! view trees use it (Titos' home wraps it in its own view, the apps get [`QuickPanelView`]).
 //! It sets the frontlight itself (any [`Frontlight`]) and sends the player's commands; what
 //! depends on the host comes back as [`PanelAction`]s: Wi-Fi (Titos keeps it in its settings),
-//! dark mode, rotation, closing, notifications.
+//! rotation, closing, notifications. Dark mode isn't here: it's the reader's alone (its
+//! Theme sheet), the rest of Titos and the apps stay black on white.
 //!
 //! In the apps the shell opens it ([`opens_panel`], from `app::dispatch`): no app has to do
-//! anything. Settings there go to Titos' `titos.toml` (`appearance.dark-mode`,
-//! `connections.wifi`, `light.on`, `light.intensity`, `light.warmth`), which Titos reads when it starts again and every app reads for dark
-//! mode when it starts ([`crate::app::build_context`]).
+//! anything. Settings there go to Titos' `titos.toml` (`connections.wifi`, `light.on`,
+//! `light.intensity`, `light.warmth`), which Titos reads when it starts again.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -73,7 +73,6 @@ pub enum Tile {
     Bluetooth,
     /// Every radio off; leaving it turns Wi-Fi back on only.
     Airplane,
-    Dark,
     AutoBright,
     /// Titos' home only: the apps are always upright.
     Rotate,
@@ -87,7 +86,6 @@ impl Tile {
             Tile::Wifi => "Wi-Fi",
             Tile::Bluetooth => "Bluetooth",
             Tile::Airplane => "Airplane",
-            Tile::Dark => "Dark mode",
             Tile::AutoBright => "Auto bright",
             Tile::Rotate => "Rotate",
             Tile::TouchLock => "Touch lock",
@@ -99,7 +97,6 @@ impl Tile {
             Tile::Wifi => "wifi",
             Tile::Bluetooth => "bluetooth",
             Tile::Airplane => "airplane",
-            Tile::Dark => "moon",
             Tile::AutoBright => "sun-auto",
             Tile::Rotate => "rotate",
             Tile::TouchLock => "lock",
@@ -115,8 +112,6 @@ pub enum PanelAction {
     Wifi(bool),
     /// Turn Bluetooth on or off: [`switch_bluetooth`].
     Bluetooth(bool),
-    /// Dark mode (inverted colors) on or off: the whole screen is redrawn.
-    Dark(bool),
     /// Auto-rotate on or off.
     Rotate(bool),
     /// The touch lock on (the panel closes too: it can't be touched any more).
@@ -162,7 +157,6 @@ pub struct Setup {
     pub wifi: bool,
     /// `None` without Bluetooth (the emulator).
     pub bluetooth: Option<bool>,
-    pub dark: bool,
     /// `Some` where the screen turns (Titos' home, the apps on the Kindle): auto-rotate on.
     pub auto_rotate: Option<bool>,
     /// The Now Playing bar opens the player's app on a tap on its title.
@@ -244,7 +238,6 @@ pub struct QuickPanel {
     pub rect: Rectangle,
     wifi: bool,
     bluetooth: Option<bool>,
-    dark: bool,
     auto_rotate: Option<bool>,
     touch_lock: Option<bool>,
     // Intensity and warmth: powerd's levels, from 0 to LEVEL_MAX.
@@ -272,9 +265,9 @@ impl QuickPanel {
     pub fn new(width: &Rectangle, top: i32, setup: Setup, frontlight: &dyn Frontlight) -> QuickPanel {
         let levels = frontlight.levels();
         let now = widgets::now_playing();
-        let mut display = vec![Tile::Dark, Tile::AutoBright];
+        let mut display = vec![Tile::AutoBright];
         if setup.auto_rotate.is_some() {
-            display.insert(1, Tile::Rotate);
+            display.insert(0, Tile::Rotate);
         }
         if setup.touch_lock.is_some() {
             display.push(Tile::TouchLock);
@@ -283,7 +276,6 @@ impl QuickPanel {
             rect: rect![width.min.x, top, width.max.x, top],
             wifi: setup.wifi,
             bluetooth: setup.bluetooth,
-            dark: setup.dark,
             auto_rotate: setup.auto_rotate,
             touch_lock: setup.touch_lock,
             levels: [percent_to_level(levels.intensity), percent_to_level(levels.warmth)],
@@ -311,10 +303,6 @@ impl QuickPanel {
 
     pub fn levels(&self) -> [u32; 2] {
         self.levels
-    }
-
-    pub fn dark(&self) -> bool {
-        self.dark
     }
 
     fn sliders_count(&self) -> usize {
@@ -381,7 +369,6 @@ impl QuickPanel {
             Tile::Wifi => (self.wifi, true),
             Tile::Bluetooth => (self.bluetooth == Some(true), self.bluetooth.is_some()),
             Tile::Airplane => (!self.wifi && self.bluetooth != Some(true), true),
-            Tile::Dark => (self.dark, true),
             Tile::Rotate => (self.auto_rotate == Some(true), true),
             Tile::AutoBright => (self.auto_bright == Some(true), self.auto_bright.is_some()),
             Tile::TouchLock => (self.touch_lock == Some(true), true),
@@ -588,12 +575,6 @@ impl QuickPanel {
                         self.wifi = true;
                         resp.actions.push(PanelAction::Wifi(true));
                     }
-                },
-                // The host redraws the whole screen.
-                Tile::Dark => {
-                    self.dark = !self.dark;
-                    resp.actions.push(PanelAction::Dark(self.dark));
-                    return;
                 },
                 Tile::Rotate => {
                     let on = !self.auto_rotate.unwrap_or(false);
@@ -963,7 +944,6 @@ impl QuickPanelView {
         let setup = Setup {
             wifi: wifi_on(),
             bluetooth: bluetooth_state(),
-            dark: context.fb.inverted() || widgets::titos_setting(&["appearance", "dark-mode"]).and_then(|v| v.as_bool()).unwrap_or(false),
             // The apps turn upside down on the Kindle (`app::run_kindle`).
             auto_rotate: context.kindle.then(crate::app::auto_rotation),
             can_open_app: false, settings: false,
@@ -981,7 +961,7 @@ impl QuickPanelView {
         }
     }
 
-    fn apply(&mut self, resp: Response, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) -> bool {
+    fn apply(&mut self, resp: Response, hub: &Hub, rq: &mut RenderQueue, _context: &mut Context) -> bool {
         for (rect, mode, wait) in resp.redraw {
             if wait {
                 rq.add(RenderData::new(self.id, rect, mode));
@@ -1000,12 +980,6 @@ impl QuickPanelView {
                 PanelAction::Bluetooth(on) => {
                     let hub = hub.clone();
                     switch_bluetooth(on, move |msg| { hub.send(Event::Notify(msg)).ok(); });
-                },
-                PanelAction::Dark(on) => {
-                    context.fb.set_inverted(on);
-                    self.save(&[(&["appearance", "dark-mode"], toml::Value::Boolean(on))], hub);
-                    self.settings_changed = true;
-                    rq.add(RenderData::expose(context.fb.rect(), UpdateMode::Full));
                 },
                 // As in Titos: off locks the screen as it is, on follows the device.
                 PanelAction::Rotate(auto) => {
@@ -1119,7 +1093,7 @@ mod tests {
     use crate::frontlight::LightLevels;
 
     fn panel(now: bool) -> QuickPanel {
-        let setup = Setup { wifi: true, bluetooth: Some(false), dark: false, auto_rotate: None, can_open_app: false, settings: false,
+        let setup = Setup { wifi: true, bluetooth: Some(false), auto_rotate: None, can_open_app: false, settings: false,
                             touch_lock: None };
         let mut p = QuickPanel::new(&rect![0, 0, 1264, 1680], 72, setup, &LightLevels { intensity: 50.0, warmth: 0.0 });
         p.has_now = now;
@@ -1136,9 +1110,8 @@ mod tests {
         let resp = p.gesture(&GestureEvent::Tap(wifi.center()), &mut fl);
         assert!(resp.captured);
         assert_eq!(resp.actions, vec![PanelAction::Wifi(false)]);
-        let dark = p.tiles().into_iter().find(|(t, _)| *t == Tile::Dark).unwrap().1;
-        let resp = p.gesture(&GestureEvent::Tap(dark.center()), &mut fl);
-        assert_eq!(resp.actions, vec![PanelAction::Dark(true)]);
+        // No dark mode tile: dark pages are the reader's (its Theme sheet).
+        assert_eq!(p.tiles().len(), 4);
         // No rotation tile without auto_rotate (the emulator).
         assert!(p.tiles().iter().all(|(t, _)| *t != Tile::Rotate));
     }
@@ -1146,11 +1119,11 @@ mod tests {
     // Titos' panel: a Touch Lock tile, as wide as the other three of its row; a tap locks and closes.
     #[test]
     fn touch_lock_tile() {
-        let setup = Setup { wifi: true, bluetooth: Some(false), dark: false, auto_rotate: Some(true),
+        let setup = Setup { wifi: true, bluetooth: Some(false), auto_rotate: Some(true),
                             can_open_app: true, touch_lock: Some(false), settings: true };
         let mut p = QuickPanel::new(&rect![0, 0, 1264, 1680], 0, setup, &LightLevels::default());
         let tiles = p.tiles();
-        assert_eq!(tiles.len(), 7);
+        assert_eq!(tiles.len(), 6);
         for row in [&tiles[..3], &tiles[3..]] {
             let widths: Vec<_> = row.iter().map(|(_, r)| r.width()).collect();
             assert!(widths.iter().all(|w| (*w as i32 - widths[0] as i32).abs() <= 1), "{:?}", widths);
@@ -1167,7 +1140,7 @@ mod tests {
     // The gear of the header opens Settings, in Titos' panel only.
     #[test]
     fn gear_opens_settings() {
-        let setup = Setup { wifi: true, bluetooth: Some(false), dark: false, auto_rotate: None,
+        let setup = Setup { wifi: true, bluetooth: Some(false), auto_rotate: None,
                             can_open_app: true, touch_lock: Some(false), settings: true };
         let mut p = QuickPanel::new(&rect![0, 0, 1264, 1680], 0, setup, &LightLevels::default());
         let gear = p.gear_rect().unwrap();

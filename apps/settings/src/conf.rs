@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 use ui::font::UiFont;
 
-/// What a theme may set (`ui::extras::ThemeSettings`), in titos.toml.
+/// What a theme may set (`ui::extras::ThemeSettings`), in titos.toml. A theme's `reading-font`
+/// and `dark-mode` are left alone: the book font and dark pages are the reader's.
 const THEME_KEYS: &[&[&str]] = &[
-    &["home", "layout"], &["appearance", "icons"], &["appearance", "font"], &["reading", "font-family"],
-    &["home", "picture"], &["rest", "sleep-screen"], &["appearance", "dark-mode"],
+    &["home", "layout"], &["appearance", "icons"], &["appearance", "font"],
+    &["home", "picture"], &["rest", "sleep-screen"],
 ];
 
 pub use ui::titos_file::write_atomic;
@@ -19,7 +20,7 @@ pub use ui::titos_file::write_atomic;
 /// What a held page-turn button can do: Titos' `ButtonHoldAction`, and its label.
 pub const BUTTON_HOLD_ACTIONS: &[(&str, &str)] = &[
     ("none", "Nothing (turn the page)"),
-    ("toggle-dark", "Dark mode"),
+    ("toggle-dark", "Dark pages"),
     ("toggle-frontlight", "Frontlight on/off"),
     ("toggle-bookmark", "Add/remove bookmark"),
     ("refresh", "Full screen refresh"),
@@ -167,7 +168,8 @@ impl TitosConf {
 
     // ------------------------------------------------------------ The settings
 
-    /// Dark mode: Titos' inverted colors.
+    /// Dark pages in the reader (the screen inverted while a book is open; Titos' other
+    /// screens and the apps stay black on white).
     pub fn inverted(&self) -> bool {
         self.bool(&["appearance", "dark-mode"], false)
     }
@@ -226,14 +228,13 @@ impl TitosConf {
     /// Sets what theme `id` sets, and that it's in use.
     pub fn apply_theme(&mut self, id: &str, s: &ui::extras::ThemeSettings) {
         let string = |v: &String| Value::String(v.clone());
-        let pairs: [(&[&str], Option<Value>); 7] = [
+        // Not the book font nor dark pages: those are the reader's, chosen while reading.
+        let pairs: [(&[&str], Option<Value>); 5] = [
             (&["home", "layout"], s.layout.as_ref().map(string)),
             (&["appearance", "icons"], s.icons.as_ref().map(string)),
             (&["appearance", "font"], s.system_font.as_ref().map(|f| Value::String(UiFont::from_key(f).key().to_string()))),
-            (&["reading", "font-family"], s.reading_font.as_ref().map(string)),
             (&["home", "picture"], s.home_picture.as_ref().map(string)),
             (&["rest", "sleep-screen"], s.sleep_screen.as_ref().map(string)),
-            (&["appearance", "dark-mode"], s.dark_mode.map(Value::Boolean)),
         ];
         for (keys, value) in pairs {
             if let Some(v) = value {
@@ -250,10 +251,8 @@ impl TitosConf {
         differs(&["home", "layout"], s.layout.as_ref().map(string))
             || differs(&["appearance", "icons"], s.icons.as_ref().map(string))
             || s.system_font.as_ref().is_some_and(|f| UiFont::from_key(f).key() != self.ui_font().key())
-            || differs(&["reading", "font-family"], s.reading_font.as_ref().map(string))
             || differs(&["home", "picture"], s.home_picture.as_ref().map(string))
             || differs(&["rest", "sleep-screen"], s.sleep_screen.as_ref().map(string))
-            || s.dark_mode.is_some_and(|d| d != self.inverted())
     }
 
     /// The font books are read in (`reading.font-family`).
@@ -656,7 +655,10 @@ mod tests {
         conf.apply_theme("cozy", &s);
         assert_eq!(conf.home_layout(), "wibu");
         assert_eq!(conf.icons(), "wibu");
-        assert!(conf.inverted());
+        // The reader's own: neither the book font nor dark pages come with a theme.
+        assert!(!conf.inverted());
+        assert_eq!(conf.str(&["reading", "font-family"]), None);
+        assert!(!conf.differs_from_theme(&s));
         assert_eq!(conf.theme().as_deref(), Some("cozy"));
         conf.restore_theme_values(&before);
         assert_eq!(conf.home_layout(), "dashboard");

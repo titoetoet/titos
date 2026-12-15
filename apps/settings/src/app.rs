@@ -37,8 +37,7 @@ use crate::ui::*;
 use crate::conf::{TitosConf, BUTTON_HOLD_ACTIONS};
 use crate::sys::{self, Battery, BtDevice, BtStatus, Light, Network, Profile, WifiStatus, LEVEL_MAX};
 use crate::power::{self, PowerConf, Sleep};
-use crate::{backup, logs};
-use ui::font::{Family, Variant};
+use crate::backup;
 use ui::overlay::TextField;
 use ui::{adblock, ai};
 use segmented::Segmented;
@@ -51,8 +50,6 @@ const MAIN_TITLE_SIZE: u32 = 88;
 const TITLE_SIZE: u32 = 80;
 const CHOICE_SIZE: u32 = 80;
 const SUB_SIZE: u32 = 64;
-/// The logs' text: about 80 characters to a line in portrait.
-const MONO: ui::font::Style = style(Family::Monospace, Variant::REGULAR, 58);
 
 // Geometry, in pixels at 300 DPI.
 // The rows (links, switches, choices, information) are ui crate's `ListRow`: the same
@@ -108,11 +105,10 @@ const SKETCH_H: f32 = 1000.0;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Page {
     Main,
-    // The six groups.
+    // The six groups (Appearance, below, is the first).
     Reading,
     Light,
     Resting,
-    Home,
     Connections,
     Kindle,
     // Reading: what holding the upper (true) or the lower page-turn button does; Explain's
@@ -132,19 +128,21 @@ pub enum Page {
     WifiIdle,
     // The battery, and what it lost while asleep (power-watch's battery.log).
     Battery,
-    // Home: the picture behind it (Default, None or Pictures, then the pictures to choose
-    // from), the system font, the icon pack, the applications.
+    // Appearance: Home's picture (Default, None or Pictures, then the pictures to choose
+    // from), the system font, the icon pack. Each page offers the catalog's others too.
     HomePicture,
     HomePictures,
     // The Kindle's name, on the Wibu banner.
     Name(NameForm),
     SystemFont,
     IconPack,
-    // Downloads (docs/titos/EXTRAS.md): the packs of one kind, or of all of them.
-    Extras(Option<ExtraKind>),
+    // Extras (docs/titos/EXTRAS.md): what was downloaded, to update or remove. Downloading is
+    // on each thing's own page (Themes, Home layout, Icons, pictures; fonts in the reader).
+    Extras,
     // Themes: choose one (it sets several things at once), or go back to one's own settings.
     Themes,
-    // What Titos looks like: the theme, then each thing it sets, one by one.
+    // What Titos looks like (a group of the main page): the theme, then each thing it sets,
+    // one by one, the name on Home, Extras.
     Appearance,
     // The home layouts, sketched: Titos', downloaded, the catalog's; one of them large.
     Layouts,
@@ -164,9 +162,6 @@ pub enum Page {
     Storage,
     DateTime,
     TimeZone,
-    Logs,
-    // One of `logs::LOGS`.
-    Log(usize),
     About,
 }
 
@@ -177,7 +172,6 @@ impl Page {
             Page::Reading => "Reading",
             Page::Light => "Light and night",
             Page::Resting => "Resting",
-            Page::Home => "Home",
             Page::Connections => "Connections",
             Page::Kindle => "This Kindle",
             Page::ButtonHold(true) => "Upper button held",
@@ -200,8 +194,7 @@ impl Page {
             Page::HomePictures => "Pictures",
             Page::SystemFont => "System font",
             Page::IconPack => "Icons",
-            Page::Extras(Some(kind)) => kind.title(),
-            Page::Extras(None) => "Downloads",
+            Page::Extras => "Extras",
             Page::Themes => "Themes",
             Page::Appearance => "Appearance",
             Page::Layouts => "Home layout",
@@ -220,8 +213,6 @@ impl Page {
             Page::Storage => "Storage",
             Page::DateTime => "Date and time",
             Page::TimeZone => "Time zone",
-            Page::Logs => "Logs",
-            Page::Log(i) => logs::LOGS[*i].0,
             Page::About => "About",
         }
     }
@@ -301,13 +292,10 @@ impl AiForm {
 /// Settings → This Kindle → Software update: Titos reads this when it starts again
 /// (home::update::MENU_REQUEST): "check" or "previous".
 const TITOS_UPDATE_REQUEST: &str = "/tmp/titos_software_update";
-/// What Titos' last update kept of the version before it.
-const TITOS_PREVIOUS: &str = "/var/local/titos/.prev/.items";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum UpdateRequest {
     Check,
-    Previous,
 }
 
 /// "Titos 0.1.0 (build 377)", from Titos' VERSION file ("Titos" alone without one).
@@ -334,8 +322,6 @@ enum Action {
     BtForget(String, String),
     ToggleAutoBrightness,
     SetUsbSsh(bool),
-    // Titos opens when the Kindle starts (scripts/autostart.sh).
-    SetAutostart(bool),
     Unavailable(&'static str),
     SetClock24(bool),
     Connect(String),
@@ -354,7 +340,6 @@ enum Action {
     SleepNow,
     // Uses a layout, downloading it first when it isn't here.
     UseLayout(String),
-    ToggleDark,
     SetHomePicture(String),
     // The name's page: show the keyboard, keep the name, go back to "Titos".
     NameFocus,
@@ -362,10 +347,12 @@ enum Action {
     NameReset,
     SetUiFont(UiFont),
     SetIcons(String),
-    // Extras: download (or update) a pack of the catalog, take one away, look at the catalog again.
+    // Extras: download (or update) a pack of the catalog, take one away, look at the catalog
+    // again (when it couldn't be read), update every pack the catalog has news of.
     ExtraInstall(String),
     ExtraRemove(String),
     ExtrasRefresh,
+    ExtrasUpdateAll,
     // Use a downloaded theme (asked first), or go back to the settings from before themes.
     ApplyTheme(String),
     NoTheme,
@@ -429,7 +416,6 @@ enum Kind {
     Field { label: String, text: TextField, focused: bool, secret: bool, show: bool },
     Button { title: String },
     // A line of a log, in monospace.
-    Mono(String),
 }
 
 struct Row {
@@ -471,7 +457,7 @@ fn section(title: impl Into<String>) -> Row {
     Row::new(Kind::Section(title.into()), None)
 }
 
-/// What a theme sets, in a few words: "Wibu layout, Wibu icons, Literata for books".
+/// What a theme sets, in a few words: "Wibu layout, Wibu icons, Noto Serif for menus".
 fn theme_summary(t: &extras::Theme, installed: &extras::Registry) -> String {
     let s = &t.settings;
     let mut parts = Vec::new();
@@ -484,9 +470,6 @@ fn theme_summary(t: &extras::Theme, installed: &extras::Registry) -> String {
     if let Some(f) = &s.system_font {
         parts.push(format!("{} for menus", UiFont::from_key(f).name()));
     }
-    if let Some(f) = &s.reading_font {
-        parts.push(format!("{} for books", f));
-    }
     match s.home_picture.as_deref() {
         Some("titos:") => parts.push("Titos' drawing on Home".to_string()),
         Some("none:") => parts.push("a plain Home".to_string()),
@@ -498,9 +481,6 @@ fn theme_summary(t: &extras::Theme, installed: &extras::Registry) -> String {
         Some("cover:") => parts.push("the book's cover to sleep".to_string()),
         Some(_) => parts.push("a sleep screen".to_string()),
         None => (),
-    }
-    if let Some(d) = s.dark_mode {
-        parts.push(if d { "dark mode" } else { "light mode" }.to_string());
     }
     if parts.is_empty() { "nothing".to_string() } else { parts.join(", ") }
 }
@@ -612,7 +592,6 @@ struct Data {
     usb_ssh: bool,
     usb_switching: bool,
     // Titos opens by itself when the Kindle starts.
-    autostart: bool,
     syncing: bool,
     connecting: Option<String>,
     bt: BtStatus,
@@ -629,9 +608,6 @@ struct Data {
     icon_packs: Vec<String>,
     power: PowerConf,
     sleeps: Vec<Sleep>,
-    // The log shown, cut to the screen's width; or why it can't be read.
-    log_lines: Vec<String>,
-    log_error: Option<String>,
     backing_up: bool,
     // The backups on the drive, newest first.
     backups: Vec<(PathBuf, u64)>,
@@ -702,12 +678,9 @@ impl SettingsApp {
             save_warned: false,
         };
         app.load_main_files();
-        // Just installed (system/install/installer.sh): how should Titos start?
+        // Left by an older installer, that asked here: Titos now always opens at startup.
         if sys::take_welcome() {
-            app.confirm = Some(Confirm::new("Open Titos at startup?".to_string(),
-                "Titos is installed. It can open by itself each time the Kindle starts; otherwise open it \
-                 from the Library (Titos). Change it any time: This Kindle → Open at startup.".to_string(),
-                "At startup".to_string(), Action::SetAutostart(true)));
+            sys::set_autostart(true).ok();
         }
         app
     }
@@ -715,10 +688,6 @@ impl SettingsApp {
     /// Reads the device for the main page, on a thread.
     pub fn start(&mut self, hub: &Hub) {
         self.load(hub);
-    }
-
-    pub fn inverted(&self) -> bool {
-        self.conf.inverted()
     }
 
     pub fn save(&mut self) {
@@ -984,8 +953,11 @@ impl SettingsApp {
                 Done::ExtraInstalled(id, name, result) => {
                     self.data.installing.retain(|i| i != &id);
                     self.read_installed();
-                    if matches!(self.page(), Page::IconPack) {
-                        self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
+                    match self.page() {
+                        Page::IconPack => self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir()),
+                        Page::Wallpaper(_) => self.data.pictures = sys::pictures(false),
+                        Page::HomePicture | Page::HomePictures => self.data.pictures = sys::pictures(true),
+                        _ => (),
                     }
                     let apply = self.data.apply_after.as_ref() == Some(&id);
                     if apply {
@@ -1086,16 +1058,6 @@ impl SettingsApp {
             },
             Page::Saved => self.data.profiles = sys::profiles(),
             Page::WifiIdle => self.data.power = PowerConf::load(),
-            Page::Log(i) => match logs::tail(&logs::path(i), logs::MAX_LINES) {
-                Ok(lines) => {
-                    self.data.log_error = None;
-                    self.data.log_lines = lines;
-                },
-                Err(e) => {
-                    self.data.log_error = Some(e);
-                    self.data.log_lines.clear();
-                },
-            },
             Page::AutoSleep => self.data.sleep_secs = sys::screensaver_timeout(),
             Page::Ai | Page::AiProvider(_) => self.data.ai = ai::Config::load(&self.conf.dir()),
             Page::Browser => {
@@ -1117,22 +1079,16 @@ impl SettingsApp {
                 self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
                 self.load_extras(hub, false);
             },
-            Page::Extras(_) | Page::Themes | Page::Appearance | Page::Layouts | Page::LayoutPreview(_) => self.load_extras(hub, false),
-            Page::Home | Page::Storage | Page::Apps | Page::App(_) => {
-                if page == Page::Home {
-                    self.load_extras(hub, false);
-                }
-                if page != Page::Home && (self.data.storage.is_none() || page == Page::Storage) {
+            Page::Extras | Page::Themes | Page::Appearance | Page::Layouts | Page::LayoutPreview(_) => self.load_extras(hub, false),
+            Page::Storage | Page::Apps | Page::App(_) => {
+                if self.data.storage.is_none() || page == Page::Storage {
                     self.spawn(hub, || Done::Storage(storage()));
                 }
-                if page != Page::Home && (self.data.sizes.is_none() || page == Page::Storage) {
+                if self.data.sizes.is_none() || page == Page::Storage {
                     self.spawn(hub, || Done::Sizes(app_sizes(), cache_size()));
                 }
             },
             Page::Kindle | Page::DateTime | Page::TimeZone => {
-                if page == Page::Kindle {
-                    self.data.autostart = sys::autostart();
-                }
                 self.data.zone = sys::time_zone();
                 self.data.offset = sys::current_offset();
                 self.data.backups = backup::existing();
@@ -1150,7 +1106,7 @@ impl SettingsApp {
                     self.spawn(hub, || Done::Storage(storage()));
                 }
             },
-            Page::ButtonHold(_) | Page::ScheduleTime(_) | Page::ScheduleTarget | Page::NightTime(_) | Page::Join(_) | Page::Logs
+            Page::ButtonHold(_) | Page::ScheduleTime(_) | Page::ScheduleTarget | Page::NightTime(_) | Page::Join(_)
             | Page::SystemFont | Page::Name(_) => (),
         }
     }
@@ -1200,6 +1156,14 @@ impl SettingsApp {
             ui::net::ensure_online(ui::net::WAIT);
             Done::ExtraInstalled(id, pack.name.clone(), extras::install_with_requires(&places, &catalog.packs, &pack))
         });
+    }
+
+    /// The downloaded packs the catalog has another version of.
+    fn updates(&self) -> Vec<String> {
+        let Some(c) = &self.data.catalog else { return Vec::new() };
+        self.data.installed.packs.iter()
+            .filter(|i| c.get(&i.id).is_some_and(|p| extras::status(&self.data.installed, p) == extras::Status::Update))
+            .map(|i| i.id.clone()).collect()
     }
 
     /// What's on the Kindle: downloaded here (the registry) or copied by hand.
@@ -1321,17 +1285,9 @@ impl SettingsApp {
         }
         self.sheet = 0;
         self.load(hub);
-        if matches!(self.page(), Page::Log(_)) {
-            // Cut to the width once: the font is monospace.
-            let width = self.rect.width() as i32 - 2 * px(MARGIN);
-            let cw = (text_width(&mut context.fonts, &MONO, "0000000000") / 10).max(1);
-            self.data.log_lines = logs::wrap(&self.data.log_lines, (width / cw) as usize);
-        }
-        // Long lists of choices open on the chosen one, a log on its end (the newest lines).
+        // Long lists of choices open on the chosen one.
         let (sheets, _) = self.layout(&mut context.fonts);
-        if matches!(self.page(), Page::Log(_)) {
-            self.sheet = sheets.len() - 1;
-        } else if let Some(i) = sheets.iter().position(|s| s.iter().any(|(_, r)| matches!(r.kind, Kind::Radio { on: true, .. } | Kind::Picture { on: true, .. } | Kind::Pack { on: Some(true), .. }
+        if let Some(i) = sheets.iter().position(|s| s.iter().any(|(_, r)| matches!(r.kind, Kind::Radio { on: true, .. } | Kind::Picture { on: true, .. } | Kind::Pack { on: Some(true), .. }
                                                                                        | Kind::Layout { on: Some(true), .. }))) {
             self.sheet = i;
         }
@@ -1425,28 +1381,19 @@ impl SettingsApp {
         }
         let paged = top + total > body.max.y;
         let bottom = if paged { body.max.y - px(PAGER_H) } else { body.max.y };
-        // A log fills its last sheet (the newest lines), the first one takes what's left.
-        let from_end = matches!(self.page(), Page::Log(_));
         let mut groups: Vec<Vec<(i32, Row)>> = vec![Vec::new()];
         let mut y = top;
-        let mut pairs: Vec<(Row, i32)> = rows.into_iter().zip(heights).collect();
-        if from_end {
-            pairs.reverse();
-        }
+        let pairs: Vec<(Row, i32)> = rows.into_iter().zip(heights).collect();
         let count = pairs.len();
         for (i, (row, h)) in pairs.into_iter().enumerate() {
             // A section's title doesn't end a sheet: it goes with its first row.
-            let next = if matches!(row.kind, Kind::Section(_)) && !from_end && i + 1 < count { px(ROW) } else { 0 };
+            let next = if matches!(row.kind, Kind::Section(_)) && i + 1 < count { px(ROW) } else { 0 };
             if y + h + next > bottom && !groups.last().unwrap().is_empty() {
                 groups.push(Vec::new());
                 y = top;
             }
             groups.last_mut().unwrap().push((h, row));
             y += h;
-        }
-        if from_end {
-            groups.reverse();
-            groups.iter_mut().for_each(|g| g.reverse());
         }
         let sheets = groups.into_iter().map(|g| {
             let mut y = top;
@@ -1675,11 +1622,6 @@ impl SettingsApp {
                     self.refresh_body(rq);
                 }
             },
-            Action::ToggleDark => {
-                let on = !self.conf.inverted();
-                self.conf.set_inverted(on);
-                self.refresh_body(rq);
-            },
             Action::SetHomePicture(value) => {
                 self.conf.set_home_picture(&value);
                 self.refresh_body(rq);
@@ -1692,7 +1634,7 @@ impl SettingsApp {
                 let Some(Page::Name(f)) = self.stack.last() else { return };
                 let name = if action == Action::NameReset { String::new() } else { f.text.text.trim().to_string() };
                 self.conf.set_home_name(&name);
-                // Back to Home's page, which says the name; Home shows it once Settings is left.
+                // Back to Appearance, which says the name; Home shows it once Settings is left.
                 self.back(hub, rq, context);
             },
             Action::SetUiFont(font) => {
@@ -1716,6 +1658,12 @@ impl SettingsApp {
             },
             Action::ExtrasRefresh => {
                 self.load_extras(hub, true);
+                self.refresh_body(rq);
+            },
+            Action::ExtrasUpdateAll => {
+                for id in self.updates() {
+                    self.install_extra(id, hub);
+                }
                 self.refresh_body(rq);
             },
             // Straight away, like a layout: Titos' own look puts the settings from before back.
@@ -1742,10 +1690,6 @@ impl SettingsApp {
                     self.spawn(hub, move || Done::UsbSsh(sys::set_usb_ssh(on).map(|()| on)));
                     self.refresh_body(rq);
                 }
-            },
-            Action::SetAutostart(on) => {
-                self.set_autostart(on, hub);
-                self.refresh_body(rq);
             },
             Action::SyncTime => {
                 if !self.data.syncing {
@@ -1774,7 +1718,7 @@ impl SettingsApp {
             },
             // Titos looks for the update (or asks about the previous version) as it starts again.
             Action::TitosUpdate(request) => {
-                let word = match request { UpdateRequest::Check => "check", UpdateRequest::Previous => "previous" };
+                let word = match request { UpdateRequest::Check => "check" };
                 match std::fs::write(TITOS_UPDATE_REQUEST, word) {
                     Ok(()) => {
                         self.save_conf(hub);
@@ -1908,18 +1852,6 @@ impl SettingsApp {
         }
     }
 
-    /// Titos opens when the Kindle starts, or not: a short script, run here.
-    fn set_autostart(&mut self, on: bool, hub: &Hub) {
-        match sys::set_autostart(on) {
-            Ok(()) => {
-                hub.send(Event::Notify(if on { "Titos opens when the Kindle starts." }
-                                       else { "Titos opens from the Library: Titos." }.to_string())).ok();
-            },
-            Err(e) => { hub.send(Event::Notify(e)).ok(); },
-        }
-        self.data.autostart = sys::autostart();
-    }
-
     /// Runs the action of the confirmation dialog.
     fn confirmed(&mut self, action: Action, hub: &Hub, rq: &mut RenderQueue) {
         match action {
@@ -1946,7 +1878,6 @@ impl SettingsApp {
                 self.spawn(hub, || Done::Storage(storage()));
             },
             Action::BtForget(address, _) => self.bt_forget(address, hub),
-            Action::SetAutostart(on) => self.set_autostart(on, hub),
             Action::ExtraRemove(id) => {
                 // The theme in use: the settings from before it come back first.
                 if self.conf.theme().as_ref() == Some(&id) {
@@ -2408,7 +2339,7 @@ fn cache_size() -> u64 {
 impl View for SettingsApp {
     fn handle_event(&mut self, evt: &Event, hub: &Hub, _bus: &mut Bus, rq: &mut RenderQueue, context: &mut Context) -> bool {
         match *evt {
-            // The Quick Panel wrote Titos' settings (dark mode, Wi-Fi, the light): our copy
+            // The Quick Panel wrote Titos' settings (Wi-Fi, the light): our copy
             // would undo that at its next save.
             Event::TitosSettings => {
                 self.conf.reload();

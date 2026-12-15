@@ -17,12 +17,12 @@ mọi tranh và mọi icon pack. Muốn layout đi kèm tranh thì làm một th
 
 ## Settings
 
-**Settings → Home → Appearance → Home layout**:
+**Settings → Appearance → Home layout**:
 
 - Mỗi layout có một **bản phác** màn hình (thanh trạng thái, các thẻ có ghi tên, thanh dưới).
   Bản phác vẽ từ đúng hàm `home_layout::place` mà Titos dùng, nên các thẻ nằm đúng chỗ như trên máy.
-- Các nhóm: **Titos' layouts** (Classic, Dashboard, Wibu), **Downloaded** (có **Update** khi có
-  bản mới), **Download layouts** (của catalog, có **Download**). Layout chưa tải vẫn có bản phác,
+- Các nhóm: **Titos' layouts** (Classic, Dashboard, Wibu), **Downloaded** (bản mới cập nhật ở
+  Appearance → Extras), **More layouts** (của catalog, có **Download**). Layout chưa tải vẫn có bản phác,
   vì catalog chứa luôn `layout.toml` của nó (`sketch` trong `index.json`).
 - Chạm vào một layout để mở **Layout preview**: bản phác lớn, kèm nút **Use …** hoặc
   **Download and use** (tải xong thì dùng luôn).
