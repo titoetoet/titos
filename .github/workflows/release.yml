@@ -108,7 +108,8 @@ jobs:
 
       - name: Trang cài đặt (GitHub Pages) với version mới
         # Release tạo bằng GITHUB_TOKEN không kích hoạt workflow khác, trừ workflow_dispatch.
-        run: gh workflow run pages.yml --ref main || echo "Pages: chạy tay Actions → Pages."
+        run: |
+          gh workflow run pages.yml --ref main || echo "Pages: chạy tay Actions → Pages."
 
       - name: Xóa khóa
         if: always()
