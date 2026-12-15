@@ -188,6 +188,16 @@ impl TitosConf {
         self.set(&["appearance", "icons"], Value::String(pack.to_string()));
     }
 
+    /// Where the extras' catalog is (`[extras] catalog`; empty: no downloads).
+    pub fn extras_catalog(&self) -> String {
+        self.str(&["extras", "catalog"]).unwrap_or(ui::extras::DEFAULT_CATALOG).to_string()
+    }
+
+    /// The reader's fonts' folder, where downloaded fonts go.
+    pub fn font_folder(&self) -> Option<String> {
+        self.str(&["reading", "font-folder"]).filter(|s| !s.is_empty()).map(str::to_string)
+    }
+
     /// `None`: follow the accelerometer. Otherwise "portrait", "landscape" or "current".
     pub fn rotation_lock(&self) -> Option<String> {
         self.str(&["reading", "rotation-lock"]).map(str::to_string)

@@ -1,0 +1,2 @@
+# The key the extras' catalog is signed with (titoetoet/titos-extras, tools/setup-signing.sh).
+# Paste the two lines of titos-extras.pub here: from then on Titos refuses an unsigned catalog.

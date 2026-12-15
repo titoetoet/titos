@@ -6,6 +6,7 @@ use std::path::Path;
 use ui::device::CURRENT_DEVICE;
 
 use ui::{adblock, ai};
+use ui::extras::{self, ExtraKind, Pack, Status};
 use crate::conf::BUTTON_HOLD_ACTIONS;
 use crate::sys::{self, Network, LEVEL_MAX};
 use crate::{logs, power};
@@ -85,9 +86,14 @@ impl SettingsApp {
             },
             Page::Wallpaper(deep) => self.wallpaper_rows(*deep),
             Page::HomePicture => self.home_picture_rows(),
-            Page::HomePictures => self.picture_rows(&c.home_picture(), true, Action::SetHomePicture),
+            Page::HomePictures => {
+                let mut rows = self.picture_rows(&c.home_picture(), true, Action::SetHomePicture);
+                rows.push(self.more_pictures_row());
+                rows
+            },
             Page::SystemFont => self.system_font_rows(),
             Page::IconPack => self.icon_pack_rows(),
+            Page::Extras(kind) => self.extras_rows(*kind),
             Page::Battery => self.battery_rows(),
 
             // ---------------------------------------------------------------- Home
@@ -426,6 +432,8 @@ impl SettingsApp {
             nav("sparkle", "Explain", Some(format!("Asks {} about words and passages", self.data.ai.current().name)), None,
                 Action::Open(Page::Ai)),
             nav("globe", "Web pages", Some(format!("{} in pages opened in Full page", adblock)), None, Action::Open(Page::Browser)),
+            nav("type", "Fonts", Some("Download fonts for your books".to_string()), None,
+                Action::Open(Page::Extras(Some(ExtraKind::Fonts)))),
         ]
     }
 
@@ -593,6 +601,7 @@ impl SettingsApp {
             }
         }
         rows.extend(self.picture_rows(&s, false, |value| Action::SetWallpaper(deep, value)));
+        rows.push(self.more_pictures_row());
         rows
     }
 
@@ -646,14 +655,168 @@ impl SettingsApp {
         let dir = sys::icon_packs_dir();
         let folder = dir.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
         rows.push(section(format!("Icon packs in “{}” ({})", folder, self.data.icon_packs.len())));
-        for pack in packs {
-            let icons = std::fs::read_dir(dir.join(&pack)).into_iter().flatten().flatten()
+        for pack in &packs {
+            let icons = std::fs::read_dir(dir.join(pack)).into_iter().flatten().flatten()
                 .filter(|e| e.file_name().to_string_lossy().starts_with("ui-")).count();
-            let sub = if icons > 0 { plural(icons, "icon") } else { "Missing".to_string() };
-            rows.push(Row::new(Kind::Radio { title: pack.clone(), sub: Some(sub), on: chosen == pack }, Some(Action::SetIcons(pack))));
+            let count = if icons > 0 { plural(icons, "icon") } else { "Missing".to_string() };
+            let on = chosen == *pack;
+            // Downloaded: its name, and Update beside it when the catalog has another version.
+            let row = match (self.data.installed.get(pack), self.catalog_pack(pack)) {
+                (Some(i), offered) => {
+                    let update = offered.filter(|p| extras::status(&self.data.installed, p) == Status::Update);
+                    let sub = match update {
+                        Some(p) => format!("{} · {} → {}", count, i.version, p.version),
+                        None => format!("{} · version {}", count, i.version),
+                    };
+                    Row::new(Kind::Pack { title: i.name.clone(), sub, on: Some(on), button: update.map(|p| self.extra_button(p)), dim: false },
+                             Some(Action::SetIcons(pack.clone())))
+                },
+                (None, _) => Row::new(Kind::Radio { title: pack.clone(), sub: Some(count), on }, Some(Action::SetIcons(pack.clone()))),
+            };
+            rows.push(row);
         }
-        rows.push(Row::new(Kind::Text(format!("An icon pack is a folder in “{}” over USB, its SVG icons named as Titos' \
-            (ui-wifi.svg, ui-home.svg…). An icon it lacks is Titos'. Changes when you leave Settings.", folder)), None));
+        let offered: Vec<&Pack> = self.offered(ExtraKind::Icons).filter(|p| !packs.contains(&p.id)).collect();
+        if !offered.is_empty() {
+            rows.push(section(format!("Download icon packs ({})", offered.len())));
+            for p in offered {
+                rows.push(self.pack_row(p, false));
+            }
+        }
+        rows.push(self.catalog_row());
+        if self.data.installed.packs.iter().any(|p| p.kind == ExtraKind::Icons) {
+            rows.push(nav("download", "Downloaded icon packs", Some("Update or remove them".to_string()), None,
+                          Action::Open(Page::Extras(Some(ExtraKind::Icons)))));
+        }
+        rows.push(Row::new(Kind::Text(format!("An icon pack is a folder in “{}”: downloaded here, or copied over USB with \
+            its SVG icons named as Titos' (ui-wifi.svg, ui-home.svg…). An icon it lacks is Titos'. Changes when you leave Settings.", folder)), None));
+        rows
+    }
+
+    // ------------------------------------------------------------ Extras
+
+    /// The catalog's packs of `kind`.
+    fn offered(&self, kind: ExtraKind) -> impl Iterator<Item = &Pack> {
+        self.data.catalog.iter().flat_map(move |c| c.of(kind))
+    }
+
+    fn catalog_pack(&self, id: &str) -> Option<&Pack> {
+        self.data.catalog.as_ref().and_then(|c| c.get(id))
+    }
+
+    /// Download or Update, or that it's on its way.
+    fn extra_button(&self, p: &Pack) -> (String, Action) {
+        if self.data.installing.contains(&p.id) {
+            return ("Downloading…".to_string(), Action::Unavailable("Downloading: it's ready in a moment."));
+        }
+        let label = match extras::status(&self.data.installed, p) {
+            Status::Update => "Update",
+            _ => "Download",
+        };
+        (label.to_string(), Action::ExtraInstall(p.id.clone()))
+    }
+
+    /// A pack of the catalog. `manage`: with Remove when it's installed and up to date.
+    fn pack_row(&self, p: &Pack, manage: bool) -> Row {
+        let status = extras::status(&self.data.installed, p);
+        let mut sub = Vec::new();
+        match (status, self.data.installed.get(&p.id)) {
+            (Status::Update, Some(i)) => sub.push(format!("Update {} → {}", i.version, p.version)),
+            (Status::Installed, _) => sub.push(format!("Downloaded · version {}", p.version)),
+            _ => {
+                if !p.description.is_empty() {
+                    sub.push(p.description.clone());
+                } else if !p.author.is_empty() {
+                    sub.push(format!("By {}", p.author));
+                }
+            },
+        }
+        if status != Status::Installed {
+            sub.push(extras::size_label(p.size));
+        }
+        let button = match status {
+            Status::Installed if manage => Some(("Remove".to_string(), Action::ExtraRemove(p.id.clone()))),
+            Status::Installed => None,
+            _ => Some(self.extra_button(p)),
+        };
+        let action = button.as_ref().map(|b| b.1.clone());
+        Row::new(Kind::Pack { title: p.name.clone(), sub: sub.join(" · "), on: None, button, dim: false }, action)
+    }
+
+    /// Where the catalog stands: looking, why it couldn't, or a way to look again.
+    fn catalog_row(&self) -> Row {
+        let d = &self.data;
+        if self.conf.extras_catalog().trim().is_empty() {
+            return Row::new(Kind::Hint { icon: "info", text: "Downloads are turned off ([extras] catalog in titos.toml).".to_string() }, None);
+        }
+        let (title, sub) = if d.catalog_loading {
+            ("Looking for packs…".to_string(), "Asking the catalog online".to_string())
+        } else if let Some(e) = &d.catalog_error {
+            ("Look again".to_string(), e.clone())
+        } else if let Some(c) = &d.catalog {
+            let when = ui::chrono::TimeZone::timestamp_opt(&ui::chrono::Local, c.fetched, 0).single()
+                .map_or(String::new(), |t| t.format("%b %-d, %H:%M").to_string());
+            ("Look for new packs".to_string(), format!("Last looked {}", when))
+        } else {
+            ("Look for packs".to_string(), "Connects to Wi-Fi".to_string())
+        };
+        Row::new(Kind::Nav { icon: "refresh", title, sub: Some(sub), value: None, chevron: false, big: false, dim: d.catalog_loading },
+                 (!d.catalog_loading).then_some(Action::ExtrasRefresh))
+    }
+
+    /// The Downloads row's subtitle on Home.
+    fn downloads_sub(&self) -> String {
+        let updates = self.data.catalog.as_ref().map_or(0, |c| {
+            c.packs.iter().filter(|p| extras::status(&self.data.installed, p) == Status::Update).count()
+        });
+        if updates > 0 {
+            format!("{} available", plural(updates, "update"))
+        } else {
+            "Icon packs, fonts and pictures".to_string()
+        }
+    }
+
+    /// The pictures' pages end with the way to more of them.
+    fn more_pictures_row(&self) -> Row {
+        nav("download", "Download pictures", Some("Packs of pictures for Home and the sleep screen".to_string()), None,
+            Action::Open(Page::Extras(Some(ExtraKind::Pictures))))
+    }
+
+    /// The packs of `kind` (or of every kind): downloaded ones first (Update or Remove), then the
+    /// catalog's others (Download).
+    fn extras_rows(&self, kind: Option<ExtraKind>) -> Vec<Row> {
+        let d = &self.data;
+        let mut rows = Vec::new();
+        let kinds: Vec<ExtraKind> = kind.map_or(ExtraKind::ALL.to_vec(), |k| vec![k]);
+        for k in kinds {
+            let installed: Vec<_> = d.installed.packs.iter().filter(|p| p.kind == k).collect();
+            let offered: Vec<&Pack> = self.offered(k).filter(|p| d.installed.get(&p.id).is_none()).collect();
+            if kind.is_none() && installed.is_empty() && offered.is_empty() {
+                continue;
+            }
+            rows.push(section(if installed.is_empty() { k.title().to_string() } else { format!("{} ({} downloaded)", k.title(), installed.len()) }));
+            for i in &installed {
+                match self.catalog_pack(&i.id) {
+                    Some(p) => rows.push(self.pack_row(p, true)),
+                    // No longer in the catalog: it can still be removed.
+                    None => rows.push(Row::new(Kind::Pack { title: i.name.clone(), sub: format!("Downloaded · version {}", i.version), on: None,
+                                                            button: Some(("Remove".to_string(), Action::ExtraRemove(i.id.clone()))), dim: false },
+                                               Some(Action::ExtraRemove(i.id.clone())))),
+                }
+            }
+            for p in offered {
+                rows.push(self.pack_row(p, true));
+            }
+            if installed.is_empty() && self.offered(k).next().is_none() && !d.catalog_loading {
+                rows.push(Row::new(Kind::Text(format!("No {} in the catalog yet.", k.title().to_lowercase())), None));
+            }
+        }
+        rows.push(self.catalog_row());
+        rows.push(Row::new(Kind::Text(match kind {
+            Some(ExtraKind::Icons) => "Choose a downloaded icon pack under Home → Icons.",
+            Some(ExtraKind::Fonts) => "Downloaded fonts are in the reader's Display sheet, under Typeface.",
+            Some(ExtraKind::Pictures) => "Downloaded pictures are with yours: Home → Home picture, Resting → Sleep screen.",
+            None => "Icon packs, fonts and pictures made for Titos. Each is checked before it's installed, and holds no programs.",
+        }.to_string()), None));
         rows
     }
 
@@ -707,6 +870,7 @@ impl SettingsApp {
                 Action::Open(Page::SystemFont)),
             nav("sparkle", &format!("Icons: {}", icons_name(&c.icons())), Some("Titos' icons or a pack of yours".to_string()), None,
                 Action::Open(Page::IconPack)),
+            nav("download", "Downloads", Some(self.downloads_sub()), None, Action::Open(Page::Extras(None))),
             nav("layout-grid", "Applications", Some(format!("{} installed, their sizes", installed_apps().len())), None, Action::Open(Page::Apps)),
         ]
     }

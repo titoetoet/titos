@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use ui::color::{GRAY06, WHITE, BLACK};
+use ui::extras::{self, ExtraKind};
 use ui::context::Context;
 use ui::font::{Fonts, UiFont};
 use ui::framebuffer::{Framebuffer, Pixmap, UpdateMode};
@@ -141,6 +142,8 @@ pub enum Page {
     Name(NameForm),
     SystemFont,
     IconPack,
+    // Downloads (docs/titos/EXTRAS.md): the packs of one kind, or of all of them.
+    Extras(Option<ExtraKind>),
     Apps,
     App(usize),
     // Connections.
@@ -192,6 +195,8 @@ impl Page {
             Page::HomePictures => "Pictures",
             Page::SystemFont => "System font",
             Page::IconPack => "Icons",
+            Page::Extras(Some(kind)) => kind.title(),
+            Page::Extras(None) => "Downloads",
             Page::Apps => "Applications",
             Page::App(i) => APPS[*i].0,
             Page::Network => "Wi-Fi",
@@ -344,6 +349,10 @@ enum Action {
     NameReset,
     SetUiFont(UiFont),
     SetIcons(String),
+    // Extras: download (or update) a pack of the catalog, take one away, look at the catalog again.
+    ExtraInstall(String),
+    ExtraRemove(String),
+    ExtrasRefresh,
     ClearCache,
     SyncTime,
     SetZone(&'static str),
@@ -390,6 +399,9 @@ enum Kind {
     Net { essid: String, secured: bool, signal: u32, signal_max: u32 },
     Info { label: String, value: String },
     Radio { title: String, sub: Option<String>, on: bool },
+    // A pack of the extras: chosen or not (a ring, when it can be), and a button beside it
+    // (Download, Update, Remove) with its own action.
+    Pack { title: String, sub: String, on: Option<bool>, button: Option<(String, Action)>, dim: bool },
     // A picture to sleep on, with its thumbnail.
     Picture { path: PathBuf, title: String, sub: String, on: bool },
     Storage,
@@ -507,6 +519,9 @@ enum Done {
     AiTested(&'static str, Result<String, String>),
     // The filter lists downloaded: when, and how many rules.
     Adblock(Result<(i64, usize), String>),
+    Catalog(Result<extras::Catalog, String>),
+    // A pack downloaded and installed (its id, name), or why not.
+    ExtraInstalled(String, String, Result<(), String>),
 }
 
 #[derive(Default)]
@@ -563,6 +578,13 @@ struct Data {
     // When the filter lists were downloaded, and their rules.
     adblock_data: Option<(i64, usize)>,
     adblock_updating: bool,
+    // Extras: the catalog (as last downloaded), what's installed, looking for the catalog,
+    // what that said when it failed, the packs being downloaded.
+    catalog: Option<extras::Catalog>,
+    installed: extras::Registry,
+    catalog_loading: bool,
+    catalog_error: Option<String>,
+    installing: Vec<String>,
 }
 
 type Confirm = ui::widgets::Dialog<Action>;
@@ -872,6 +894,28 @@ impl SettingsApp {
                     }
                     hub.send(Event::Notify(msg)).ok();
                 },
+                Done::Catalog(result) => {
+                    self.data.catalog_loading = false;
+                    match result {
+                        Ok(c) => {
+                            self.data.catalog = Some(c);
+                            self.data.catalog_error = None;
+                        },
+                        Err(e) => self.data.catalog_error = Some(e),
+                    }
+                },
+                Done::ExtraInstalled(id, name, result) => {
+                    self.data.installing.retain(|i| i != &id);
+                    self.data.installed = extras::Registry::load(&self.extras_places());
+                    if matches!(self.page(), Page::IconPack) {
+                        self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
+                    }
+                    let msg = match result {
+                        Ok(()) => format!("{} is ready.", name),
+                        Err(e) => format!("{}: {}", name, e),
+                    };
+                    hub.send(Event::Notify(msg)).ok();
+                },
                 Done::Backup(result) => {
                     self.data.backing_up = false;
                     self.data.backups = backup::existing();
@@ -967,10 +1011,23 @@ impl SettingsApp {
                     self.data.adblock_data = adblock::Filters::load(&dir).map(|f| (f.updated, f.rules()));
                 }
             },
-            Page::Wallpaper(_) => self.data.pictures = sys::pictures(false),
-            Page::HomePicture | Page::HomePictures => self.data.pictures = sys::pictures(true),
-            Page::IconPack => self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir()),
+            Page::Wallpaper(_) => {
+                self.data.pictures = sys::pictures(false);
+                self.load_extras(hub, false);
+            },
+            Page::HomePicture | Page::HomePictures => {
+                self.data.pictures = sys::pictures(true);
+                self.load_extras(hub, false);
+            },
+            Page::IconPack => {
+                self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
+                self.load_extras(hub, false);
+            },
+            Page::Extras(_) => self.load_extras(hub, false),
             Page::Home | Page::Storage | Page::Apps | Page::App(_) => {
+                if page == Page::Home {
+                    self.load_extras(hub, false);
+                }
                 if page != Page::Home && (self.data.storage.is_none() || page == Page::Storage) {
                     self.spawn(hub, || Done::Storage(storage()));
                 }
@@ -1001,6 +1058,52 @@ impl SettingsApp {
         }
     }
 
+    // ------------------------------------------------------------ Extras
+
+    fn extras_places(&self) -> extras::Places {
+        sys::extras_places(self.conf.font_folder())
+    }
+
+    /// What's installed, the catalog as last downloaded; downloads it again when it's old
+    /// (and Wi-Fi is connected) or when `force`d (then Wi-Fi is turned on for it).
+    fn load_extras(&mut self, hub: &Hub, force: bool) {
+        let places = self.extras_places();
+        let build = sys::titos_build();
+        self.data.installed = extras::Registry::load(&places);
+        let url = self.conf.extras_catalog();
+        if self.data.catalog.is_none() {
+            self.data.catalog = extras::cached(&places, &url, build);
+        }
+        if url.trim().is_empty() || self.data.catalog_loading {
+            return;
+        }
+        let now = ui::chrono::Utc::now().timestamp();
+        let stale = self.data.catalog.as_ref().is_none_or(|c| c.stale(now));
+        if !force && !(stale && (sys::fake() || sys::wifi_status().connected())) {
+            return;
+        }
+        self.data.catalog_loading = true;
+        self.spawn(hub, move || {
+            if force {
+                ui::net::ensure_online(ui::net::WAIT);
+            }
+            Done::Catalog(extras::refresh(&places, &url, build))
+        });
+    }
+
+    fn install_extra(&mut self, id: String, hub: &Hub) {
+        let Some(pack) = self.data.catalog.as_ref().and_then(|c| c.get(&id)).cloned() else { return };
+        if self.data.installing.contains(&id) {
+            return;
+        }
+        self.data.installing.push(id.clone());
+        let places = self.extras_places();
+        self.spawn(hub, move || {
+            ui::net::ensure_online(ui::net::WAIT);
+            Done::ExtraInstalled(id, pack.name.clone(), extras::install(&places, &pack).map(|_| ()))
+        });
+    }
+
     fn open(&mut self, page: Page, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         let join = matches!(page, Page::Join(_) | Page::Name(_));
         self.stack.push(page);
@@ -1019,7 +1122,7 @@ impl SettingsApp {
         let (sheets, _) = self.layout(&mut context.fonts);
         if matches!(self.page(), Page::Log(_)) {
             self.sheet = sheets.len() - 1;
-        } else if let Some(i) = sheets.iter().position(|s| s.iter().any(|(_, r)| matches!(r.kind, Kind::Radio { on: true, .. } | Kind::Picture { on: true, .. }))) {
+        } else if let Some(i) = sheets.iter().position(|s| s.iter().any(|(_, r)| matches!(r.kind, Kind::Radio { on: true, .. } | Kind::Picture { on: true, .. } | Kind::Pack { on: Some(true), .. }))) {
             self.sheet = i;
         }
         self.refresh_all(rq, context);
@@ -1377,6 +1480,21 @@ impl SettingsApp {
                 self.conf.set_icons(&pack);
                 self.refresh_body(rq);
             },
+            Action::ExtraInstall(id) => {
+                self.install_extra(id, hub);
+                self.refresh_body(rq);
+            },
+            Action::ExtraRemove(id) => {
+                let name = self.data.installed.get(&id).map_or(id.clone(), |p| p.name.clone());
+                self.confirm = Some(Confirm::new(format!("Remove {}?", name),
+                    "Its files are deleted from the Kindle. You can download it again later.".to_string(),
+                    "Remove".to_string(), Action::ExtraRemove(id)));
+                self.refresh_body(rq);
+            },
+            Action::ExtrasRefresh => {
+                self.load_extras(hub, true);
+                self.refresh_body(rq);
+            },
             Action::ClearCache => {
                 self.confirm = Some(Confirm::new("Clear cache?".to_string(), "Book and feed thumbnails are made again when needed. Books, notes and saved articles stay.".to_string(), "Clear".to_string(), Action::ClearCache));
                 self.refresh_body(rq);
@@ -1575,6 +1693,24 @@ impl SettingsApp {
                 self.spawn(hub, || Done::Storage(storage()));
             },
             Action::BtForget(address, _) => self.bt_forget(address, hub),
+            Action::ExtraRemove(id) => {
+                let places = self.extras_places();
+                let installed = extras::Registry::load(&places);
+                let was = installed.get(&id).cloned();
+                match extras::remove(&places, &id) {
+                    Ok(()) => {
+                        // A pack in use goes back to Titos' own.
+                        if was.as_ref().is_some_and(|p| p.kind == ExtraKind::Icons) && self.conf.icons() == id {
+                            self.conf.set_icons(ui::titos_file::DEFAULT_ICON_PACK);
+                            self.save_conf(hub);
+                        }
+                        hub.send(Event::Notify(format!("{} removed.", was.map_or(id, |p| p.name)))).ok();
+                    },
+                    Err(e) => { hub.send(Event::Notify(e)).ok(); },
+                }
+                self.data.installed = extras::Registry::load(&places);
+                self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
+            },
             Action::AiRemoveKey => {
                 if let Some(Page::AiProvider(f)) = self.stack.last_mut() {
                     let id = f.id;
@@ -1645,6 +1781,14 @@ impl SettingsApp {
                 let g = draw::choice_geometry(fonts, r, &title, sub.is_some(), &options);
                 let i = Segmented { options: &options, chosen }.hit(&g.control, r, point)?;
                 (i != chosen && i < actions.len()).then(|| actions.swap_remove(i))
+            },
+            Kind::Pack { button: Some((label, action)), on, .. } => {
+                let b = draw::pack_button(fonts, r, &label, on.is_some());
+                if rect![b.min.x - px(24.0), r.min.y, b.max.x + px(24.0), r.max.y].includes(point) {
+                    Some(action)
+                } else {
+                    row.action
+                }
             },
             _ => row.action,
         }

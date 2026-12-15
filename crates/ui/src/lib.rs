@@ -32,6 +32,7 @@ pub mod quick_panel;
 pub mod ai;
 pub mod net;
 pub mod adblock;
+pub mod extras;
 #[cfg(feature = "emulator")]
 pub mod emulator;
 
