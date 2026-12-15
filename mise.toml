@@ -64,7 +64,7 @@ description = "Test vòng lặp của system/titos.sh trên host (hand-off, cras
 run = "sh tools/test-titos-sh.sh -v"
 
 [tasks."installer:build"]
-description = "Trang cài đặt (GitHub Pages) và Titos.sh vào target/site/: trình duyệt của Kindle tải Titos.sh, nó tự cài (docs/titos/INSTALL.md)"
+description = "Repo KPM của Titos (kpm.json, gói titos), Titos.sh và trang hướng dẫn vào target/site/ cho GitHub Pages (docs/titos/INSTALL.md)"
 run = "sh deploy/installer-build.sh"
 
 [tasks."installer:test"]

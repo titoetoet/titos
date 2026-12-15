@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install Titos</title>
-<!-- The page the Kindle's browser opens to install Titos (docs/titos/INSTALL.md). Plain HTML, no
+<!-- How to install Titos, for people (docs/titos/INSTALL.md). Plain HTML, no
      script, black on white: the Kindle's browser on e-ink. deploy/installer-build.sh fills in
      the version line and puts Titos.sh beside it. -->
 <style>
@@ -15,6 +15,7 @@
   h2 { font-size: 1.25em; margin: 1.6em 0 0.4em; border-bottom: 2px solid #000; }
   ol, ul { padding-left: 1.3em; }
   li { margin: 0.35em 0; }
+  pre.cmd { font-family: monospace; font-size: 1.05em; border: 2px solid #000; padding: 0.5em; white-space: pre-wrap; word-break: break-all; }
   code { font-family: monospace; font-size: 0.95em; background: #eee; padding: 0 0.2em; }
   .small { font-size: 0.9em; color: #333; }
 </style>
@@ -26,17 +27,19 @@
 notes, calendar, flashcards and more. It replaces the Amazon home screen while it runs, and
 you can go back to Amazon's from it at any time.</p>
 
-<a class="install" href="Titos.sh" download="Titos.sh">Install Titos</a>
-
-<h2>What happens</h2>
-<ol>
-  <li>The Kindle downloads <b>Titos</b> (a small file) into your Library.</li>
-  <li>It installs by itself: the screen shows the steps. Keep Wi-Fi on; it takes a minute or two.</li>
-  <li>Titos opens and asks whether it should open by itself each time the Kindle starts.</li>
-</ol>
-<p>Afterwards, <b>Titos</b> stays in your Library: tap it to open Titos. Settings → This Kindle →
-<b>Open at startup</b> changes your answer. New versions come through Settings → This Kindle →
-Software update.</p>
+<h2>Install, on the Kindle</h2>
+<p>Turn Wi-Fi on. In the <b>search bar</b> of the Kindle's home screen, type each line, then
+press Enter (wait for each to finish):</p>
+<pre class="cmd">;kpm add-repo titoetoet.github.io/titos/kpm.json</pre>
+<pre class="cmd">;kpm update</pre>
+<pre class="cmd">;kpm install titos</pre>
+<p>Titos then installs by itself (a minute or two; the screen shows the steps) and opens. It
+asks whether it should open each time the Kindle starts.</p>
+<p>Afterwards, <b>Titos</b> is in your Library: tap it to open Titos (or type
+<code>;kpm launch titos</code>). Settings &rarr; This Kindle &rarr; <b>Open at startup</b>
+changes your answer. New versions come through Settings &rarr; This Kindle &rarr; Software update.</p>
+<p class="small">The first line is needed once: it tells KPM where Titos is. Type the address
+without <code>https://</code> (the search bar drops the colon).</p>
 
 <h2>Before you install</h2>
 <ul>
@@ -46,13 +49,18 @@ Software update.</p>
   <li>About 100 MB free.</li>
 </ul>
 
+<h2>Without the search bar: from a computer</h2>
+<p>Download <a href="Titos.sh" download="Titos.sh">Titos.sh</a> on a computer and copy it into the
+Kindle's <code>documents</code> folder over USB. Eject: it installs by itself the same way.</p>
+
 <h2>If something goes wrong</h2>
 <ul>
-  <li>Nothing happened after the download: tap <b>Titos</b> in the Library.</li>
-  <li>It stopped: <b>Titos install - error.txt</b> in the Library says why. Tap <b>Titos</b> to try again.</li>
+  <li><code>;kpm add-repo</code> fails: check Wi-Fi and the address, or use the computer way above.</li>
+  <li>The install stopped: <b>Titos install - error.txt</b> in the Library says why. Tap <b>Titos</b> to try again.</li>
   <li>To keep Titos from opening at startup, without Titos: put an empty file named
     <code>DISABLE_LAUNCHER</code> on the Kindle's drive (USB).</li>
-  <li>Deleting <b>Titos</b> from the Library stops it opening at startup. Your books and notes stay.</li>
+  <li><code>;kpm uninstall titos</code>, or deleting <b>Titos</b> from the Library, stops it opening
+    at startup. Your books and notes stay.</li>
 </ul>
 
 <p class="small">Titos is a personal project, free software (AGPL-3.0):

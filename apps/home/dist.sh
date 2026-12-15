@@ -64,6 +64,9 @@ cp "$ROOT/system/custom-mode.sh" "$ROOT/system/kaf-holder.lua" "$ROOT/system/pro
 cp -R "$ROOT/system/progress" dist/scripts/kindle/
 cp "$ROOT/system/emergency.sh" dist/scripts/kindle/titos-autostart.sh
 cp "$ROOT/system/applications/titos.sh" dist/scripts/kindle/titos-launcher.sh
+# "Titos" in the Library (kindle-setup.sh), with the install page's icon in its header.
+sed "s|@ICON@|data:image/png;base64,$(base64 -w 0 "$ROOT/system/install/icon.png")|" \
+	"$ROOT/system/library-titos.sh" > dist/scripts/kindle/library-titos.sh
 # "<version> <build> <commit>", for the scripts on the Kindle.
 echo "$TITOS_VERSION $TITOS_BUILD $TITOS_GIT" > dist/VERSION
 

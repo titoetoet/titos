@@ -65,10 +65,11 @@ reading. Sudoku is for when you've finished a book and aren't ready to start the
 
 - It's made for **one device**: Kindle Oasis 3, firmware 5.18.2, jailbroken. Other Kindles won't
   work yet.
-- To install it, open **https://titoetoet.github.io/titos/** in the Kindle's browser and tap
-  **Install Titos**: it installs by itself, then asks whether Titos should open each time the
-  Kindle starts. Either way, **Titos** is in the Library to open it
-  ([docs/titos/INSTALL.md](docs/titos/INSTALL.md)).
+- To install it on the Kindle, type in the home screen's search bar, one line at a time:
+  `;kpm add-repo titoetoet.github.io/titos/kpm.json`, `;kpm update`, `;kpm install titos`. It
+  installs by itself, then asks whether Titos should open each time the Kindle starts. Either way,
+  **Titos** is in the Library to open it (https://titoetoet.github.io/titos/,
+  [docs/titos/INSTALL.md](docs/titos/INSTALL.md)).
 - It's a personal project. I use it every day, but things still break now and then.
 - Builds are on the [Releases](https://github.com/titoetoet/titos/releases) page. Once Titos is on
   the Kindle, it updates itself from there (Settings → This Kindle → Software update), and you

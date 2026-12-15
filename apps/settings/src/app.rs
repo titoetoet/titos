@@ -1249,9 +1249,11 @@ impl SettingsApp {
                 return;
             }
         }
+        let first = self.conf.theme().is_none();
         self.conf.apply_theme(id, &theme.settings);
         self.save_conf(hub);
-        hub.send(Event::Notify(format!("{} is on. Titos shows it when you leave Settings.", name))).ok();
+        let back = if first { " Titos' own look puts your settings back." } else { "" };
+        hub.send(Event::Notify(format!("{} is on. Titos shows it when you leave Settings.{}", name, back))).ok();
     }
 
     /// Back to the settings from before themes.
@@ -1669,13 +1671,10 @@ impl SettingsApp {
                 self.load_extras(hub, true);
                 self.refresh_body(rq);
             },
+            // Straight away, like a layout: Titos' own look puts the settings from before back.
             Action::ApplyTheme(id) => {
                 if self.conf.theme().as_ref() != Some(&id) {
-                    let name = self.data.installed.get(&id).map_or(id.clone(), |p| p.name.clone());
-                    let what = self.data.themes.iter().find(|(i, _)| i == &id).map(|(_, t)| theme_summary(t, &self.data.installed)).unwrap_or_default();
-                    let first = if self.conf.theme().is_none() { " Your settings are kept: Titos' own look puts them back." } else { "" };
-                    self.confirm = Some(Confirm::new(format!("Use {}?", name), format!("It sets: {}.{}", what, first),
-                                                     "Use".to_string(), Action::ApplyTheme(id)));
+                    self.apply_theme(&id, hub);
                 }
                 self.refresh_body(rq);
             },
@@ -1901,7 +1900,6 @@ impl SettingsApp {
             },
             Action::BtForget(address, _) => self.bt_forget(address, hub),
             Action::SetAutostart(on) => self.set_autostart(on, hub),
-            Action::ApplyTheme(id) => self.apply_theme(&id, hub),
             Action::ExtraRemove(id) => {
                 // The theme in use: the settings from before it come back first.
                 if self.conf.theme().as_ref() == Some(&id) {
