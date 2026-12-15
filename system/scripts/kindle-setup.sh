@@ -8,6 +8,8 @@
 # - /mnt/us/custom: custom-mode.sh (stops and starts the Amazon UI), kaf-holder.lua, the
 #   progress screen (progress.sh, progress/), titos-autostart.sh (what autostart.sh calls at boot)
 # - /mnt/us/Applications/Titos/titos.sh and its local kpm package: ;kpm launch titos, if kpm is there
+# - /mnt/us/documents/Titos.sh: "Titos" in the Library, the way back from the Amazon UI, once
+#   (deleted, it stays deleted), and not when there's one already (the install page's)
 # It doesn't turn opening at startup on or off: that's autostart.sh, asked for.
 APP=${1:-/var/local/titos}
 KIT=$APP/scripts/kindle
@@ -35,6 +37,18 @@ done
 if [ -d "$US/kmc/kpm" ] && command -v sqlite3 > /dev/null 2>&1; then
 	put "$KIT/titos-launcher.sh" "$US/Applications/Titos/titos.sh" || ok=1
 	sh "$CUSTOM/kpm-app.sh" add titos Titos "$US/Applications/Titos/titos.sh" > /dev/null || echo "kpm: titos not added" >&2
+fi
+# "Titos" in the Library. Once: a mark in /mnt/us/custom says it was put there.
+MARK=$CUSTOM/.titos-library-entry
+if [ ! -e "$MARK" ] && [ -f "$KIT/library-titos.sh" ] && [ -d "$US/documents" ]; then
+	have=
+	for f in "$US"/documents/Titos*.sh "$US"/documents/*/Titos*.sh; do
+		[ -f "$f" ] && grep -q '^# Name: Titos$' "$f" && have=1
+	done
+	if [ -z "$have" ]; then
+		put "$KIT/library-titos.sh" "$US/documents/Titos.sh" || ok=1
+	fi
+	[ $ok = 0 ] && : > "$MARK"
 fi
 sync
 exit $ok

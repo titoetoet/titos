@@ -39,6 +39,11 @@ PNG dạng `data:`), `# UseHooks`, `# DontUseFBInk`. `deploy/installer-build.sh`
 sh_integration bản cũ không có hook thì chạy cả file khi bấm vào: dòng cuối của `Titos.sh` làm như
 `on_run`.
 
+Máy có Titos mà không qua trang này (cài từ máy tính, hoặc bản cũ lên bằng Software update) cũng
+có **Titos** trong Library: `kindle-setup.sh` đặt `documents/Titos.sh` từ `system/library-titos.sh`
+(không có `# UseHooks`, chỉ mở Titos khi bấm vào), một lần (xoá rồi thì thôi, dấu ở
+`/mnt/us/custom/.titos-library-entry`), và không đặt khi đã có một mục Titos.
+
 `on_install` có thể chạy lại (Library index lại, tải trùng thành `Titos(1).sh`). Nếu Titos đã cài thì
 installer chỉ chạy lại `kindle-setup.sh` rồi mở Titos. Bản mới đến bằng Software update của Titos
 (`UPDATE.md`), không qua trang này. `on_remove` không tắt tự chạy khi vẫn còn một bản `Titos*.sh` khác
