@@ -1,9 +1,10 @@
 #! /bin/sh
-# Titos' installer, run on the Kindle by the "Titos" entry of its Library (system/install/Titos.sh,
+# Titos' installer, run on the Kindle by the KPM package "titos" and the "Titos" entry of its
+# Library (system/install/Titos.sh,
 # which carries this file: deploy/installer-build.sh). docs/titos/INSTALL.md.
 #
 #   sh installer.sh install   download the latest release for this Kindle, install it, open Titos
-#                             (Titos.sh's on_install: right after the browser downloaded Titos.sh)
+#                             (;kpm install titos, and Titos.sh's on_install once it's in the Library)
 #   sh installer.sh run       open Titos; not installed yet: install it (tapping "Titos")
 #   sh installer.sh remove    "Titos" was deleted from the Library: don't open Titos at startup
 #                             any more (Titos itself, the books and notes stay)
@@ -166,20 +167,20 @@ install() {
 	PLATFORM=$(platform) || fail "This Kindle isn't one Titos runs on." "Titos runs on the Kindle Oasis 2, Oasis 3 and Paperwhite 12."
 
 	if installed; then
-		# Already there (downloaded again, or the Library indexed Titos.sh again): newer
+		# Already there (the KPM package upgraded, the Library indexed Titos.sh again): newer
 		# versions come through Titos' own Software update. Only what lives on /mnt/us is
-		# put back, in case it went.
-		say "Titos is already installed: opening it."
+		# put back, in case it went; Titos opens from the Library ("run").
+		log "Titos is already installed: /mnt/us set up again."
 		sh "$TITOS/scripts/kindle-setup.sh" "$TITOS" >> "$LOG" 2>&1
 		rm -f "$ERROR_TXT"
-		open_titos
+		rm -rf "$LOCK"
 		return 0
 	fi
 
 	mkdir -p "$DOWNLOADS" || fail "Can't write to the Kindle's drive."
 	MANIFEST=$DOWNLOADS/latest.json
 	say "Looking for the latest release…"
-	# Wi-Fi was on for the browser a moment ago; give it a minute if it's waking up.
+	# Wi-Fi was on for kpm a moment ago; give it a minute if it's waking up.
 	i=0
 	until fetch "${RELEASES%/}/latest.json" "$MANIFEST"; do
 		i=$((i + 1))
@@ -291,7 +292,7 @@ run() {
 }
 
 # "Titos" went from the Library: Titos doesn't open at startup any more. Not if another copy of
-# the entry is still there (the browser saved Titos.sh twice and one was deleted).
+# the entry is still there (Titos.sh copied twice, one deleted).
 remove() {
 	for f in "$US"/documents/Titos*.sh "$US"/documents/*/Titos*.sh; do
 		[ -f "$f" ] && grep -q '^# UseHooks' "$f" && return 0

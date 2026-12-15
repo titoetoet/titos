@@ -1,16 +1,36 @@
-# Cài Titos từ trình duyệt của Kindle
+# Cài Titos ngay trên Kindle (KPM)
 
-Mục tiêu: người dùng đã jailbreak (có KPM, xem `docs/00-jailbreak.md`) mở trình duyệt của Kindle,
-vào **https://titoetoet.github.io/titos/**, bấm **Install Titos**, và không phải làm gì thêm.
-Không cần PC, không cần SSH. Cài xong, Titos hỏi có tự mở khi khởi động máy không. Dù trả lời thế nào,
-**Titos** luôn có trong Library để mở bằng tay.
+Mục tiêu: người dùng đã jailbreak (có KPM, xem `docs/00-jailbreak.md`) cài Titos mà không cần PC hay
+SSH. Cài xong, Titos hỏi có tự mở khi khởi động máy không; dù trả lời thế nào, **Titos** luôn có trong
+Library để mở bằng tay. Trang hướng dẫn: **https://titoetoet.github.io/titos/**.
+
+Gõ vào ô tìm kiếm của màn hình chính Amazon, từng dòng:
+
+```
+;kpm add-repo titoetoet.github.io/titos/kpm.json
+;kpm update
+;kpm install titos
+```
+
+**Vì sao không bấm Install trên trình duyệt:** đã thử trên Kindle (2026-12-15). Trình duyệt báo
+"Invalid file type… Only files with extension .azw, .prc, .mobi or .txt", tức là không tải được `.sh`.
+Thông tin cũ cho rằng Sanctuary tải được `.sh` là sai: Sanctuary ghi file qua một lỗ hổng chứ không
+qua cơ chế tải bình thường.
+
+**Vì sao URL không có `https://`:** ô tìm kiếm bỏ dấu `:` (KPM issue #5). KPM gọi libcurl
+(`src/simpleGET.c`) với `FOLLOWLOCATION`. URL không có scheme thì libcurl tự đoán là `http://`, và
+GitHub Pages chuyển hướng sang `https://`. Đây mới là suy luận từ mã nguồn, chưa thử trên máy.
+Lệnh `;kpm` đi qua `kpp_app_cmds.json`, rồi `/var/local/kmc/sbin/kpm.sh`, rồi `kpm --fbink $*`
+(jb.sh `system_patcher`).
 
 ## 1. Cách nó chạy
 
 ```
-Trình duyệt Kindle ── bấm Install ──► documents/Titos.sh   (file .sh nhỏ, ~17 KB)
-Library index nó ── sh_integration thấy "# UseHooks" ──► on_install (root)
-on_install ── ghi installer.sh vào /var/tmp, chạy tách rời (setsid) rồi trả về ngay
+;kpm install titos ── kpm tải titos_1.0.N_kindlehf-kindlepw2.kpkg (đường dẫn tương đối so với kpm.json)
+  giải nén vào /mnt/us/kmc/kpm/packages/titos/, chạy install.sh trong thư mục đó:
+    chép Titos.sh vào documents/ (mục "Titos" trong Library)
+    sh Titos.sh install → installer.sh chạy tách rời (setsid), install.sh trả về ngay
+  kpm chạy doFullScan → Library index Titos.sh → on_install (cũng là installer; có khóa nên chỉ một bản chạy)
 installer.sh:
   /proc/usid → oasis2 | oasis3 (Oasis 3 và Paperwhite 12 dùng chung gói hard-float)
   GET releases/latest/download/latest.json (curl của Kindle, HTTPS)
@@ -18,19 +38,35 @@ installer.sh:
   tải gói → /mnt/us/.titos-install (tiếp tục được), kiểm tra size + sha256
   giải nén vào /var/local/.titos-install, kiểm tra build trong titos/VERSION
   cài từng thư mục bằng kindle-install.sh của chính gói (titos trước, rồi các app)
-  post-update.sh → kindle-setup.sh: /mnt/us/custom, launcher ;kpm launch titos
+  post-update.sh → kindle-setup.sh: /mnt/us/custom
   ghi titos/.welcome + hand-off {"app": "settings"}, mở titos.sh
 titos.sh: tắt UI Amazon, chạy Settings trước (hand-off)
 Settings: thấy .welcome → hỏi "Open Titos at startup?" → autostart.sh on (hoặc không)
 rồi Titos.
 ```
 
+Gói KPM (`system/install/kpm/`):
+
+| Script | Lệnh | Làm gì |
+|---|---|---|
+| `install.sh` | `;kpm install titos`, `;kpm upgrade` | chép `Titos.sh` vào Library, chạy installer. Titos đã cài thì chỉ dựng lại phần `/mnt/us` |
+| `launch.sh` | `;kpm launch titos` | mở Titos (chưa cài thì cài) |
+| `uninstall.sh` | `;kpm uninstall titos` | bỏ mục Library, tắt Open at startup. Titos, sách, ghi chú vẫn còn |
+
+Version gói là `1.0.<số commit đã sửa installer>`, nên `;kpm upgrade` mang bản installer mới về.
+Bản Titos mới thì đến qua Software update của Titos (`UPDATE.md`). Gói chỉ có shell, chạy được trên cả
+`kindlehf` lẫn `kindlepw2`; installer tự từ chối máy không hỗ trợ. Khi Titos được cài từ gói này,
+`kindle-setup.sh` không đăng ký gói kpm "local" cùng id `titos` (gói đó sẽ đè lên bản ghi của gói thật).
+
+Cách khác khi không dùng được ô tìm kiếm: chép `Titos.sh` (tải từ trang) vào `documents/` qua USB.
+Phần còn lại chạy y như trên, bắt đầu từ `on_install`.
+
 Ba hook của **một file** `Titos.sh` (sh_integration, `extractor/main.c` và `launcher/main.c`
 của KindleModding/sh_integration):
 
 | Hook | Khi nào | Titos làm gì |
 |---|---|---|
-| `on_install` | Library vừa index file (vừa tải xong). sh_integration **chờ** nó xong | chạy installer tách rời, trả về ngay |
+| `on_install` | Library vừa index file (kpm chép vào, hoặc chép qua USB). sh_integration **chờ** nó xong | chạy installer tách rời, trả về ngay |
 | `on_run` | bấm "Titos" trong Library | mở Titos; chưa cài thì cài |
 | `on_remove` | xoá "Titos" khỏi Library | tắt Open at startup (Titos, sách, ghi chú vẫn còn) |
 
@@ -39,8 +75,8 @@ PNG dạng `data:`), `# UseHooks`, `# DontUseFBInk`. `deploy/installer-build.sh`
 sh_integration bản cũ không có hook thì chạy cả file khi bấm vào: dòng cuối của `Titos.sh` làm như
 `on_run`.
 
-`on_install` có thể chạy lại (Library index lại, tải trùng thành `Titos(1).sh`). Nếu Titos đã cài thì
-installer chỉ chạy lại `kindle-setup.sh` rồi mở Titos. Bản mới đến bằng Software update của Titos
+`on_install` có thể chạy lại (Library index lại, `;kpm upgrade`). Nếu Titos đã cài thì installer chỉ
+chạy lại `kindle-setup.sh`, không mở Titos. Bản mới đến bằng Software update của Titos
 (`UPDATE.md`), không qua trang này. `on_remove` không tắt tự chạy khi vẫn còn một bản `Titos*.sh` khác
 trong `documents/`.
 
@@ -65,9 +101,9 @@ trong `documents/`.
 | `system/install/Titos.sh` | khung của scriptlet: header, 3 hook, `@ICON@`, `@INSTALLER@` |
 | `system/install/installer.sh` | phần làm việc (install / run / remove) |
 | `system/install/icon.png` | icon trong Library (300×400, xám) |
-| `system/install/index.html` | trang cài đặt (HTML thuần, không script, hợp e-ink) |
-| `system/install/test.html`, `hook-test.sh` | trang thử, §4 |
-| `deploy/installer-build.sh` | ghép tất cả vào `target/site/` (`mise run installer:build`) |
+| `system/install/kpm/` | `install.sh`, `launch.sh`, `uninstall.sh` của gói KPM |
+| `system/install/index.html` | trang hướng dẫn (HTML thuần, không script, hợp e-ink) |
+| `deploy/installer-build.sh` | ghép tất cả vào `target/site/`: `kpm.json`, `.kpkg`, `Titos.sh`, trang (`mise run installer:build`) |
 | `.github/workflows/pages.yml` | test, build, đăng GitHub Pages; `release.yml` gọi nó sau mỗi bản |
 | `system/scripts/autostart.sh` | bật/tắt tự mở khi khởi động |
 | `system/scripts/kindle-setup.sh` | những gì Titos cần trên `/mnt/us`, từ `scripts/kindle/` của bản phát hành |
@@ -83,13 +119,10 @@ hình tiến trình trên `/mnt/us/custom` luôn cùng phiên bản với Titos.
 
 Chưa kiểm chứng trên Kindle (2026-12-15). Thứ tự thử:
 
-1. **Hook test**: trên Kindle mở `https://titoetoet.github.io/titos/test.html`, bấm Download the
-   test, chờ vài giây rồi vào Library. Có **titos-hook-test** là trình duyệt lưu `.sh` vào
-   `documents/` và `on_install` chạy được. Mở nó xem: user là root, đường dẫn file, fbink, curl,
-   sha256sum, GitHub có tới được không. Bấm **Titos hook test** một lần rồi xoá nó: ghi chú có thêm
-   dòng `on_run`, `on_remove`. Dọn: xoá cả hai.
-   - Không thấy gì: xem file tải về nằm đâu (`find /mnt/us -mmin -5 -type f` qua SSH), và
-     `ls -l /var/local/mkk/su /var/local/kmc/lib/sh_integration_extractor.so`.
+1. **`;kpm add-repo titoetoet.github.io/titos/kpm.json`** rồi `;kpm list-repo`: thấy repo "Titos" là
+   URL không scheme dùng được. Không được thì thử qua SSH
+   `/var/local/kmc/bin/kpm add-repo https://titoetoet.github.io/titos/kpm.json` để biết lỗi nằm ở ô
+   tìm kiếm hay ở chỗ khác.
 2. **Cài thật** trên một máy chưa có Titos (hoặc sau khi chuyển `/var/local/titos` và các app đi chỗ khác):
    bấm Install, xem màn hình (FBInk), Titos có mở không, câu hỏi có hiện không, `titos-install.log`.
 3. **Open at startup**: bật, reboot, Titos tự mở; tắt, reboot, không mở. Với `emergency.sh` của người khác.
@@ -97,11 +130,11 @@ Chưa kiểm chứng trên Kindle (2026-12-15). Thứ tự thử:
 
 ## 5. An toàn và giới hạn
 
-- File tải về chạy bằng root ngay khi tải xong: đó là cách sh_integration chạy mọi scriptlet có hook.
-  Trang chỉ đăng từ repo này qua GitHub Pages (HTTPS).
+- Gói KPM và `Titos.sh` chạy bằng root: đó là cách kpm và sh_integration chạy mọi gói và scriptlet.
+  Repo KPM chỉ đăng từ repo này qua GitHub Pages.
 - Lần cài đầu chỉ kiểm tra **sha256** trong `latest.json`, tải qua HTTPS từ GitHub. Chữ ký minisign
   chưa kiểm tra được bằng shell trên Kindle. Từ lần cập nhật đầu tiên trở đi, Titos kiểm tra chữ ký như
   `UPDATE.md` §6.
 - GitHub Pages: repo public, và một lần trong Settings → Pages chọn Source = **GitHub Actions**.
-- Không làm qua `;kpm`: muốn thêm repo KPM riêng thì phải gõ URL, mà ô tìm kiếm của Kindle bỏ dấu `:`
-  (KPM issue #5), nên vẫn cần SSH.
+- Đưa gói vào repo chính thức (`repo.kindlemodding.org`, KPM mặc định có sẵn) thì bỏ được dòng
+  `add-repo`: chỉ còn `;kpm install titos`. Việc đó tuỳ maintainer của KindleModding.

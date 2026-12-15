@@ -5,11 +5,11 @@
 # UseHooks
 # DontUseFBInk
 #
-# Titos' entry in the Kindle's Library, and its installer (docs/titos/INSTALL.md). It is what the
-# Install button of https://titoetoet.github.io/titos/ downloads with the Kindle's browser into
-# documents/. The jailbreak's sh_integration then, since "# UseHooks" is in the header (the first
-# six lines are all it reads):
-#   on_install  as soon as the Library has indexed this file (it was just downloaded): install
+# Titos' entry in the Kindle's Library, and its installer (docs/titos/INSTALL.md). The KPM package
+# "titos" (;kpm install titos, system/install/kpm/) puts it in documents/, as does a copy over USB.
+# The jailbreak's sh_integration then, since "# UseHooks" is in the header (the first six lines
+# are all it reads):
+#   on_install  as soon as the Library has indexed this file: install
 #   on_run      "Titos" tapped in the Library: open Titos (not installed yet: install it)
 #   on_remove   "Titos" deleted from the Library: don't open Titos at startup any more
 # The work is in installer.sh (system/install/installer.sh, put below by deploy/installer-build.sh),
@@ -45,7 +45,13 @@ on_remove() {
 	titos_installer_run remove wait
 }
 
-# Run as a script (sh_integration without hooks), not sourced by sh_integration.
+# Run as a script, not sourced by sh_integration: by sh_integration without hooks (tapped), or by
+# the KPM package's scripts (system/install/kpm/) with install, run or remove.
 case ${0##*/} in
-	*.sh) titos_installer_run run ;;
+	*.sh)
+		case $1 in
+			install) titos_installer_run install ;;
+			remove) titos_installer_run remove wait ;;
+			*) titos_installer_run run ;;
+		esac ;;
 esac
