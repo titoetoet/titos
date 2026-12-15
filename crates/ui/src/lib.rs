@@ -33,6 +33,7 @@ pub mod ai;
 pub mod net;
 pub mod adblock;
 pub mod extras;
+pub mod home_layout;
 #[cfg(feature = "emulator")]
 pub mod emulator;
 

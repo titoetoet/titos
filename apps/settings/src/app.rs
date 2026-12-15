@@ -101,11 +101,9 @@ const CACHES: &[&str] = &[
 
 const SLEEP_CHOICES: &[u32] = &[2, 5, 10, 15, 30, 60];
 /// Titos' home layouts (`home.layout`): key, name, what it shows.
-const LAYOUTS: &[(&str, &str, &str)] = &[
-    ("classic", "Classic", "Current book, side menu and the library grid"),
-    ("dashboard", "Dashboard", "A summary: current book, shortcuts, activity"),
-    ("wibu", "Wibu", "The summary in an anime look, with the icon pack's drawings"),
-];
+const LAYOUTS: &[(&str, &str, &str)] = ui::home_layout::BUILT_IN;
+/// The height of a layout's sketch in the preview.
+const SKETCH_H: f32 = 1000.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Page {
@@ -146,6 +144,11 @@ pub enum Page {
     Extras(Option<ExtraKind>),
     // Themes: choose one (it sets several things at once), or go back to one's own settings.
     Themes,
+    // What Titos looks like: the theme, then each thing it sets, one by one.
+    Appearance,
+    // The home layouts, sketched: Titos', downloaded, the catalog's; one of them large.
+    Layouts,
+    LayoutPreview(String),
     Apps,
     App(usize),
     // Connections.
@@ -200,6 +203,9 @@ impl Page {
             Page::Extras(Some(kind)) => kind.title(),
             Page::Extras(None) => "Downloads",
             Page::Themes => "Themes",
+            Page::Appearance => "Appearance",
+            Page::Layouts => "Home layout",
+            Page::LayoutPreview(_) => "Layout preview",
             Page::Apps => "Applications",
             Page::App(i) => APPS[*i].0,
             Page::Network => "Wi-Fi",
@@ -344,7 +350,9 @@ enum Action {
     Backup,
     SetWallpaper(bool, String),
     SleepNow,
-    SetHomeLayout(&'static str),
+    // Uses a layout, downloading it first when it isn't here.
+    UseLayout(String),
+    ToggleDark,
     SetHomePicture(String),
     // The name's page: show the keyboard, keep the name, go back to "Titos".
     NameFocus,
@@ -408,6 +416,10 @@ enum Kind {
     // A pack of the extras: chosen or not (a ring, when it can be), and a button beside it
     // (Download, Update, Remove) with its own action.
     Pack { title: String, sub: String, on: Option<bool>, button: Option<(String, Action)>, dim: bool },
+    // A home layout: its sketch (none: it can't be read), chosen or not, a button.
+    Layout { sketch: Option<ui::home_layout::Layout>, title: String, sub: String, on: Option<bool>, button: Option<(String, Action)> },
+    // A layout's sketch, large.
+    Sketch(Option<ui::home_layout::Layout>),
     // A picture to sleep on, with its thumbnail.
     Picture { path: PathBuf, title: String, sub: String, on: bool },
     Storage,
@@ -458,11 +470,11 @@ fn section(title: impl Into<String>) -> Row {
 }
 
 /// What a theme sets, in a few words: "Wibu layout, Wibu icons, Literata for books".
-fn theme_summary(t: &extras::Theme) -> String {
+fn theme_summary(t: &extras::Theme, installed: &extras::Registry) -> String {
     let s = &t.settings;
     let mut parts = Vec::new();
     if let Some(l) = &s.layout {
-        parts.push(format!("{} layout", LAYOUTS.iter().find(|x| x.0 == l).map_or(l.as_str(), |x| x.1)));
+        parts.push(format!("{} layout", layout_name(l, installed)));
     }
     if let Some(i) = &s.icons {
         parts.push(if i == ui::titos_file::DEFAULT_ICON_PACK { "Titos' icons".to_string() } else { format!("{} icons", capitalized(i)) });
@@ -633,8 +645,10 @@ struct Data {
     installing: Vec<String>,
     // The installed themes, read (their names in the registry).
     themes: Vec<(String, extras::Theme)>,
-    // A theme to use once it (and what it needs) is downloaded.
+    // A theme or a layout to use once it (and what it needs) is downloaded.
     apply_after: Option<String>,
+    // The downloaded layouts that can be read, by id.
+    layouts: Vec<(String, ui::home_layout::Layout)>,
 }
 
 type Confirm = ui::widgets::Dialog<Action>;
@@ -961,13 +975,20 @@ impl SettingsApp {
                         self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
                     }
                     self.data.themes = self.read_themes();
+                    self.data.layouts = self.read_layouts();
                     let apply = self.data.apply_after.as_ref() == Some(&id);
                     if apply {
                         self.data.apply_after = None;
                     }
+                    let layout = self.data.installed.get(&id).is_some_and(|p| p.kind == ExtraKind::Layouts);
                     match result {
                         Ok(missing) if !missing.is_empty() => {
                             hub.send(Event::Notify(format!("{} is here, without {}.", name, missing.join(", ")))).ok();
+                        },
+                        Ok(_) if apply && layout => {
+                            self.conf.set_home_layout(&id);
+                            self.save_conf(hub);
+                            hub.send(Event::Notify(format!("{} is on. Titos shows it when you leave Settings.", name))).ok();
                         },
                         // The theme in use, updated: what it sets now.
                         Ok(_) if apply || self.conf.theme().as_ref() == Some(&id) => self.apply_theme(&id, hub),
@@ -1082,7 +1103,7 @@ impl SettingsApp {
                 self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
                 self.load_extras(hub, false);
             },
-            Page::Extras(_) | Page::Themes => self.load_extras(hub, false),
+            Page::Extras(_) | Page::Themes | Page::Appearance | Page::Layouts | Page::LayoutPreview(_) => self.load_extras(hub, false),
             Page::Home | Page::Storage | Page::Apps | Page::App(_) => {
                 if page == Page::Home {
                     self.load_extras(hub, false);
@@ -1130,6 +1151,7 @@ impl SettingsApp {
         let build = sys::titos_build();
         self.data.installed = extras::Registry::load(&places);
         self.data.themes = self.read_themes();
+        self.data.layouts = self.read_layouts();
         let url = self.conf.extras_catalog();
         if self.data.catalog.is_none() {
             self.data.catalog = extras::cached(&places, &url, build);
@@ -1174,6 +1196,17 @@ impl SettingsApp {
             .collect();
         themes.sort_by_key(|(id, _)| self.data.installed.get(id).map(|p| p.name.to_lowercase()));
         themes
+    }
+
+    /// The downloaded layouts that can be read, by name.
+    fn read_layouts(&self) -> Vec<(String, ui::home_layout::Layout)> {
+        let dir = self.extras_places().layouts();
+        let mut layouts: Vec<(String, ui::home_layout::Layout)> = self.data.installed.packs.iter()
+            .filter(|p| p.kind == ExtraKind::Layouts)
+            .filter_map(|p| Some((p.id.clone(), ui::home_layout::load_from(&dir, &p.id)?)))
+            .collect();
+        layouts.sort_by_key(|(_, l)| l.name.to_lowercase());
+        layouts
     }
 
     /// Uses theme `id`: the settings from before themes are kept the first time, to put back.
@@ -1235,7 +1268,8 @@ impl SettingsApp {
         let (sheets, _) = self.layout(&mut context.fonts);
         if matches!(self.page(), Page::Log(_)) {
             self.sheet = sheets.len() - 1;
-        } else if let Some(i) = sheets.iter().position(|s| s.iter().any(|(_, r)| matches!(r.kind, Kind::Radio { on: true, .. } | Kind::Picture { on: true, .. } | Kind::Pack { on: Some(true), .. }))) {
+        } else if let Some(i) = sheets.iter().position(|s| s.iter().any(|(_, r)| matches!(r.kind, Kind::Radio { on: true, .. } | Kind::Picture { on: true, .. } | Kind::Pack { on: Some(true), .. }
+                                                                                       | Kind::Layout { on: Some(true), .. }))) {
             self.sheet = i;
         }
         self.refresh_all(rq, context);
@@ -1566,8 +1600,21 @@ impl SettingsApp {
                 self.conf.set_night_time(which, &time);
                 self.refresh_body(rq);
             },
-            Action::SetHomeLayout(layout) => {
-                self.conf.set_home_layout(layout);
+            Action::UseLayout(id) => {
+                let here = LAYOUTS.iter().any(|l| l.0 == id) || self.data.layouts.iter().any(|(i, _)| i == &id);
+                if here {
+                    self.conf.set_home_layout(&id);
+                    hub.send(Event::Notify(format!("{}: Titos shows it when you leave Settings.", layout_name(&id, &self.data.installed)))).ok();
+                    self.back(hub, rq, context);
+                } else {
+                    self.data.apply_after = Some(id.clone());
+                    self.install_extra(id, hub);
+                    self.refresh_body(rq);
+                }
+            },
+            Action::ToggleDark => {
+                let on = !self.conf.inverted();
+                self.conf.set_inverted(on);
                 self.refresh_body(rq);
             },
             Action::SetHomePicture(value) => {
@@ -1611,7 +1658,7 @@ impl SettingsApp {
             Action::ApplyTheme(id) => {
                 if self.conf.theme().as_ref() != Some(&id) {
                     let name = self.data.installed.get(&id).map_or(id.clone(), |p| p.name.clone());
-                    let what = self.data.themes.iter().find(|(i, _)| i == &id).map(|(_, t)| theme_summary(t)).unwrap_or_default();
+                    let what = self.data.themes.iter().find(|(i, _)| i == &id).map(|(_, t)| theme_summary(t, &self.data.installed)).unwrap_or_default();
                     let first = if self.conf.theme().is_none() { " Your settings are kept: Titos' own look puts them back." } else { "" };
                     self.confirm = Some(Confirm::new(format!("Use {}?", name), format!("It sets: {}.{}", what, first),
                                                      "Use".to_string(), Action::ApplyTheme(id)));
@@ -1839,12 +1886,17 @@ impl SettingsApp {
                             self.conf.set_icons(ui::titos_file::DEFAULT_ICON_PACK);
                             self.save_conf(hub);
                         }
+                        if was.as_ref().is_some_and(|p| p.kind == ExtraKind::Layouts) && self.conf.home_layout() == id {
+                            self.conf.set_home_layout("classic");
+                            self.save_conf(hub);
+                        }
                         hub.send(Event::Notify(format!("{} removed.", was.map_or(id, |p| p.name)))).ok();
                     },
                     Err(e) => { hub.send(Event::Notify(e)).ok(); },
                 }
                 self.data.installed = extras::Registry::load(&places);
                 self.data.themes = self.read_themes();
+                self.data.layouts = self.read_layouts();
                 self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
             },
             Action::AiRemoveKey => {
@@ -1918,7 +1970,7 @@ impl SettingsApp {
                 let i = Segmented { options: &options, chosen }.hit(&g.control, r, point)?;
                 (i != chosen && i < actions.len()).then(|| actions.swap_remove(i))
             },
-            Kind::Pack { button: Some((label, action)), on, .. } => {
+            Kind::Pack { button: Some((label, action)), on, .. } | Kind::Layout { button: Some((label, action)), on, .. } => {
                 let b = draw::pack_button(fonts, r, &label, on.is_some());
                 if rect![b.min.x - px(24.0), r.min.y, b.max.x + px(24.0), r.max.y].includes(point) {
                     Some(action)
@@ -2183,8 +2235,11 @@ fn plural(n: usize, word: &str) -> String {
     format!("{} {}{}", n, word, if n == 1 { "" } else { "s" })
 }
 
-fn layout_name(key: &str) -> &'static str {
-    LAYOUTS.iter().find(|l| l.0 == key).map_or("Classic", |l| l.1)
+/// A layout's name: Titos' own, else the downloaded pack's, else its id.
+fn layout_name(key: &str, installed: &extras::Registry) -> String {
+    LAYOUTS.iter().find(|l| l.0 == key).map(|l| l.1.to_string())
+        .or_else(|| installed.get(key).map(|p| p.name.clone()))
+        .unwrap_or_else(|| capitalized(key))
 }
 
 /// `52,431`.

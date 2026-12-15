@@ -9,6 +9,9 @@
 //! - `icons`: `/mnt/us/icons/<id>/` (`ui-*.svg`, Wibu's `art-*.png`);
 //! - `fonts`: `/mnt/us/fonts/<id>/` (the reader finds fonts in its subfolders);
 //! - `pictures`: `/mnt/us/wallpapers/home/` and `/mnt/us/wallpapers/sleep/`;
+//! - `layouts`: `/mnt/us/.titos-extras/layouts/<id>/layout.toml`, a home layout
+//!   (`crate::home_layout`, docs/titos/LAYOUTS.md); the catalog holds the file too
+//!   (`Pack::sketch`), for Settings to draw it before it's downloaded;
 //! - `themes`: `/mnt/us/.titos-extras/themes/<id>/`: `theme.toml` (the settings it sets, the
 //!   packs it needs, see [`Theme`]) and pictures of its own (`home/`, `sleep/`).
 //!
@@ -50,10 +53,11 @@ pub enum ExtraKind {
     Fonts,
     Pictures,
     Themes,
+    Layouts,
 }
 
 impl ExtraKind {
-    pub const ALL: [ExtraKind; 4] = [ExtraKind::Themes, ExtraKind::Icons, ExtraKind::Fonts, ExtraKind::Pictures];
+    pub const ALL: [ExtraKind; 5] = [ExtraKind::Themes, ExtraKind::Layouts, ExtraKind::Icons, ExtraKind::Fonts, ExtraKind::Pictures];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -61,6 +65,7 @@ impl ExtraKind {
             ExtraKind::Fonts => "fonts",
             ExtraKind::Pictures => "pictures",
             ExtraKind::Themes => "themes",
+            ExtraKind::Layouts => "layouts",
         }
     }
 
@@ -71,6 +76,7 @@ impl ExtraKind {
             ExtraKind::Fonts => "Fonts",
             ExtraKind::Pictures => "Pictures",
             ExtraKind::Themes => "Themes",
+            ExtraKind::Layouts => "Layouts",
         }
     }
 
@@ -108,7 +114,13 @@ impl Places {
             ExtraKind::Fonts => self.fonts.join(id),
             ExtraKind::Pictures => self.pictures.clone(),
             ExtraKind::Themes => self.state.join("themes").join(id),
+            ExtraKind::Layouts => self.layouts().join(id),
         }
+    }
+
+    /// The downloaded layouts' folder (`crate::home_layout::dir` on the Kindle).
+    pub fn layouts(&self) -> PathBuf {
+        self.state.join("layouts")
     }
 
     /// Where Settings keeps the settings a theme replaced, to put them back.
@@ -151,6 +163,9 @@ pub struct Pack {
     /// The oldest Titos build it's made for.
     #[serde(default)]
     pub min_build: u32,
+    /// A layout's `layout.toml`, for Settings to draw it before it's downloaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sketch: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -392,6 +407,14 @@ pub fn install_archive(places: &Places, pack: &Pack, archive: &Path) -> Result<I
     if files.is_empty() {
         return Err(format!("{} has nothing in it.", pack.name));
     }
+    if pack.kind == ExtraKind::Layouts {
+        if crate::home_layout::BUILT_IN.iter().any(|l| l.0 == pack.id) {
+            return Err(format!("{} has the name of one of Titos' layouts.", pack.name));
+        }
+        let text = files.iter().find(|(n, _)| n == "layout.toml").map(|(_, b)| String::from_utf8_lossy(b).into_owned())
+            .ok_or_else(|| format!("{} has no layout.toml.", pack.name))?;
+        crate::home_layout::parse(&text).map_err(|e| format!("Bad layout.toml: {}.", e))?;
+    }
 
     let mut registry = Registry::load(places);
     let old = registry.get(&pack.id).cloned();
@@ -493,6 +516,7 @@ fn allowed(kind: ExtraKind, name: &str) -> bool {
         ExtraKind::Fonts => depth <= 2 && (matches!(ext.as_str(), "ttf" | "otf") || license),
         ExtraKind::Pictures => is_picture_path(path),
         ExtraKind::Themes => (depth == 1 && (file == "theme.toml" || license)) || is_picture_path(path),
+        ExtraKind::Layouts => depth == 1 && (file == "layout.toml" || license),
     }
 }
 
@@ -545,16 +569,13 @@ fn unpack(data: &[u8], kind: ExtraKind) -> Result<Vec<(String, Vec<u8>)>, String
 
 // ---------------------------------------------------------------- Themes
 
-/// Titos' home layouts a theme may choose.
-pub const LAYOUTS: &[&str] = &["classic", "dashboard", "wibu"];
-
 /// A theme's `theme.toml`: the packs it needs (downloaded with it), then what it sets. A
 /// setting it leaves out stays as it is.
 ///
 /// ```toml
 /// requires = ["wibu", "literata"]
 /// [settings]
-/// layout = "wibu"                 # home.layout: classic, dashboard, wibu
+/// layout = "wibu"                 # home.layout: classic, dashboard, wibu or a layout pack's id
 /// icons = "wibu"                  # appearance.icons: an icon pack's id, or "default"
 /// system-font = "noto-serif"      # appearance.font
 /// reading-font = "Literata"       # reading.font-family (a font's family name)
@@ -593,7 +614,7 @@ fn parse_theme(text: &str, root: &Path) -> Result<Theme, String> {
     let mut t: Theme = toml::from_str(text).map_err(|e| format!("Bad theme.toml: {}.", e.message()))?;
     let s = &mut t.settings;
     if let Some(l) = &s.layout {
-        if !LAYOUTS.contains(&l.as_str()) {
+        if !crate::home_layout::safe_id(l) {
             return Err(format!("Bad theme.toml: no layout called “{}”.", l));
         }
     }
@@ -696,7 +717,8 @@ mod tests {
         fs::write(&path, data).unwrap();
         let sha256 = Sha256::digest(data).iter().map(|b| format!("{:02x}", b)).collect();
         (Pack { id: id.into(), kind, name: id.into(), version: version.into(), description: String::new(), author: String::new(),
-                license: String::new(), url: String::new(), size: data.len() as u64, sha256, unpacked: 0, files: 0, min_build: 0 }, path)
+                license: String::new(), url: String::new(), size: data.len() as u64, sha256, unpacked: 0, files: 0, min_build: 0,
+                sketch: None }, path)
     }
 
     #[test]
@@ -776,11 +798,29 @@ dark-mode = false
         assert_eq!(t.settings.system_font, None);
 
         let root = Path::new("/t");
-        assert!(parse_theme("[settings]\nlayout = \"grid\"", root).is_err());
+        assert!(parse_theme("[settings]\nlayout = \"../grid\"", root).is_err());
+        assert!(parse_theme("[settings]\nlayout = \"grid\"", root).is_ok());
         assert!(parse_theme("[settings]\nhome-picture = \"../../etc/x.png\"", root).is_err());
         assert!(parse_theme("[settings]\nhome-picture = \"sleep/x.png\"", root).is_err());
         assert!(parse_theme("[settings]\nicons = \"a/b\"", root).is_err());
         assert!(parse_theme("[settings]\nicons = \"default\"\nfuture = 1", root).is_ok());
+    }
+
+    #[test]
+    fn installs_a_layout_and_refuses_a_bad_one() {
+        let p = places("layout");
+        let good = b"name = \"Shelf\"\n[[row]]\nblocks = [{ kind = \"library\" }]\n";
+        let data = archive(&[("files/layout.toml", good), ("files/preview.png", b"x")]);
+        let (pack, path) = pack_for(&p, "shelf", ExtraKind::Layouts, "1", &data);
+        assert_eq!(install_archive(&p, &pack, &path).unwrap().files, vec!["layout.toml"]);
+        assert!(crate::home_layout::load_from(&p.layouts(), "shelf").is_some());
+
+        let bad = archive(&[("files/layout.toml", b"name = \"Bad\"\n[[row]]\nblocks = [{ kind = \"rail\" }]\n")]);
+        let (pack, path) = pack_for(&p, "bad", ExtraKind::Layouts, "1", &bad);
+        assert!(install_archive(&p, &pack, &path).unwrap_err().contains("layout.toml"));
+        let (pack, path) = pack_for(&p, "wibu", ExtraKind::Layouts, "1", &data);
+        assert!(install_archive(&p, &pack, &path).is_err());
+        assert!(!p.layouts().join("bad").exists());
     }
 
     #[test]

@@ -26,7 +26,8 @@ use crate::framebuffer::{Framebuffer, UpdateMode};
 use crate::metadata::{Info, SortMethod, BookQuery, SimpleStatus, sort};
 use crate::view::{View, Event, Hub, Bus, RenderQueue, RenderData};
 use crate::view::{Id, ID_FEEDER, ViewId, EntryId, EntryKind, WebMode};
-use crate::settings::{LibraryMode, HomeLayout};
+use crate::settings::LibraryMode;
+use ::ui::home_layout::{self, Layout, Style, Block, BlockKind, Metrics};
 use crate::view::common::{toggle_main_menu, toggle_battery_menu, toggle_clock_menu};
 use crate::settings::{ButtonScheme, RotationLock};
 use crate::view::common::{rlocate, locate_by_id};
@@ -245,8 +246,9 @@ pub struct Home {
     // Number of children that make up the screen (the others are overlays).
     base_len: usize,
     mode: Mode,
-    /// Read when Titos starts: the Settings app restarts it.
-    layout: HomeLayout,
+    /// Read when Titos starts (the Settings app restarts it): `None` for the classic layout,
+    /// else the cards' layout (`ui::home_layout`), Titos' or a downloaded one.
+    layout: Option<Layout>,
     section: Section,
     /// What the Library screen lists: every book, or a list opened from the dashboard.
     library_section: Section,
@@ -310,7 +312,7 @@ impl Home {
             children: Vec::new(),
             base_len: 0,
             mode: Mode::Home,
-            layout: context.settings.home.layout,
+            layout: ::ui::home_layout::load(&context.settings.home.layout),
             section: Section::Library,
             library_section: Section::Library,
             tab: Tab::All,
@@ -371,7 +373,7 @@ impl Home {
     fn rebuild(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         let overlays = self.children.split_off(self.base_len.min(self.children.len()));
         self.children.clear();
-        widgets::set_wibu(self.layout == HomeLayout::Wibu);
+        widgets::set_wibu(self.layout.as_ref().is_some_and(|l| l.style == Style::Wibu));
 
         // The dashboard has no list: searching happens in the Library screen.
         if self.dashboard_layout() && self.mode == Mode::Home && self.search_visible {
@@ -413,8 +415,7 @@ impl Home {
             Mode::Feeds => {
                 self.children.push(Box::new(FeedsPanel::new(area, self.feed_tab)) as Box<dyn View>);
             },
-            Mode::Home if self.shows_dashboard() && self.layout == HomeLayout::Wibu => self.place_wibu(area, books, hub, context),
-            Mode::Home if self.shows_dashboard() => self.place_dashboard(area, books, hub, context),
+            Mode::Home if self.shows_dashboard() => self.place_cards(area, books, hub, context),
             _ => self.place_classic(area, books, hub, context),
         }
 
@@ -423,8 +424,11 @@ impl Home {
         let nav = BottomNav::new(rect![rect.min.x, nav_top, rect.max.x, rect.max.y], self.nav_index())
             .with_search(self.mode == Mode::Home && !self.search_visible);
         // Wibu's Home: the icon pack's drawing in the bottom left corner, left of the bar.
-        let nav = if self.mode == Mode::Home && !self.search_visible && self.layout == HomeLayout::Wibu
-                     && self.shows_dashboard() { nav.with_art(art::CORNER) } else { nav };
+        let nav = if self.shows_dashboard() && self.layout.as_ref().is_some_and(|l| l.corner_art) {
+            nav.with_art(art::CORNER)
+        } else {
+            nav
+        };
         self.children.push(Box::new(nav) as Box<dyn View>);
         self.base_len = self.children.len();
         self.children.extend(overlays);
@@ -595,119 +599,76 @@ impl Home {
         self.children.push(Box::new(panel) as Box<dyn View>);
     }
 
-    /// Dashboard: the greeting and the "continue reading" card side by side, the
-    /// shortcuts, the library card, then the reading activity and the books added
-    /// lately when there's room.
-    fn place_dashboard(&mut self, area: Rectangle, books: Vec<Info>, hub: &Hub, context: &mut Context) {
-        const HERO_HEIGHT: f32 = 380.0;
-        const SHORTCUTS_HEIGHT: f32 = 130.0;
-        const LIBRARY_HEIGHT: f32 = 450.0;
-        // The bottom row (activity, recently added) is left out below this height.
-        const BOTTOM_MIN_HEIGHT: f32 = 250.0;
-        let margin = px(40.0);
-        let gap = px(24.0);
-        let (x0, x1) = (area.min.x + margin, area.max.x - margin);
-        // The gaps between the cards.
+    /// The cards' layouts (the dashboard, Wibu, downloaded ones): each block of the layout's
+    /// file where `ui::home_layout::place` puts it, on the picture behind them (`Backdrop`).
+    /// A drawing the icon pack doesn't have is left out, its room to the others.
+    fn place_cards(&mut self, area: Rectangle, books: Vec<Info>, hub: &Hub, context: &mut Context) {
+        // Cloned: the cards are made by `self`.
+        let Some(layout) = self.layout.clone() else { return };
         self.children.push(Box::new(backdrop::Backdrop::new(area)) as Box<dyn View>);
-        let mut y = area.min.y + gap;
-
-        let hero_h = px(HERO_HEIGHT);
-        // The greeting has room for its drawing.
-        let split = x0 + (x1 - x0) * 40 / 100;
-        self.children.push(Box::new(Greeting::new(rect![x0, y, split, y + hero_h], &books,
-                                                        context.settings.home.picture == backdrop::TITOS)) as Box<dyn View>);
-        let card = self.continue_card(rect![split + gap, y, x1, y + hero_h], &books, hub, context);
-        self.children.push(Box::new(card) as Box<dyn View>);
-        y += hero_h + gap;
-
-        let h = px(SHORTCUTS_HEIGHT);
-        self.children.push(Box::new(self.shortcuts(rect![x0, y, x1, y + h], &books)) as Box<dyn View>);
-        y += h + gap;
-
-        let h = px(LIBRARY_HEIGHT);
-        let library_rect = rect![x0, y, x1, y + h];
-        y += h + gap;
-
-        let bottom = area.max.y - gap;
-        if bottom - y >= px(BOTTOM_MIN_HEIGHT) {
-            let split = x0 + (x1 - x0) * 54 / 100;
-            self.children.push(Box::new(Activity::new(rect![x0, y, split, bottom], &books)) as Box<dyn View>);
-            let recent = self.recent_row(rect![split + gap, y, x1, bottom], &books, hub, context).card();
-            self.children.push(Box::new(recent) as Box<dyn View>);
+        let metrics = Metrics { px: &|v| px(v), card_inset: widgets::card_inset() };
+        let shown = |b: &Block| b.kind != BlockKind::Art || b.art.as_deref().and_then(art_slot).is_some_and(art::has);
+        let placed = home_layout::place(&layout, area, &metrics, &shown);
+        // The library card takes the books: made last.
+        let mut library = None;
+        for p in &placed {
+            let r = p.rect;
+            let slot = p.block.art.as_deref().and_then(art_slot);
+            let view: Box<dyn View> = match p.block.kind {
+                BlockKind::Greeting => Box::new(Greeting::new(r, &books, context.settings.home.picture == backdrop::TITOS)),
+                BlockKind::Banner => Box::new(Banner::new(r, &context.settings.home.name)),
+                BlockKind::Reading => {
+                    let mut card = self.continue_card(r, &books, hub, context);
+                    if let Some(heading) = &p.block.heading {
+                        card = card.with_heading("logo", heading);
+                    }
+                    if let Some(slot) = slot {
+                        card = card.with_art(slot);
+                    }
+                    Box::new(card)
+                },
+                BlockKind::Shortcuts if p.block.apps.is_empty() => Box::new(self.shortcuts(r, &books)),
+                BlockKind::Shortcuts => {
+                    let tiles = p.block.apps.iter().filter_map(|a| shortcut_tile(a)).collect();
+                    let row = Shortcuts::with_tiles(r, tiles);
+                    Box::new(if p.block.icons_only { row.icons_only() } else { row })
+                },
+                BlockKind::Library => {
+                    library = Some((r, p.block.filters, p.in_card));
+                    continue;
+                },
+                BlockKind::Activity => {
+                    let activity = Activity::new(r, &books);
+                    Box::new(if let Some(slot) = slot { activity.with_art(slot) } else { activity })
+                },
+                BlockKind::Recent if p.in_card => Box::new(self.recent_row(r, &books, hub, context).frameless()),
+                BlockKind::Recent => Box::new(self.recent_row(r, &books, hub, context).card()),
+                BlockKind::Suggestions => {
+                    let picks = self.suggestions(&books);
+                    let covers = picks.iter().map(|info| Some(self.cover(info, hub, context))).collect();
+                    let row = RecentRow::new(r, picks, covers)
+                        .titled("sparkle", "Suggestions", "Every book has been opened.", 4);
+                    Box::new(if p.in_card { row.frameless() } else { row.card() })
+                },
+                BlockKind::Art => match slot {
+                    Some(slot) => Box::new(art::Art::new(r, slot)),
+                    None => continue,
+                },
+                BlockKind::Card => Box::new(Frame::new(r, p.dividers.clone())),
+                _ => continue,
+            };
+            self.children.push(view);
         }
-        let card = self.library_card(library_rect, books, hub, context);
-        self.children.push(Box::new(card) as Box<dyn View>);
-    }
-
-    /// The dashboard, or the Wibu layout (its cards in another look): no list on Home.
-    /// Wibu: the banner (logo, the icon pack's drawing), the "Reading" card, five
-    /// shortcuts (icons alone), then on the left one card down to the bottom, the library
-    /// above books never opened (when there's room); on the right the week's reading
-    /// (`LIBRARY_HEIGHT`) and a drawing under it. The icon pack's drawings (`art`), when it
-    /// has them; the bottom bar has one in its left corner (`art::CORNER`).
-    fn place_wibu(&mut self, area: Rectangle, books: Vec<Info>, hub: &Hub, context: &mut Context) {
-        const BANNER_HEIGHT: f32 = 190.0;
-        const READING_HEIGHT: f32 = 310.0;
-        const SHORTCUTS_HEIGHT: f32 = 140.0;
-        const LIBRARY_HEIGHT: f32 = 380.0;
-        // The suggestions are left out when their half of the left card is lower than this.
-        const SUGGESTIONS_MIN_HEIGHT: f32 = 230.0;
-        let margin = px(32.0);
-        let gap = px(20.0);
-        let (x0, x1) = (area.min.x + margin, area.max.x - margin);
-        self.children.push(Box::new(backdrop::Backdrop::new(area)) as Box<dyn View>);
-        let mut y = area.min.y + px(6.0);
-
-        let h = px(BANNER_HEIGHT);
-        self.children.push(Box::new(Banner::new(rect![x0, y, x1, y + h], &context.settings.home.name)) as Box<dyn View>);
-        y += h + px(10.0);
-
-        let h = px(READING_HEIGHT);
-        let card = self.continue_card(rect![x0, y, x1, y + h], &books, hub, context)
-            .with_heading("logo", "Reading").with_art(art::READING);
-        self.children.push(Box::new(card) as Box<dyn View>);
-        y += h + gap;
-
-        let h = px(SHORTCUTS_HEIGHT);
-        // The apps, not what the bottom bar already leads to (Library, Feed, Apps…).
-        let tiles = vec![
-            Tile { icon: "calendar", label: "Calendar", sub: None, to: Shortcut::App("calendar") },
-            Tile { icon: "notebook-pen", label: "Notes", sub: None, to: Shortcut::App("notes") },
-            Tile { icon: "sudoku", label: "Sudoku", sub: None, to: Shortcut::App("sudoku") },
-            Tile { icon: "flashcards", label: "Flashcards", sub: None, to: Shortcut::App("flashcards") },
-            Tile { icon: "folder-open", label: "Files", sub: None, to: Shortcut::App("files") },
-        ];
-        self.children.push(Box::new(Shortcuts::with_tiles(rect![x0, y, x1, y + h], tiles).icons_only()) as Box<dyn View>);
-        y += h + gap;
-
-        // Left, down to the bottom: one card, the library above the suggestions. Right: the
-        // week's reading, the icon pack's drawing under it.
-        let bottom = area.max.y - px(12.0);
-        let split = x0 + (x1 - x0) * 60 / 100;
-        let left = rect![x0, y, split - gap / 2, bottom];
-        let h = px(LIBRARY_HEIGHT).min(bottom - y);
-        self.children.push(Box::new(Activity::new(rect![split + gap / 2, y, x1, y + h], &books)
-                                    .with_art(art::INSIGHTS)) as Box<dyn View>);
-        if art::has(art::SUGGESTIONS) && bottom - (y + h + gap) > px(60.0) {
-            self.children.push(Box::new(art::Art::new(rect![split + gap / 2, y + h + gap, x1, bottom], art::SUGGESTIONS)) as Box<dyn View>);
+        if let Some((r, filters, in_card)) = library {
+            let mut card = self.library_card(r, books, hub, context);
+            if !filters {
+                card = card.without_filters();
+            }
+            if in_card {
+                card = card.frameless();
+            }
+            self.children.push(Box::new(card) as Box<dyn View>);
         }
-
-        let inset = widgets::card_inset();
-        let inner = rect![left.min.x + inset, left.min.y + inset, left.max.x - inset, left.max.y - inset];
-        // Halves, when the suggestions fit; else the library alone.
-        let suggestions = inner.height() as i32 >= px(SUGGESTIONS_MIN_HEIGHT) * 2;
-        let mid = if suggestions { inner.min.y + inner.height() as i32 / 2 } else { inner.max.y };
-        self.children.push(Box::new(Frame::new(left, if suggestions { vec![mid] } else { Vec::new() })) as Box<dyn View>);
-        if suggestions {
-            let picks = self.suggestions(&books);
-            let covers = picks.iter().map(|info| Some(self.cover(info, hub, context))).collect();
-            let row = RecentRow::new(rect![inner.min.x, mid + px(4.0), inner.max.x, inner.max.y], picks, covers).frameless()
-                .titled("sparkle", "Suggestions", "Every book has been opened.", 4);
-            self.children.push(Box::new(row) as Box<dyn View>);
-        }
-        let library_rect = rect![inner.min.x, inner.min.y, inner.max.x, mid - px(2.0)];
-        let card = self.library_card(library_rect, books, hub, context).without_filters().frameless();
-        self.children.push(Box::new(card) as Box<dyn View>);
     }
 
     /// Books never opened, a few of them, picked anew each time Home is come back to.
@@ -722,7 +683,7 @@ impl Home {
     }
 
     fn dashboard_layout(&self) -> bool {
-        matches!(self.layout, HomeLayout::Dashboard | HomeLayout::Wibu)
+        self.layout.is_some()
     }
 
     fn shows_dashboard(&self) -> bool {
@@ -2160,6 +2121,31 @@ impl Home {
 
 /// Where the cover of `info` is cached; made in the background if it isn't there yet
 /// (`Event::RefreshBookPreview` once it is).
+/// The icon pack's drawing a layout's file names (`art = "reading"`).
+fn art_slot(name: &str) -> Option<&'static str> {
+    [art::BANNER, art::READING, art::INSIGHTS, art::SUGGESTIONS, art::CORNER].into_iter().find(|s| *s == name)
+}
+
+/// A shortcut a layout's file lists (`apps = ["calendar", …]`, `home_layout::SHORTCUTS`).
+fn shortcut_tile(name: &str) -> Option<Tile> {
+    let (icon, label, to) = match name {
+        "calendar" => ("calendar", "Calendar", Shortcut::App("calendar")),
+        "notes" => ("notebook-pen", "Notes", Shortcut::App("notes")),
+        "sudoku" => ("sudoku", "Sudoku", Shortcut::App("sudoku")),
+        "flashcards" => ("flashcards", "Flashcards", Shortcut::App("flashcards")),
+        "files" => ("folder-open", "Files", Shortcut::App("files")),
+        "transfer" => ("upload", "Wi-Fi Transfer", Shortcut::App("transfer")),
+        "folders" => ("folder", "Folders", Shortcut::Files),
+        "highlights" => ("pencil", HIGHLIGHTS_TITLE, Shortcut::List(Section::Highlights)),
+        "annotations" => ("notebook-pen", ANNOTATIONS_TITLE, Shortcut::List(Section::Annotations)),
+        "history" => ("history", "History", Shortcut::List(Section::History)),
+        "collections" => ("folder-open", "Collections", Shortcut::List(Section::Collections)),
+        "insights" => ("chart", "Insights", Shortcut::List(Section::Insights)),
+        _ => return None,
+    };
+    Some(Tile { icon, label, sub: None, to })
+}
+
 pub(crate) fn book_cover(info: &Info, hub: &Hub, context: &Context) -> PathBuf {
     let cover = cover_path(context, &info.file.path);
     if !cover.exists() {

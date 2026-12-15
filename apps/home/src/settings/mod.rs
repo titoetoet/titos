@@ -216,22 +216,10 @@ pub struct ImportSettings {
     pub allowed_kinds: FxHashSet<String>,
 }
 
-/// The layouts of the home screen (`[home] layout = "dashboard"`).
-#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HomeLayout {
-    /// The "continue reading" card, the side navigation and the library grid.
-    #[default]
-    Classic,
-    /// A summary of everything: greeting, current book, shortcuts, a few books, the
-    /// reading activity and the books added lately. Every list opens in its own screen.
-    Dashboard,
-    /// The dashboard's cards in a playful anime look: a banner with the search, the current
-    /// book, a row of shortcuts, the library and the week's reading side by side, books not
-    /// opened yet. Pill tabs, round cards, badges on the covers, and the icon pack's
-    /// drawings (`art-*.png`) in the cards when it has them.
-    Wibu,
-}
+/// The layout of the home screen (`[home] layout = "dashboard"`): "classic" (Titos' code), or
+/// a layout described by a file, Titos' ("dashboard", "wibu") or a downloaded one
+/// (`ui::home_layout`, docs/titos/LAYOUTS.md).
+pub type HomeLayout = String;
 
 #[derive(Debug, Clone)]
 pub struct HomeSettings {
@@ -400,7 +388,7 @@ impl Default for RefreshRateSettings {
 impl Default for HomeSettings {
     fn default() -> Self {
         HomeSettings {
-            layout: HomeLayout::default(),
+            layout: "classic".to_string(),
             picture: "titos:".to_string(),
             max_trash_size: 32 * (1 << 20),
             name: String::new(),
