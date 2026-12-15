@@ -721,6 +721,11 @@ impl SettingsApp {
 
     /// A pack of the catalog. `manage`: with Remove when it's installed and up to date.
     fn pack_row(&self, p: &Pack, manage: bool) -> Row {
+        // Copied to the Kindle by hand: there already, nothing to download.
+        if self.data.installed.get(&p.id).is_none() && self.data.by_hand.contains(&p.id) {
+            let about = if p.description.is_empty() { String::new() } else { format!(" · {}", p.description) };
+            return Row::new(Kind::Pack { title: p.name.clone(), sub: format!("On this Kindle{}", about), on: None, button: None, dim: false }, None);
+        }
         let status = extras::status(&self.data.installed, p);
         let mut sub = Vec::new();
         match (status, self.data.installed.get(&p.id)) {
@@ -791,7 +796,8 @@ impl SettingsApp {
             rows.push(section(format!("Themes ({})", d.themes.len())));
         }
         for (id, theme) in &d.themes {
-            let name = d.installed.get(id).map_or(id.clone(), |p| p.name.clone());
+            let name = d.installed.get(id).map(|p| p.name.clone())
+                .or_else(|| self.catalog_pack(id).map(|p| p.name.clone())).unwrap_or_else(|| id.clone());
             let update = self.catalog_pack(id).filter(|p| extras::status(&d.installed, p) == Status::Update);
             let sub = match update {
                 Some(p) => format!("Update {} → {}", d.installed.get(id).map_or("", |i| i.version.as_str()), p.version),
@@ -801,7 +807,7 @@ impl SettingsApp {
                                             button: update.map(|p| self.extra_button(p)), dim: false },
                                Some(Action::ApplyTheme(id.clone()))));
         }
-        let offered: Vec<&Pack> = self.offered(ExtraKind::Themes).filter(|p| d.installed.get(&p.id).is_none()).collect();
+        let offered: Vec<&Pack> = self.offered(ExtraKind::Themes).filter(|p| !self.here(&p.id)).collect();
         if !offered.is_empty() {
             rows.push(section(format!("Download themes ({})", offered.len())));
             for p in offered {
@@ -954,8 +960,8 @@ impl SettingsApp {
             nav("moon", &format!("Sleep screen: {}", wallpaper_name(&c.wallpaper(false))), None, None,
                 Action::Open(Page::Wallpaper(false))),
             toggle("contrast", "Dark mode", Some("White on black, everywhere"), c.inverted(), Action::ToggleDark),
-            Row::new(Kind::Text("Changes when you leave Settings. Choosing one of these keeps the theme, \
-                marked “changed”; Titos' own look under Theme puts back your settings from before themes.".to_string()), None),
+            // No closing text: it took a second page of its own. The Theme and Home layout pages
+            // say when changes show.
         ]
     }
 
@@ -984,7 +990,7 @@ impl SettingsApp {
                                               button: update.map(|p| self.extra_button(p)) },
                                Some(Action::Open(Page::LayoutPreview(id.clone())))));
         }
-        let offered: Vec<&Pack> = self.offered(ExtraKind::Layouts).filter(|p| d.installed.get(&p.id).is_none()).collect();
+        let offered: Vec<&Pack> = self.offered(ExtraKind::Layouts).filter(|p| !self.here(&p.id)).collect();
         if !offered.is_empty() {
             rows.push(section(format!("Download layouts ({})", offered.len())));
         }

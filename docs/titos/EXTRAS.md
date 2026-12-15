@@ -80,6 +80,12 @@ không lẫn vào thư mục tranh của người dùng; titos.toml ghi đườn
 | Layout (`layout.toml`) | `/mnt/us/.titos-extras/layouts/<id>/` | `settings-data/extras/layouts/` (Titos giả lập: `TITOS_LAYOUTS`) |
 | Catalog đã lưu, `installed.json`, file tải tạm | `/mnt/us/.titos-extras/` | `settings-data/extras/` |
 
+**Chép tay** cũng được: một thư mục `<id>` đặt đúng chỗ ở bảng trên (icon pack, font: có file; layout:
+có `layout.toml`; theme: có `theme.toml`) được tính là đã có trên máy (`extras::on_kindle`). Settings hiện
+gói đó là "On this Kindle" thay cho nút Download, theme và layout chép tay có trong danh sách để chọn, và
+theme cần gói đó thì dùng luôn bản chép tay, không tải, không ghi đè. Gói chưa có thì vẫn có nút
+Download, và theme cần nó thì tự tải.
+
 Tranh nằm chung thư mục với tranh của người dùng: gói không bao giờ ghi đè một file không phải
 của nó (cài báo lỗi thay vì đè).
 

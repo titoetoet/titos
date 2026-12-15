@@ -674,6 +674,40 @@ fn parse_theme(text: &str, root: &Path) -> Result<Theme, String> {
     Ok(t)
 }
 
+/// A pack that's on the Kindle without having been downloaded here: copied by hand (an icon
+/// pack, a font, a layout, a theme). It counts as there: a theme that needs it uses it, and
+/// Settings shows it instead of a Download button. Pictures share their folders: never.
+pub fn on_kindle(places: &Places, kind: ExtraKind, id: &str) -> bool {
+    if !valid_id(id) {
+        return false;
+    }
+    let root = places.root(kind, id);
+    match kind {
+        ExtraKind::Icons | ExtraKind::Fonts => fs::read_dir(root).is_ok_and(|mut d| d.next().is_some()),
+        ExtraKind::Layouts => root.join("layout.toml").is_file(),
+        ExtraKind::Themes => root.join("theme.toml").is_file(),
+        ExtraKind::Pictures => false,
+    }
+}
+
+/// The packs of `kind` copied by hand ([`on_kindle`], not in `registry`), by id.
+pub fn by_hand(places: &Places, registry: &Registry, kind: ExtraKind) -> Vec<String> {
+    let dir = match kind {
+        ExtraKind::Icons => places.icons.clone(),
+        ExtraKind::Fonts => places.fonts.clone(),
+        ExtraKind::Layouts => places.layouts(),
+        ExtraKind::Themes => places.state.join("themes"),
+        ExtraKind::Pictures => return Vec::new(),
+    };
+    let mut ids: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .filter(|id| registry.get(id).is_none() && on_kindle(places, kind, id))
+        .collect();
+    ids.sort();
+    ids
+}
+
 /// Installs `pack`, then, for a theme, the packs it needs that aren't here or have another
 /// version in `catalog`. Returns the names of the packs it needed and couldn't get.
 pub fn install_with_requires(places: &Places, catalog: &[Pack], pack: &Pack) -> Result<Vec<String>, String> {
@@ -687,6 +721,8 @@ pub fn install_with_requires(places: &Places, catalog: &[Pack], pack: &Pack) -> 
         let registry = Registry::load(places);
         match catalog.iter().find(|p| &p.id == id && p.kind != ExtraKind::Themes) {
             Some(p) if status(&registry, p) == Status::Installed => (),
+            // Copied to the Kindle by hand (docs once said to): that one is used, as it is.
+            Some(p) if registry.get(id).is_none() && on_kindle(places, p.kind, id) => (),
             Some(p) => if let Err(e) = install(places, p) {
                 missing.push(format!("{} ({})", p.name, e));
             },
@@ -863,6 +899,23 @@ dark-mode = false
         assert!(parse_theme("[settings]\nhome-picture = \"sleep/x.png\"", root).is_err());
         assert!(parse_theme("[settings]\nicons = \"a/b\"", root).is_err());
         assert!(parse_theme("[settings]\nicons = \"default\"\nfuture = 1", root).is_ok());
+    }
+
+    #[test]
+    fn sees_an_icon_pack_copied_by_hand() {
+        let p = places("byhand");
+        // The user's own wibu, with a file the catalog's hasn't: kept, and enough for the theme.
+        fs::create_dir_all(p.icons.join("wibu")).unwrap();
+        fs::write(p.icons.join("wibu/ui-extra.svg"), b"mine").unwrap();
+        assert!(on_kindle(&p, ExtraKind::Icons, "wibu"));
+        assert!(!on_kindle(&p, ExtraKind::Icons, "cats"));
+        assert_eq!(by_hand(&p, &Registry::load(&p), ExtraKind::Icons), vec!["wibu"]);
+        fs::create_dir_all(p.layouts().join("mine")).unwrap();
+        assert!(by_hand(&p, &Registry::load(&p), ExtraKind::Layouts).is_empty());
+        fs::write(p.layouts().join("mine/layout.toml"), b"").unwrap();
+        assert_eq!(by_hand(&p, &Registry::load(&p), ExtraKind::Layouts), vec!["mine"]);
+        assert!(!on_kindle(&p, ExtraKind::Pictures, "wibu"));
+        assert_eq!(fs::read(p.icons.join("wibu/ui-extra.svg")).unwrap(), b"mine");
     }
 
     #[test]
