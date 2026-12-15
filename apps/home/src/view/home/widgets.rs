@@ -756,7 +756,7 @@ pub struct ContinueCard {
     chapter: Option<(String, String)>,
     stats: crate::reading_stats::Stats,
     /// A heading at the top ("Reading"), with its icon.
-    heading: Option<(&'static str, &'static str)>,
+    heading: Option<(&'static str, String)>,
     /// The icon pack's drawing on the right ([`super::art`]), when it has one.
     art: Option<&'static str>,
 }
@@ -769,8 +769,8 @@ impl ContinueCard {
     }
 
     /// With a heading at the top: `icon`, `title`.
-    pub fn with_heading(mut self, icon: &'static str, title: &'static str) -> ContinueCard {
-        self.heading = Some((icon, title));
+    pub fn with_heading(mut self, icon: &'static str, title: &str) -> ContinueCard {
+        self.heading = Some((icon, title.to_string()));
         self
     }
 
@@ -781,7 +781,7 @@ impl ContinueCard {
     }
 
     fn heading_rect(&self) -> Option<Rectangle> {
-        self.heading?;
+        self.heading.as_ref()?;
         let pad = self.padding();
         Some(rect![self.rect.min.x + pad, self.rect.min.y + px(6.0), self.rect.max.x - pad,
                    self.rect.min.y + px(6.0) + px(HEADING_HEIGHT)])
@@ -930,7 +930,7 @@ impl View for ContinueCard {
         } else {
             rounded(fb, &self.rect, px(18.0), WHITE, Some((px(2.0), GRAY09)));
         }
-        if let (Some(rect), Some((icon, title))) = (self.heading_rect(), self.heading) {
+        if let (Some(rect), Some((icon, title))) = (self.heading_rect(), self.heading.as_ref()) {
             draw_heading(fb, fonts, &rect, icon, title, None, false);
         }
         if let Some(slot) = self.art {

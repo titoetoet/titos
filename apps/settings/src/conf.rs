@@ -243,6 +243,24 @@ impl TitosConf {
         self.set(&["appearance", "theme"], Value::String(id.to_string()));
     }
 
+    /// Whether something theme `s` sets was changed since (the theme's name then says so).
+    pub fn differs_from_theme(&self, s: &ui::extras::ThemeSettings) -> bool {
+        let differs = |keys: &[&str], want: Option<Value>| want.is_some_and(|w| self.get(keys) != Some(&w));
+        let string = |v: &String| Value::String(v.clone());
+        differs(&["home", "layout"], s.layout.as_ref().map(string))
+            || differs(&["appearance", "icons"], s.icons.as_ref().map(string))
+            || s.system_font.as_ref().is_some_and(|f| UiFont::from_key(f).key() != self.ui_font().key())
+            || differs(&["reading", "font-family"], s.reading_font.as_ref().map(string))
+            || differs(&["home", "picture"], s.home_picture.as_ref().map(string))
+            || differs(&["rest", "sleep-screen"], s.sleep_screen.as_ref().map(string))
+            || s.dark_mode.is_some_and(|d| d != self.inverted())
+    }
+
+    /// The font books are read in (`reading.font-family`).
+    pub fn reading_font(&self) -> Option<String> {
+        self.str(&["reading", "font-family"]).filter(|s| !s.is_empty()).map(str::to_string)
+    }
+
     /// The reader's fonts' folder, where downloaded fonts go.
     pub fn font_folder(&self) -> Option<String> {
         self.str(&["reading", "font-folder"]).filter(|s| !s.is_empty()).map(str::to_string)

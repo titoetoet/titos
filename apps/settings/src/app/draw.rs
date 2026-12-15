@@ -80,6 +80,8 @@ impl SettingsApp {
             Kind::Info { .. } => px(INFO_ROW),
             Kind::Picture { .. } => px(PICTURE_ROW),
             Kind::Pack { .. } => px(ROW_SUB),
+            Kind::Layout { .. } => px(PICTURE_ROW),
+            Kind::Sketch(_) => px(SKETCH_H),
             Kind::Storage => px(560.0),
             Kind::Text(text) => {
                 let lines = wrap_words(fonts, &sans(SUB_SIZE), text, self.rect.width() as i32 - 2 * px(MARGIN)).len().max(1);
@@ -210,6 +212,35 @@ impl SettingsApp {
                 self.title_sub(fb, fonts, &r, x, ring.min.x - px(24.0), title, Some(sub), CHOICE_SIZE, BLACK);
                 sep_x = left;
             },
+            Kind::Layout { sketch, title, sub, on, button } => {
+                let mut max_x = right;
+                if let Some(on) = on {
+                    let size = px(54.0);
+                    draw_radio(fb, pt!(right - size / 2, r.center().y), size, *on);
+                    max_x = right - size - px(32.0);
+                }
+                if let Some((label, _)) = button {
+                    let b = pack_button(fonts, &r, label, on.is_some());
+                    rounded(fb, &b, b.height() as i32 / 2, WHITE, Some((px(3.0).max(1), BLACK)));
+                    draw_centered(fb, fonts, &bold(SUB_SIZE), label, &b, BLACK);
+                    max_x = b.min.x - px(28.0);
+                }
+                let th = px(THUMB_H);
+                let (sw, sh) = CURRENT_DEVICE.dims;
+                let tw = th * sw as i32 / sh as i32;
+                let frame = rect![left + px(4.0), r.center().y - th / 2, left + px(4.0) + tw, r.center().y + th / 2];
+                draw_sketch(fb, fonts, &frame, sketch.as_ref(), false);
+                self.title_sub(fb, fonts, &r, frame.max.x + px(36.0), max_x, title, Some(sub), CHOICE_SIZE, BLACK);
+                sep_x = left;
+            },
+            Kind::Sketch(sketch) => {
+                let h = r.height() as i32 - px(40.0);
+                let (sw, sh) = CURRENT_DEVICE.dims;
+                let w = h * sw as i32 / sh as i32;
+                let x = r.center().x - w / 2;
+                draw_sketch(fb, fonts, &rect![x, r.min.y + px(20.0), x + w, r.min.y + px(20.0) + h], sketch.as_ref(), true);
+                sep_x = i32::MAX;
+            },
             Kind::Storage => {
                 self.render_storage(fb, fonts, &r);
                 sep_x = left;
@@ -233,8 +264,14 @@ impl SettingsApp {
             },
             Kind::Button { title } => {
                 let b = rect![left, r.min.y + px(28.0), right, r.max.y - px(28.0)];
-                rounded(fb, &b, px(18.0), BLACK, None);
-                draw_centered(fb, fonts, &bold(TITLE_SIZE), title, &b, WHITE);
+                // Nothing to do (in use, on its way): an outline.
+                if row.action.is_some() {
+                    rounded(fb, &b, px(18.0), BLACK, None);
+                    draw_centered(fb, fonts, &bold(TITLE_SIZE), title, &b, WHITE);
+                } else {
+                    rounded(fb, &b, px(18.0), WHITE, Some((px(3.0).max(1), GRAY08)));
+                    draw_centered(fb, fonts, &bold(TITLE_SIZE), title, &b, GRAY06);
+                }
                 sep_x = i32::MAX;
             },
             Kind::Mono(line) => {
@@ -381,4 +418,67 @@ pub fn render_sleep(fb: &mut dyn Framebuffer, fonts: &mut Fonts, wallpaper: &str
     draw_centered(fb, fonts, &bold(HEADING_SIZE), "Titos", &top, BLACK);
     let bottom = rect![rect.min.x, c.y + px(20.0), rect.max.x, c.y + px(120.0)];
     draw_centered(fb, fonts, &sans(STATUS_SIZE), "Sleeping — press the power button to wake up", &bottom, GRAY07);
+}
+
+/// A home layout as a sketch of the screen in `frame` (the screen's shape): the status bar,
+/// the layout's cards where Titos puts them (`ui::home_layout::place`, the same code), named,
+/// and the bottom bar. `large`: names in a larger font. No layout: a question mark.
+pub(super) fn draw_sketch(fb: &mut dyn Framebuffer, fonts: &mut Fonts, frame: &Rectangle, layout: Option<&ui::home_layout::Layout>, large: bool) {
+    use ui::home_layout::{BlockKind, Metrics, Style};
+    let (sw, sh) = CURRENT_DEVICE.dims;
+    let (sw, sh) = (sw as i32, sh as i32);
+    let fw = frame.width() as i32;
+    let fh = frame.height() as i32;
+    let map = |r: &Rectangle| rect![frame.min.x + r.min.x * fw / sw, frame.min.y + r.min.y * fh / sh,
+                                     frame.min.x + r.max.x * fw / sw, frame.min.y + r.max.y * fh / sh];
+    let line = px(if large { 3.0 } else { 2.0 }).max(1);
+    rounded(fb, frame, px(if large { 18.0 } else { 8.0 }), WHITE, Some((line, GRAY08)));
+    let Some(layout) = layout else {
+        draw_centered(fb, fonts, &bold(TITLE_SIZE), "?", frame, GRAY08);
+        return;
+    };
+    // The status bar and the bottom bar, as Titos has them.
+    let status = px(ui::widgets::STATUS_BAR_HEIGHT);
+    let nav = px(172.0);
+    let bar = map(&rect![0, status - 1, sw, status]);
+    fb.draw_rectangle(&rect![bar.min.x + line, bar.min.y, bar.max.x - line, bar.min.y + line], GRAY10);
+    let pill = map(&rect![sw * 22 / 100, sh - nav + px(40.0), sw * 78 / 100, sh - px(14.0)]);
+    rounded(fb, &pill, pill.height() as i32 / 2, WHITE, Some((line, GRAY10)));
+
+    let area = rect![0, status, sw, sh - nav];
+    let m = Metrics { px: &|v| px(v), card_inset: px(6.0) };
+    let placed = ui::home_layout::place(layout, area, &m, &|_| true);
+    let wibu = layout.style == Style::Wibu;
+    let radius = |r: &Rectangle| (r.width().min(r.height()) as i32 / 6).min(px(if wibu { 14.0 } else { 6.0 }) * fw / 400 + 1);
+    let label_style = if large { sans(SUB_SIZE) } else { sans(32) };
+    for p in &placed {
+        let r = map(&p.rect);
+        if r.width() < 2 || r.height() < 2 {
+            continue;
+        }
+        match p.block.kind {
+            BlockKind::Space | BlockKind::Column => continue,
+            BlockKind::Card => {
+                rounded(fb, &r, radius(&r), WHITE, Some((line, GRAY06)));
+                for y in &p.dividers {
+                    let y = frame.min.y + y * fh / sh;
+                    fb.draw_rectangle(&rect![r.min.x + line * 4, y, r.max.x - line * 4, y + line], GRAY12);
+                }
+                continue;
+            },
+            BlockKind::Art => rounded(fb, &r, radius(&r), WHITE, Some((line, GRAY12))),
+            BlockKind::Rail => {
+                fb.draw_rectangle(&r, GRAY14);
+                fb.draw_rectangle(&rect![r.max.x - line, r.min.y, r.max.x, r.max.y], GRAY10);
+            },
+            BlockKind::Strip => rounded(fb, &r, radius(&r), GRAY14, None),
+            _ if p.in_card => (),
+            _ => rounded(fb, &r, radius(&r), GRAY14, Some((line, GRAY08))),
+        }
+        let label = p.block.kind.label();
+        if !label.is_empty() && text_width(fonts, &label_style, label) + px(8.0) <= r.width() as i32
+           && metrics(fonts, &label_style).line_height <= r.height() as i32 {
+            draw_centered(fb, fonts, &label_style, label, &r, GRAY06);
+        }
+    }
 }

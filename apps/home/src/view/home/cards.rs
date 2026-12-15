@@ -38,6 +38,8 @@ const STAT_LABEL: Style = style(Family::SansSerif, Variant::REGULAR, 56);
 
 /// Books in the library card, at most: fewer when it's narrow ([`LIBRARY_CELL_MIN`]).
 const LIBRARY_BOOKS: usize = 5;
+/// The library card's rows of books, at most (a tall card in a layout of the user's).
+const LIBRARY_ROWS: usize = 3;
 /// The narrowest book of the library card, at 300 DPI.
 const LIBRARY_CELL_MIN: f32 = 140.0;
 /// The library card's filters go under its heading below this width, at 300 DPI.
@@ -646,7 +648,7 @@ impl LibraryCard {
     pub fn candidates(books: &[Info]) -> Vec<&Info> {
         let mut out: Vec<&Info> = Vec::new();
         for tab in CARD_FILTERS {
-            for info in books.iter().filter(|i| tab.keeps(i)).take(LIBRARY_BOOKS) {
+            for info in books.iter().filter(|i| tab.keeps(i)).take(LIBRARY_BOOKS * LIBRARY_ROWS) {
                 if !out.iter().any(|o| o.file.path == info.file.path) {
                     out.push(info);
                 }
@@ -671,10 +673,36 @@ impl LibraryCard {
     }
 
     /// How many books fit side by side.
-    fn count(&self) -> usize {
+    fn per_row(&self) -> usize {
         let (pad, gap) = (px(CARD_PAD), px(22.0));
         let room = self.rect.width() as i32 - 2 * pad + gap;
         (room / (px(LIBRARY_CELL_MIN) + gap)).clamp(1, LIBRARY_BOOKS as i32) as usize
+    }
+
+    /// Where the books start, under the heading (and the filters below it).
+    fn books_top(&self) -> i32 {
+        let below = if self.tabs_below() { px(LIBRARY_TABS_ROW) } else { 0 };
+        self.heading_rect().max.y + below + px(10.0)
+    }
+
+    fn tile_width(&self) -> i32 {
+        let (pad, gap) = (px(CARD_PAD), px(22.0));
+        let n = self.per_row() as i32;
+        (self.rect.width() as i32 - 2 * pad - gap * (n - 1)) / n
+    }
+
+    /// The rows of books: as many as covers of the tile's width fit, rounded (a card taller
+    /// than a row by half a cover gets a second row of smaller covers), at most `LIBRARY_ROWS`.
+    fn rows(&self) -> usize {
+        let gap = px(22.0);
+        let room = self.rect.max.y - px(CARD_PAD) - self.books_top();
+        // A cover is half again as high as it's wide; the progress line goes under it.
+        let row = self.tile_width() * 3 / 2 + if super::widgets::wibu() { 0 } else { px(64.0) };
+        ((room + gap) as f32 / (row + gap).max(1) as f32).round().clamp(1.0, LIBRARY_ROWS as f32) as usize
+    }
+
+    fn count(&self) -> usize {
+        self.per_row() * self.rows()
     }
 
     /// The filters under the heading rather than on its right.
@@ -706,12 +734,16 @@ impl LibraryCard {
     fn cell_rect(&self, i: usize) -> Rectangle {
         let pad = px(CARD_PAD);
         let gap = px(22.0);
-        let below = if self.tabs_below() { px(LIBRARY_TABS_ROW) } else { 0 };
-        let top = self.heading_rect().max.y + below + px(10.0);
-        let n = self.count() as i32;
-        let w = (self.rect.width() as i32 - 2 * pad - gap * (n - 1)) / n;
-        let x = self.rect.min.x + pad + i as i32 * (w + gap);
-        rect![x, top, x + w, self.rect.max.y - pad]
+        let top = self.books_top();
+        let per_row = self.per_row();
+        let rows = self.rows() as i32;
+        let w = self.tile_width();
+        let h = (self.rect.max.y - pad - top - gap * (rows - 1)) / rows;
+        let (row, col) = ((i / per_row) as i32, (i % per_row) as i32);
+        let x = self.rect.min.x + pad + col * (w + gap);
+        let y = top + row * (h + gap);
+        let bottom = if row == rows - 1 { self.rect.max.y - pad } else { y + h };
+        rect![x, y, x + w, bottom]
     }
 
     /// Room for the progress bar under the cover.

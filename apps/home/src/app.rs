@@ -353,6 +353,9 @@ pub fn run() -> Result<(), Error> {
     // entries, the daily check. `confirmed`: the first frame is up (see below).
     let mut updater = home::update::Updater::default();
     updater.started(&tx, &context);
+    if context.online {
+        tx.send(Event::Home(HomeAction::FeedsCheck)).ok();
+    }
     let mut confirmed = false;
 
     schedule_task(TaskId::CheckBattery, Event::CheckBattery,
@@ -480,6 +483,13 @@ pub fn run() -> Result<(), Error> {
                             view.children_mut().remove(index);
                             rq.add(RenderData::expose(rect, UpdateMode::Full));
                         }
+                        // Back on: the update check and the feeds, when Wi-Fi is (power-watch.sh
+                        // turns it on again if it turned it off).
+                        updater.woke();
+                        if context.online {
+                            updater.net_up(&tx, &context);
+                            tx.send(Event::Home(HomeAction::FeedsCheck)).ok();
+                        }
                         // Woken with the power button: the touch lock goes off.
                         tx.send(Event::SetTouchLock(false)).ok();
                         tx.send(Event::ClockTick).ok();
@@ -497,6 +507,8 @@ pub fn run() -> Result<(), Error> {
                     DeviceEvent::NetUp => {
                         context.online = true;
                         updater.net_up(&tx, &context);
+                        // New articles, if the last fetch is old (Home, shown or below the reader).
+                        tx.send(Event::Home(HomeAction::FeedsCheck)).ok();
                         if ANNOUNCE_NET_UP.swap(false, std::sync::atomic::Ordering::Relaxed) {
                             let essid = Command::new("scripts/essid.sh").output()
                                                 .map(|o| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
@@ -770,7 +782,7 @@ pub fn run() -> Result<(), Error> {
             Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..) |
                         HomeAction::FeedFetched(..) | HomeAction::FeedsDone { .. } |
                         HomeAction::FeedThumbs | HomeAction::ArticlesPrefetched |
-                        HomeAction::ArticleRead(..)) if !view.is::<Home>() => {
+                        HomeAction::ArticleRead(..) | HomeAction::FeedsCheck) if !view.is::<Home>() => {
                 if let Some(entry) = history.get_mut(0).filter(|entry| entry.view.is::<Home>()) {
                     entry.view.handle_event(&evt, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), &mut context);
                 } else if let Event::Home(HomeAction::ArticleRead(ref id)) = evt {
