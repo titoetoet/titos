@@ -653,6 +653,8 @@ struct Data {
     apply_after: Option<String>,
     // The downloaded layouts that can be read, by id.
     layouts: Vec<(String, ui::home_layout::Layout)>,
+    // The packs copied to the Kindle by hand (not downloaded here): there, without Download.
+    by_hand: Vec<String>,
 }
 
 type Confirm = ui::widgets::Dialog<Action>;
@@ -981,12 +983,10 @@ impl SettingsApp {
                 },
                 Done::ExtraInstalled(id, name, result) => {
                     self.data.installing.retain(|i| i != &id);
-                    self.data.installed = extras::Registry::load(&self.extras_places());
+                    self.read_installed();
                     if matches!(self.page(), Page::IconPack) {
                         self.data.icon_packs = ui::titos_file::icon_packs_in(&sys::icon_packs_dir());
                     }
-                    self.data.themes = self.read_themes();
-                    self.data.layouts = self.read_layouts();
                     let apply = self.data.apply_after.as_ref() == Some(&id);
                     if apply {
                         self.data.apply_after = None;
@@ -1163,9 +1163,7 @@ impl SettingsApp {
     fn load_extras(&mut self, hub: &Hub, force: bool) {
         let places = self.extras_places();
         let build = sys::titos_build();
-        self.data.installed = extras::Registry::load(&places);
-        self.data.themes = self.read_themes();
-        self.data.layouts = self.read_layouts();
+        self.read_installed();
         let url = self.conf.extras_catalog();
         if self.data.catalog.is_none() {
             self.data.catalog = extras::cached(&places, &url, build);
@@ -1201,23 +1199,44 @@ impl SettingsApp {
         });
     }
 
+    /// What's on the Kindle: downloaded here (the registry) or copied by hand.
+    fn read_installed(&mut self) {
+        let places = self.extras_places();
+        self.data.installed = extras::Registry::load(&places);
+        self.data.by_hand = ExtraKind::ALL.iter()
+            .flat_map(|&k| extras::by_hand(&places, &self.data.installed, k)).collect();
+        self.data.themes = self.read_themes();
+        self.data.layouts = self.read_layouts();
+    }
+
+    /// A pack of the catalog that's here, downloaded or copied by hand.
+    fn here(&self, id: &str) -> bool {
+        self.data.installed.get(id).is_some() || self.data.by_hand.iter().any(|i| i == id)
+    }
+
+    /// The ids of the packs of `kind` here: downloaded, then copied by hand.
+    fn here_of(&self, kind: ExtraKind) -> Vec<String> {
+        let places = self.extras_places();
+        self.data.installed.packs.iter().filter(|p| p.kind == kind).map(|p| p.id.clone())
+            .chain(self.data.by_hand.iter().filter(|id| extras::on_kindle(&places, kind, id)).cloned())
+            .collect()
+    }
+
     /// The installed themes that can be read, by name.
     fn read_themes(&self) -> Vec<(String, extras::Theme)> {
         let places = self.extras_places();
-        let mut themes: Vec<(String, extras::Theme)> = self.data.installed.packs.iter()
-            .filter(|p| p.kind == ExtraKind::Themes)
-            .filter_map(|p| Some((p.id.clone(), extras::theme(&places, &p.id).ok()?)))
+        let mut themes: Vec<(String, extras::Theme)> = self.here_of(ExtraKind::Themes).into_iter()
+            .filter_map(|id| Some((id.clone(), extras::theme(&places, &id).ok()?)))
             .collect();
-        themes.sort_by_key(|(id, _)| self.data.installed.get(id).map(|p| p.name.to_lowercase()));
+        themes.sort_by_key(|(id, _)| self.data.installed.get(id).map_or(id.to_lowercase(), |p| p.name.to_lowercase()));
         themes
     }
 
     /// The downloaded layouts that can be read, by name.
     fn read_layouts(&self) -> Vec<(String, ui::home_layout::Layout)> {
         let dir = self.extras_places().layouts();
-        let mut layouts: Vec<(String, ui::home_layout::Layout)> = self.data.installed.packs.iter()
-            .filter(|p| p.kind == ExtraKind::Layouts)
-            .filter_map(|p| Some((p.id.clone(), ui::home_layout::load_from(&dir, &p.id)?)))
+        let mut layouts: Vec<(String, ui::home_layout::Layout)> = self.here_of(ExtraKind::Layouts).into_iter()
+            .filter_map(|id| Some((id.clone(), ui::home_layout::load_from(&dir, &id)?)))
             .collect();
         layouts.sort_by_key(|(_, l)| l.name.to_lowercase());
         layouts
@@ -1236,9 +1255,7 @@ impl SettingsApp {
             },
         };
         // Needed and not here: neither downloaded nor copied by hand.
-        let catalog = self.data.catalog.as_ref();
-        let missing = theme.requires.iter().any(|r| self.data.installed.get(r).is_none()
-            && !catalog.and_then(|c| c.get(r)).is_some_and(|p| extras::on_kindle(&places, p.kind, r)));
+        let missing = theme.requires.iter().any(|r| !self.here(r));
         if missing && self.data.catalog.as_ref().is_some_and(|c| c.get(id).is_some()) {
             self.data.apply_after = Some(id.to_string());
             self.install_extra(id.to_string(), hub);

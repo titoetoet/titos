@@ -674,11 +674,38 @@ fn parse_theme(text: &str, root: &Path) -> Result<Theme, String> {
     Ok(t)
 }
 
-/// A pack's folder that's there without having been downloaded here (an icon pack or a font
-/// copied by hand): a theme that needs it uses it.
+/// A pack that's on the Kindle without having been downloaded here: copied by hand (an icon
+/// pack, a font, a layout, a theme). It counts as there: a theme that needs it uses it, and
+/// Settings shows it instead of a Download button. Pictures share their folders: never.
 pub fn on_kindle(places: &Places, kind: ExtraKind, id: &str) -> bool {
-    matches!(kind, ExtraKind::Icons | ExtraKind::Fonts)
-        && fs::read_dir(places.root(kind, id)).is_ok_and(|mut d| d.next().is_some())
+    if !valid_id(id) {
+        return false;
+    }
+    let root = places.root(kind, id);
+    match kind {
+        ExtraKind::Icons | ExtraKind::Fonts => fs::read_dir(root).is_ok_and(|mut d| d.next().is_some()),
+        ExtraKind::Layouts => root.join("layout.toml").is_file(),
+        ExtraKind::Themes => root.join("theme.toml").is_file(),
+        ExtraKind::Pictures => false,
+    }
+}
+
+/// The packs of `kind` copied by hand ([`on_kindle`], not in `registry`), by id.
+pub fn by_hand(places: &Places, registry: &Registry, kind: ExtraKind) -> Vec<String> {
+    let dir = match kind {
+        ExtraKind::Icons => places.icons.clone(),
+        ExtraKind::Fonts => places.fonts.clone(),
+        ExtraKind::Layouts => places.layouts(),
+        ExtraKind::Themes => places.state.join("themes"),
+        ExtraKind::Pictures => return Vec::new(),
+    };
+    let mut ids: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .filter(|id| registry.get(id).is_none() && on_kindle(places, kind, id))
+        .collect();
+    ids.sort();
+    ids
 }
 
 /// Installs `pack`, then, for a theme, the packs it needs that aren't here or have another
@@ -882,6 +909,12 @@ dark-mode = false
         fs::write(p.icons.join("wibu/ui-extra.svg"), b"mine").unwrap();
         assert!(on_kindle(&p, ExtraKind::Icons, "wibu"));
         assert!(!on_kindle(&p, ExtraKind::Icons, "cats"));
+        assert_eq!(by_hand(&p, &Registry::load(&p), ExtraKind::Icons), vec!["wibu"]);
+        fs::create_dir_all(p.layouts().join("mine")).unwrap();
+        assert!(by_hand(&p, &Registry::load(&p), ExtraKind::Layouts).is_empty());
+        fs::write(p.layouts().join("mine/layout.toml"), b"").unwrap();
+        assert_eq!(by_hand(&p, &Registry::load(&p), ExtraKind::Layouts), vec!["mine"]);
+        assert!(!on_kindle(&p, ExtraKind::Pictures, "wibu"));
         assert_eq!(fs::read(p.icons.join("wibu/ui-extra.svg")).unwrap(), b"mine");
     }
 
