@@ -395,6 +395,7 @@ pub fn install(places: &Places, pack: &Pack) -> Result<Installed, String> {
 
 /// Installs a downloaded archive of `pack`: checked against the catalog first.
 pub fn install_archive(places: &Places, pack: &Pack, archive: &Path) -> Result<Installed, String> {
+    let _one_at_a_time = lock();
     let data = fs::read(archive).map_err(|e| format!("Can't read the download: {}.", e))?;
     if data.len() as u64 != pack.size {
         return Err(format!("The download has {} bytes, not {}.", data.len(), pack.size));
@@ -428,7 +429,12 @@ pub fn install_archive(places: &Places, pack: &Pack, archive: &Path) -> Result<I
             }
         }
     } else if old.is_none() && root.exists() {
-        return Err(format!("{} already exists: not replaced.", root.display()));
+        // Left by an install that didn't finish, or the same pack copied by hand: taken over.
+        // Anything else in it isn't this pack's, and stays untouched.
+        let foreign = files_under(&root).into_iter().find(|f| !files.iter().any(|(n, _)| n == f));
+        if let Some(f) = foreign {
+            return Err(format!("{} already has “{}”, which isn't from {}: not replaced.", root.display(), f, pack.name));
+        }
     }
 
     // Written next to where they go (same file system), then moved in.
@@ -469,6 +475,7 @@ pub fn install_archive(places: &Places, pack: &Pack, archive: &Path) -> Result<I
 
 /// Takes away a pack this module installed, every file of it.
 pub fn remove(places: &Places, id: &str) -> Result<(), String> {
+    let _one_at_a_time = lock();
     let mut registry = Registry::load(places);
     let Some(old) = registry.get(id).cloned() else {
         return Err("It wasn't downloaded here.".to_string());
@@ -476,6 +483,31 @@ pub fn remove(places: &Places, id: &str) -> Result<(), String> {
     remove_files(&places.root(old.kind, &old.id), &old.files, old.kind);
     registry.packs.retain(|p| p.id != id);
     registry.save(places)
+}
+
+/// One install or removal at a time: two at once (two themes needing the same font) would each
+/// find the other's folder there but not yet in installed.json, and save over its registry.
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The files under `root`, as paths relative to it with `/`.
+fn files_under(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let name = format!("{}{}", prefix, e.file_name().to_string_lossy());
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                walk(&e.path(), &format!("{}/", name), out);
+            } else {
+                out.push(name);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, "", &mut out);
+    out
 }
 
 fn remove_files(root: &Path, files: &[String], kind: ExtraKind) {
@@ -742,6 +774,33 @@ mod tests {
         remove(&p, "cats").unwrap();
         assert!(!p.icons.join("cats").exists());
         assert!(Registry::load(&p).packs.is_empty());
+    }
+
+    #[test]
+    fn takes_over_a_leftover_folder_and_installs_one_at_a_time() {
+        let p = places("leftover");
+        let data = archive(&[("files/ui-wifi.svg", b"<svg/>")]);
+        let (pack, path) = pack_for(&p, "cats", ExtraKind::Icons, "1.0", &data);
+        // Left by an install that didn't finish: taken over.
+        fs::create_dir_all(p.icons.join("cats")).unwrap();
+        fs::write(p.icons.join("cats/ui-wifi.svg"), b"old").unwrap();
+        install_archive(&p, &pack, &path).unwrap();
+        assert_eq!(fs::read(p.icons.join("cats/ui-wifi.svg")).unwrap(), b"<svg/>");
+        // Someone's own file in it: left alone.
+        let (other, other_path) = pack_for(&p, "dogs", ExtraKind::Icons, "1.0", &data);
+        fs::create_dir_all(p.icons.join("dogs")).unwrap();
+        fs::write(p.icons.join("dogs/mine.svg"), b"mine").unwrap();
+        assert!(install_archive(&p, &other, &other_path).unwrap_err().contains("mine.svg"));
+        // The same pack twice at once (two themes needing it): no error, one entry.
+        remove(&p, "cats").unwrap();
+        let threads: Vec<_> = (0..4).map(|_| {
+            let (p, pack, path) = (p.clone(), pack.clone(), path.clone());
+            std::thread::spawn(move || install_archive(&p, &pack, &path))
+        }).collect();
+        for t in threads {
+            t.join().unwrap().unwrap();
+        }
+        assert_eq!(Registry::load(&p).packs.iter().filter(|i| i.id == "cats").count(), 1);
     }
 
     #[test]
