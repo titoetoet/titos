@@ -34,7 +34,9 @@ for f in "$KIT"/progress/*; do
 done
 
 # ;kpm launch titos, from the Amazon UI's search bar (system/kpm-app.sh).
-if [ -d "$US/kmc/kpm" ] && command -v sqlite3 > /dev/null 2>&1; then
+# Not when Titos came from its KPM package (;kpm install titos): that package launches it already,
+# and a local one of the same id would take its place in kpm's database.
+if [ -d "$US/kmc/kpm" ] && ! [ -f "$US/kmc/kpm/packages/titos/manifest.json" ] && command -v sqlite3 > /dev/null 2>&1; then
 	put "$KIT/titos-launcher.sh" "$US/Applications/Titos/titos.sh" || ok=1
 	sh "$CUSTOM/kpm-app.sh" add titos Titos "$US/Applications/Titos/titos.sh" > /dev/null || echo "kpm: titos not added" >&2
 fi

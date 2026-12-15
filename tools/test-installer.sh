@@ -170,4 +170,23 @@ rm -f "$K/us/documents/Titos(1).sh"
 sh "$INSTALLER" remove
 check "Titos.sh deleted from the Library: no longer opens at startup" '! sh "$AS" status > /dev/null && [ -x "$K/local/titos/titos" ]'
 
+# ------------------------------------------------------------------ the KPM package (;kpm install titos)
+
+check "kpm.json: the package titos, its artifact beside it" 'python3 -I -c "import json,sys,os; m=json.load(open(sys.argv[1])); a=m[\"packages\"][\"titos\"][\"artifacts\"][0]; sys.exit(not (m[\"manifest_version\"] == 2 and os.path.exists(os.path.join(os.path.dirname(sys.argv[1]), a[\"url\"])) and \"kindlehf\" in a[\"supported_platforms\"]))" "$WORK/site/kpm.json"'
+kindle G000WP0000000000
+PKGDIR=$K/us/kmc/kpm/packages/titos
+mkdir -p "$PKGDIR"
+tar -C "$PKGDIR" -xzf "$WORK"/site/titos_*.kpkg
+check "The package: manifest, hooks and Titos.sh" '[ -f "$PKGDIR/manifest.json" ] && [ -f "$PKGDIR/install.sh" ] && [ -f "$PKGDIR/launch.sh" ] && [ -f "$PKGDIR/uninstall.sh" ] && cmp -s "$PKGDIR/Titos.sh" "$WORK/site/Titos.sh"'
+# As kpm runs it: from the package's folder. The installer goes on in the background.
+(cd "$PKGDIR" && sh install.sh > /dev/null)
+i=0
+while [ $i -lt 100 ] && ! { [ -x "$K/local/titos/titos" ] && ! [ -e "$K/state/titos-installer.lock" ]; }; do sleep 0.2; i=$((i + 1)); done
+check "kpm install: Titos in the Library" 'cmp -s "$K/us/documents/Titos.sh" "$WORK/site/Titos.sh"'
+check "kpm install: Titos installed in the background" '[ -x "$K/local/titos/titos" ] && [ -f "$K/local/settings/settings" ]'
+check "kpm install: no local kpm package of the same id over it" '! [ -e "$K/us/Applications/Titos/titos.sh" ]'
+sh "$K/local/titos/scripts/autostart.sh" on > /dev/null
+(cd / && sh "$PKGDIR/uninstall.sh")
+check "kpm uninstall: out of the Library, no longer at startup, Titos kept" '! [ -e "$K/us/documents/Titos.sh" ] && ! sh "$K/local/titos/scripts/autostart.sh" status > /dev/null && [ -x "$K/local/titos/titos" ]'
+
 [ $FAILED = 0 ] && echo "All passed." || { echo "Some failed."; exit 1; }
