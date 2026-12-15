@@ -56,6 +56,8 @@ cp "$ROOT/LICENSE-AGPLv3" "$ROOT/NOTICE.md" dist/
 # The installer and the hard-linker go with every release: an update installs with the scripts
 # it brings (docs/titos/UPDATE.md §5).
 cp "$ROOT/deploy/kindle-install.sh" "$ROOT/deploy/kindle-dedupe.sh" dist/scripts/
+# The boot starter, for post-update.sh to refresh /mnt/us/emergency.sh.
+cp "$ROOT/system/emergency.sh" dist/scripts/
 # "<version> <build> <commit>", for the scripts on the Kindle.
 echo "$TITOS_VERSION $TITOS_BUILD $TITOS_GIT" > dist/VERSION
 

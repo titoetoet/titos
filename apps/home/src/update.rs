@@ -48,6 +48,8 @@ const STATE: &str = "update-state.json";
 const DOWNLOADS: &str = "/mnt/us/.titos-update";
 /// The automatic check: at most this often.
 const CHECK_EVERY: i64 = 24 * 60 * 60;
+/// After the Kindle is turned on (started, or woken from sleep): at most this often.
+const WAKE_CHECK_EVERY: i64 = 60 * 60;
 /// Free space kept on Titos' partition besides the new version (KB), as kindle-install.sh does.
 const MARGIN_KB: u64 = 4096;
 /// Below this, unplugged, Titos doesn't download nor install.
@@ -240,10 +242,12 @@ pub fn check(settings: &UpdateSettings, auto: bool) -> Result<Option<Available>,
     }
 }
 
-/// Time for the daily check.
-pub fn due(settings: &UpdateSettings) -> bool {
+/// Time for the automatic check: once a day, or once an hour when the Kindle was just
+/// turned on (`woke`).
+pub fn due(settings: &UpdateSettings, woke: bool) -> bool {
+    let every = if woke { WAKE_CHECK_EVERY } else { CHECK_EVERY };
     settings.daily_check && !settings.url.trim().is_empty()
-        && chrono::Utc::now().timestamp() - read_state().last_check >= CHECK_EVERY
+        && chrono::Utc::now().timestamp() - read_state().last_check >= every
 }
 
 fn free_kb(path: &Path) -> Option<u64> {
@@ -489,6 +493,8 @@ pub struct Updater {
     ready: Option<Ready>,
     busy: bool,
     cancel: Arc<AtomicBool>,
+    /// Started or woken from sleep, and not checked since: the next Wi-Fi checks sooner.
+    woke: bool,
 }
 
 impl Updater {
@@ -502,6 +508,7 @@ impl Updater {
         if asked.is_some() {
             fs::remove_file(MENU_REQUEST).ok();
         }
+        self.woke = true;
         match asked.as_deref().map(str::trim) {
             Some("check") => { hub.send(Event::Select(EntryId::SoftwareUpdate)).ok(); },
             Some("previous") => { hub.send(Event::Select(EntryId::PreviousVersion)).ok(); },
@@ -511,9 +518,14 @@ impl Updater {
         }
     }
 
-    /// Wi-Fi came on: the daily check, if it's time.
+    /// The Kindle was woken from sleep: check when Wi-Fi is back (`net_up`).
+    pub fn woke(&mut self) {
+        self.woke = true;
+    }
+
+    /// Wi-Fi came on: the automatic check, if it's time.
     pub fn net_up(&mut self, hub: &Hub, context: &Context) {
-        if !self.busy && self.ready.is_none() && due(&context.settings.update) {
+        if !self.busy && self.ready.is_none() && due(&context.settings.update, self.woke) {
             self.spawn_check(true, hub, context);
         }
     }
@@ -569,10 +581,16 @@ impl Updater {
             },
             Event::SoftwareUpdate(UpdateEvent::Checked { auto, result }) => {
                 self.busy = false;
+                // Failed (Wi-Fi not quite back after the wake): sooner again next time.
+                if *auto && result.is_ok() {
+                    self.woke = false;
+                }
                 match result {
                     Ok(Some(a)) => {
+                        let known = self.available.as_ref().is_some_and(|b| b.build == a.build);
                         self.available = Some(a.clone());
-                        if *auto {
+                        // Said once: not again at every wake.
+                        if *auto && !known {
                             notify(format!("Titos {} is available: Settings → This Kindle → Software update.", a.name()));
                         } else {
                             // The dialog shows one line: the notes, if any, go in a notification.

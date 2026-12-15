@@ -77,6 +77,13 @@ done
 echo $$ > "$LOCK/pid"
 trap 'rm -rf "$LOCK"' EXIT
 
+# Titos ran this boot: emergency.sh and upstart/titos.conf start it by themselves only when this
+# mark is missing. They made it only when they started Titos, so a Titos started otherwise
+# (;kpm launch, KUAL, a deploy, an update's restart) left none, and the Amazon UI chosen from
+# its menu came back to Titos 20 s later, at framework_ready (2026-12-15). /var/tmp is tmpfs:
+# gone at the next boot.
+: > /var/tmp/titos-autostarted 2> /dev/null
+
 if [ -e "$ESCAPE" ] ; then
 	echo "$ESCAPE exists: not starting Titos."
 	exit 0

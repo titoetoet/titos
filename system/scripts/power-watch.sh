@@ -8,7 +8,8 @@
 # - At every screen saver on and off (powerd's goingToScreenSaver / outOfScreenSaver), one line in
 #   battery.log: `<epoch> sleep|wake <battery %> <charging 0|1> <date>`. Settings → Power reads it
 #   (the drain while asleep). Kept below 64 KB (the last 1000 lines).
-# - Wi-Fi off (scripts/wifi-disable.sh) when the Kindle goes to sleep, and after WIFI_IDLE_MIN
+# - Wi-Fi off (scripts/wifi-disable.sh) when the Kindle goes to sleep, and on again
+#   (scripts/wifi-enable.sh) as soon as it wakes up when it was on then; and off after WIFI_IDLE_MIN
 #   idle minutes: wlan0 received and sent less than IDLE_BYTES that minute. Never while an SSH
 #   session over Wi-Fi is open (Wi-Fi off cuts it), nor while Wi-Fi Transfer runs, nor while
 #   SSH over Wi-Fi is chosen (Tools → SSH Wi-Fi: the Kindle is there to be reached over Wi-Fi).
@@ -24,7 +25,7 @@
 #
 # Every path can be overridden for tests on a PC (stubs of lipc-* on PATH):
 #   POWER_DIR (/var/local/titos), POWER_PID, NET_DEV, BATT_CAPACITY, CHARGER_STATUS, SSH_WIFI,
-#   WIFI_DISABLE, TICK (seconds in a "minute"), SUSPEND_HOLD, SUSPEND_DEFER (seconds).
+#   WIFI_DISABLE, WIFI_ENABLE, WIFI_SLEPT, TICK (seconds in a "minute"), SUSPEND_HOLD, SUSPEND_DEFER (seconds).
 
 DIR=${POWER_DIR:-/var/local/titos}
 PID_FILE=${POWER_PID:-/tmp/power-watch.pid}
@@ -41,6 +42,9 @@ CHARGER_STATUS=${CHARGER_STATUS:-/sys/class/power_supply/max77796-charger/status
 # There while SSH over Wi-Fi is chosen (usb-ssh.sh wifi on).
 SSH_WIFI=${SSH_WIFI:-/var/local/usb-ssh/wifi}
 WIFI_DISABLE=${WIFI_DISABLE:-$DIR/scripts/wifi-disable.sh}
+WIFI_ENABLE=${WIFI_ENABLE:-$DIR/scripts/wifi-enable.sh}
+# There while Wi-Fi is off because the Kindle went to sleep: it comes back on at the wake-up.
+WIFI_SLEPT=${WIFI_SLEPT:-/tmp/power-watch-wifi-slept}
 # There while the USB cable carries SSH or the drive (usb-ssh.sh hold_awake): no suspend.
 SUSPEND_HOLD=${SUSPEND_HOLD:-/tmp/usb-ssh-awake}
 SUSPEND_DEFER=${SUSPEND_DEFER:-300}
@@ -163,11 +167,21 @@ events() {
 		case "$name" in
 			goingToScreenSaver)
 				log sleep
-				[ "$(conf WIFI_OFF_ON_SLEEP 1)" = 1 ] && wifi_off sleep
+				if [ "$(conf WIFI_OFF_ON_SLEEP 1)" = 1 ] && wifi_on && wifi_off sleep ; then
+					: > "$WIFI_SLEPT"
+				fi
 				DEFERRED=0
 				;;
 			outOfScreenSaver)
 				log wake
+				# Wi-Fi was on when the Kindle went to sleep: on again now, not when something
+				# first needs it (the feeds, an update check: they waited for it, 2026-12-15).
+				# In the background: wifid takes a while, the events don't wait for it.
+				if [ -e "$WIFI_SLEPT" ] ; then
+					rm -f "$WIFI_SLEPT"
+					note "Wi-Fi on (wake)"
+					sh "$WIFI_ENABLE" > /dev/null 2>&1 &
+				fi
 				;;
 			readyToSuspend)
 				# powerd sends it again and again (counting down) until it suspends; once

@@ -167,6 +167,8 @@ pub enum Action {
     /// An article opened elsewhere (Search): read, in Home's store (one store, not two that
     /// save over each other).
     ArticleRead(String),
+    /// Wi-Fi is on (the Kindle was started or woken): the feeds, if the last fetch is old.
+    FeedsCheck,
 }
 
 /// Feeds are fetched again when the tab is opened after this long, in seconds.
@@ -2119,8 +2121,6 @@ impl Home {
     }
 }
 
-/// Where the cover of `info` is cached; made in the background if it isn't there yet
-/// (`Event::RefreshBookPreview` once it is).
 /// The icon pack's drawing a layout's file names (`art = "reading"`).
 fn art_slot(name: &str) -> Option<&'static str> {
     [art::BANNER, art::READING, art::INSIGHTS, art::SUGGESTIONS, art::CORNER].into_iter().find(|s| *s == name)
@@ -2146,6 +2146,8 @@ fn shortcut_tile(name: &str) -> Option<Tile> {
     Some(Tile { icon, label, sub: None, to })
 }
 
+/// Where the cover of `info` is cached; made in the background if it isn't there yet
+/// (`Event::RefreshBookPreview` once it is).
 pub(crate) fn book_cover(info: &Info, hub: &Hub, context: &Context) -> PathBuf {
     let cover = cover_path(context, &info.file.path);
     if !cover.exists() {
@@ -2344,7 +2346,8 @@ impl View for Home {
                     Action::FeedsDone { failed, total, error } => {
                         self.feeds_fetching = false;
                         let now = chrono::Utc::now().timestamp();
-                        self.feeds_last_fetch = Some(now);
+                        // Nothing came (Wi-Fi not quite back after a wake): try again in a minute.
+                        self.feeds_last_fetch = Some(if *failed == *total { now - FEEDS_MAX_AGE + 60 } else { now });
                         self.feed_store().save_items();
                         let status = if *failed == *total { "Offline".to_string() } else { updated_label(now, &context.settings.time_format) };
                         self.feeds_status = status;
@@ -2365,6 +2368,9 @@ impl View for Home {
                         if self.mode == Mode::Feeds {
                             self.refresh_feeds(false, rq);
                         }
+                    },
+                    Action::FeedsCheck => if context.online {
+                        self.fetch_feeds_if_stale(hub, rq, context);
                     },
                     Action::FeedThumbs => {
                         if let Some(index) = self.feeds_panel_index() {

@@ -11,6 +11,14 @@ rm -f apps/browser.sh
 # Plato's JSON keyboard layouts (the keyboard is ui::kbd now).
 rm -rf keyboard-layouts
 
+# The boot starter (/mnt/us/emergency.sh, run by the jailbreak's kmc at framework_ready): an older
+# one started Titos again each time the Amazon UI came back. Only replaced when it's Titos'
+# (it names titos.sh) and differs: a user's own emergency.sh is left alone.
+if [ -f scripts/emergency.sh ] && [ -f /mnt/us/emergency.sh ] && grep -q 'titos/titos.sh' /mnt/us/emergency.sh \
+		&& ! cmp -s scripts/emergency.sh /mnt/us/emergency.sh ; then
+	cp scripts/emergency.sh /mnt/us/emergency.sh.new && mv /mnt/us/emergency.sh.new /mnt/us/emergency.sh
+fi
+
 # The apps an update brought (deploy/titos-release.sh): what deploy/app-deploy.sh does for each
 # from the computer, from their contrib/app.conf copied to scripts/app-conf/<app>.conf. Titos'
 # Applications menu entries (TITOS_APP) came in apps/ already.
