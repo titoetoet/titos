@@ -55,10 +55,11 @@ Một thư mục (đọc `index.json` trong đó) hoặc URL của chính file i
 
 ## Chữ ký
 
-`deploy/titos-extras.pub` được nhúng vào Settings lúc build. **Khi file chưa có khóa** (như bây
-giờ), catalog được nhận như tải qua HTTPS, sha256 từng gói vẫn được kiểm tra. **Khi có khóa**
-(`tools/setup-signing.sh` trong titos-extras), catalog phải có `index.json.minisig` hợp lệ với
-trusted comment bắt đầu bằng `titos-extras catalog`, không thì bị từ chối. Khóa này khác khóa
+`deploy/titos-extras.pub` (định dạng của minisign: dòng chú thích rồi dòng khóa) được nhúng vào
+Settings lúc build. Catalog phải có `index.json.minisig` hợp lệ với trusted comment bắt đầu bằng
+`titos-extras catalog`, không thì bị từ chối. Action của titos-extras ký bằng secret
+`MINISIGN_SECRET_KEY` (đặt từ 2026-12-15). Nếu file `.pub` để trống khóa, catalog được nhận như
+tải qua HTTPS, sha256 từng gói vẫn được kiểm tra. Khóa này khác khóa
 cập nhật hệ thống (`titos-update.pub`): lộ khóa extras cũng không cài được code lên máy.
 
 ## Chưa làm
@@ -68,4 +69,4 @@ cập nhật hệ thống (`titos-update.pub`): lộ khóa extras cũng không c
   có thể thêm themes mà không làm hỏng các bản Titos cũ.
 - Ảnh xem trước (preview) trong danh sách.
 - Thanh tiến độ khi tải (gói hiện chỉ vài MB).
-- Chưa thử trên Kindle thật: mới thử trên giả lập với catalog phục vụ từ máy (tải, cập nhật 1.0.0 → 1.1.0, trang Downloads).
+- Chưa thử trên Kindle thật. Trên giả lập: catalog phục vụ từ máy (tải, cập nhật 1.0.0 → 1.1.0, trang Downloads) và catalog thật trên GitHub, có ký (tải Wibu).
