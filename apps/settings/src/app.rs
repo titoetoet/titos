@@ -1235,7 +1235,10 @@ impl SettingsApp {
                 return;
             },
         };
-        let missing = theme.requires.iter().any(|r| self.data.installed.get(r).is_none());
+        // Needed and not here: neither downloaded nor copied by hand.
+        let catalog = self.data.catalog.as_ref();
+        let missing = theme.requires.iter().any(|r| self.data.installed.get(r).is_none()
+            && !catalog.and_then(|c| c.get(r)).is_some_and(|p| extras::on_kindle(&places, p.kind, r)));
         if missing && self.data.catalog.as_ref().is_some_and(|c| c.get(id).is_some()) {
             self.data.apply_after = Some(id.to_string());
             self.install_extra(id.to_string(), hub);

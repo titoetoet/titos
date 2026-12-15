@@ -674,6 +674,13 @@ fn parse_theme(text: &str, root: &Path) -> Result<Theme, String> {
     Ok(t)
 }
 
+/// A pack's folder that's there without having been downloaded here (an icon pack or a font
+/// copied by hand): a theme that needs it uses it.
+pub fn on_kindle(places: &Places, kind: ExtraKind, id: &str) -> bool {
+    matches!(kind, ExtraKind::Icons | ExtraKind::Fonts)
+        && fs::read_dir(places.root(kind, id)).is_ok_and(|mut d| d.next().is_some())
+}
+
 /// Installs `pack`, then, for a theme, the packs it needs that aren't here or have another
 /// version in `catalog`. Returns the names of the packs it needed and couldn't get.
 pub fn install_with_requires(places: &Places, catalog: &[Pack], pack: &Pack) -> Result<Vec<String>, String> {
@@ -687,6 +694,8 @@ pub fn install_with_requires(places: &Places, catalog: &[Pack], pack: &Pack) -> 
         let registry = Registry::load(places);
         match catalog.iter().find(|p| &p.id == id && p.kind != ExtraKind::Themes) {
             Some(p) if status(&registry, p) == Status::Installed => (),
+            // Copied to the Kindle by hand (docs once said to): that one is used, as it is.
+            Some(p) if registry.get(id).is_none() && on_kindle(places, p.kind, id) => (),
             Some(p) => if let Err(e) = install(places, p) {
                 missing.push(format!("{} ({})", p.name, e));
             },
@@ -863,6 +872,17 @@ dark-mode = false
         assert!(parse_theme("[settings]\nhome-picture = \"sleep/x.png\"", root).is_err());
         assert!(parse_theme("[settings]\nicons = \"a/b\"", root).is_err());
         assert!(parse_theme("[settings]\nicons = \"default\"\nfuture = 1", root).is_ok());
+    }
+
+    #[test]
+    fn sees_an_icon_pack_copied_by_hand() {
+        let p = places("byhand");
+        // The user's own wibu, with a file the catalog's hasn't: kept, and enough for the theme.
+        fs::create_dir_all(p.icons.join("wibu")).unwrap();
+        fs::write(p.icons.join("wibu/ui-extra.svg"), b"mine").unwrap();
+        assert!(on_kindle(&p, ExtraKind::Icons, "wibu"));
+        assert!(!on_kindle(&p, ExtraKind::Icons, "cats"));
+        assert_eq!(fs::read(p.icons.join("wibu/ui-extra.svg")).unwrap(), b"mine");
     }
 
     #[test]
