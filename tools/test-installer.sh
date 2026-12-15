@@ -1,0 +1,173 @@
+#! /bin/sh
+# Host test of the installer (system/install/installer.sh, inside the built Titos.sh) and of
+# scripts/autostart.sh, without a Kindle: a fake release served over HTTP on 127.0.0.1, and
+# /var/local, /mnt/us, /proc/usid moved into a temporary folder (installer.sh's TITOS_*).
+#   tools/test-installer.sh        (mise run installer:test)
+set -e
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/titos-installer-test.XXXXXX")
+SERVER=
+trap '[ -n "$SERVER" ] && kill $SERVER 2> /dev/null; rm -rf "$WORK"' EXIT
+FAILED=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1"; FAILED=1; }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+sh "$ROOT/deploy/installer-build.sh" "$WORK/site" > /dev/null
+INSTALLER=$WORK/installer.sh
+cp "$ROOT/system/install/installer.sh" "$INSTALLER"
+
+# ------------------------------------------------------------------ Titos.sh, as sh_integration uses it
+
+# Sourced (as the hooks are): nothing runs by itself, and the installer it writes is installer.sh.
+out=$(cd "$WORK" && sh -c '. ./site/Titos.sh; type on_install on_run on_remove' 2>&1)
+check "Titos.sh sourced: defines the three hooks" 'echo "$out" | grep -q "on_remove is a"'
+(cd "$WORK" && TMPDIR=$WORK sh -c '. ./site/Titos.sh; titos_installer') > "$WORK/extracted.sh"
+check "Titos.sh carries installer.sh unchanged" 'cmp -s "$WORK/extracted.sh" "$INSTALLER"'
+
+# ------------------------------------------------------------------ a fake release
+
+REL=$WORK/release
+PKGSRC=$WORK/pkg
+mkdir -p "$PKGSRC/titos/scripts" "$PKGSRC/titos/apps" "$PKGSRC/settings" "$REL"
+echo "0.9.0 4242 abc1234" > "$PKGSRC/titos/VERSION"
+printf '#! /bin/sh\necho titos\n' > "$PKGSRC/titos/titos"
+chmod +x "$PKGSRC/titos/titos"
+echo 'echo loop' > "$PKGSRC/titos/titos.sh"
+echo 'echo settings' > "$PKGSRC/titos/apps/settings.sh"
+printf '#! /bin/sh\n' > "$PKGSRC/settings/settings"
+cp "$ROOT/deploy/kindle-install.sh" "$ROOT/system/scripts/post-update.sh" "$ROOT/system/scripts/kindle-setup.sh" \
+	"$ROOT/system/scripts/autostart.sh" "$PKGSRC/titos/scripts/"
+mkdir -p "$PKGSRC/titos/scripts/kindle/progress"
+cp "$ROOT/system/custom-mode.sh" "$ROOT/system/kaf-holder.lua" "$ROOT/system/progress.sh" "$ROOT/system/kpm-app.sh" \
+	"$ROOT/system/upstart/titos.conf" "$PKGSRC/titos/scripts/kindle/"
+cp "$ROOT/system/progress/layout.sh" "$PKGSRC/titos/scripts/kindle/progress/"
+cp "$ROOT/system/emergency.sh" "$PKGSRC/titos/scripts/kindle/titos-autostart.sh"
+cp "$ROOT/system/applications/titos.sh" "$PKGSRC/titos/scripts/kindle/titos-launcher.sh"
+tar -C "$PKGSRC" -czf "$REL/titos-0.9.0-b4242-oasis3.tar.gz" titos settings
+SIZE=$(stat -c %s "$REL/titos-0.9.0-b4242-oasis3.tar.gz")
+SHA=$(sha256sum "$REL/titos-0.9.0-b4242-oasis3.tar.gz" | cut -d ' ' -f 1)
+manifest() {
+	cat > "$REL/latest.json" <<- EOF
+	{
+	  "version": "0.9.0",
+	  "build": 4242,
+	  "notes": "Test.",
+	  "min_build": 0,
+	  "packages": {
+	    "oasis2": {
+	      "url": "titos-0.9.0-b4242-oasis2.tar.gz",
+	      "size": 1,
+	      "sha256": "00",
+	      "minisig": "titos-0.9.0-b4242-oasis2.tar.gz.minisig",
+	      "unpacked": 1
+	    },
+	    "oasis3": {
+	      "url": "titos-0.9.0-b4242-oasis3.tar.gz",
+	      "size": $SIZE,
+	      "sha256": "$1",
+	      "minisig": "titos-0.9.0-b4242-oasis3.tar.gz.minisig",
+	      "unpacked": 100
+	    }
+	  }
+	}
+	EOF
+}
+manifest "$SHA"
+
+PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+python3 -I -m http.server "$PORT" --bind 127.0.0.1 --directory "$REL" > /dev/null 2>&1 &
+SERVER=$!
+i=0
+until curl -fs -o /dev/null "http://127.0.0.1:$PORT/latest.json"; do
+	i=$((i + 1)); [ $i -lt 50 ] || { echo "The test server didn't start." >&2; exit 1; }; sleep 0.1
+done
+
+# One Kindle: /var/local, /mnt/us, /proc/usid. $1: a serial number.
+kindle() {
+	K=$WORK/kindle
+	rm -rf "$K"
+	mkdir -p "$K/local" "$K/us/documents" "$K/state"
+	echo "$1" > "$K/usid"
+	export TITOS_RELEASES="http://127.0.0.1:$PORT/" TITOS_LOCAL=$K/local TITOS_USERSTORE=$K/us TITOS_USID=$K/usid \
+		TITOS_STATE=$K/state TITOS_HANDOFF_FILE=$K/handoff.json TITOS_QUIET=1 TITOS_NO_START=1 \
+		TITOS_EMERGENCY=$K/us/emergency.sh TITOS_AUTOSTART=$K/us/custom/titos-autostart.sh TITOS_UPSTART=$K/upstart-titos.conf
+}
+
+# ------------------------------------------------------------------ install
+
+kindle G000WP0000000000
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Oasis 3: Titos installed" '[ -x "$K/local/titos/titos" ] && [ -f "$K/local/titos/VERSION" ]'
+check "Oasis 3: the apps beside it" '[ -f "$K/local/settings/settings" ]'
+check "Oasis 3: /mnt/us/custom set up" '[ -f "$K/us/custom/custom-mode.sh" ] && [ -f "$K/us/custom/titos-autostart.sh" ] && [ -f "$K/us/custom/progress/layout.sh" ]'
+check "Oasis 3: the welcome question next" '[ -f "$K/local/titos/.welcome" ] && grep -q settings "$K/handoff.json"'
+check "Oasis 3: not opening at startup before it's asked" '! [ -e "$K/us/emergency.sh" ]'
+check "Oasis 3: nothing left behind" '! [ -e "$K/local/.titos-install" ] && ! [ -e "$K/us/.titos-install" ] && ! [ -e "$K/state/titos-installer.lock" ]'
+check "Oasis 3: no error in the Library" '! [ -e "$K/us/documents/Titos install - error.txt" ]'
+
+# Again (the Library indexed Titos.sh again): nothing downloaded, nothing changed.
+touch "$K/local/titos/mark"
+kill -STOP $SERVER
+TITOS_QUIET=1 sh "$INSTALLER" install > /dev/null 2>&1
+kill -CONT $SERVER
+check "Installed already: left as it is" '[ -f "$K/local/titos/mark" ] && ! [ -e "$K/us/documents/Titos install - error.txt" ]'
+
+kindle G000LP0000000000
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Oasis 2: its package (missing here) not found, nothing installed" '! [ -e "$K/local/titos" ] && grep -q "stopped" "$K/us/documents/Titos install - error.txt"'
+
+kindle B0000000000000000
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Another Kindle: refused, nothing installed" '! [ -e "$K/local/titos" ] && grep -q "isn.t one Titos runs on" "$K/us/documents/Titos install - error.txt"'
+
+manifest 0000000000000000000000000000000000000000000000000000000000000000
+kindle G000WP0000000000
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Damaged download: refused, nothing installed" '! [ -e "$K/local/titos" ] && ! [ -e "$K/local/settings" ] && grep -q "damaged" "$K/us/documents/Titos install - error.txt"'
+manifest "$SHA"
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Tried again: installed, the error gone" '[ -x "$K/local/titos/titos" ] && ! [ -e "$K/us/documents/Titos install - error.txt" ]'
+
+# ------------------------------------------------------------------ autostart.sh
+
+AS=$K/local/titos/scripts/autostart.sh
+sh "$AS" on > /dev/null
+check "autostart on: emergency.sh calls titos-autostart.sh" 'grep -q "titos-autostart.sh" "$K/us/emergency.sh" && sh "$AS" status > /dev/null'
+sh "$AS" on > /dev/null
+check "autostart on twice: one block" '[ "$(grep -c "titos-autostart.sh" "$K/us/emergency.sh")" = 1 ]'
+sh "$AS" off > /dev/null
+check "autostart off: Titos' emergency.sh gone" '! [ -e "$K/us/emergency.sh" ] && ! sh "$AS" status > /dev/null'
+
+printf '#!/bin/sh\necho theirs\nexit 0\n' > "$K/us/emergency.sh"
+sh "$AS" on > /dev/null
+check "someone else's emergency.sh: the block goes before their exit" '[ "$(sed -n 2p "$K/us/emergency.sh")" = "# >>> titos autostart (Settings > This Kindle > Open at startup)" ] && grep -q "echo theirs" "$K/us/emergency.sh"'
+sh "$AS" off > /dev/null
+check "someone else's emergency.sh: theirs again, as it was" '[ "$(cat "$K/us/emergency.sh")" = "$(printf "#!/bin/sh\necho theirs\nexit 0")" ]'
+
+cp "$ROOT/system/emergency.sh" "$K/us/emergency.sh"
+check "Titos' older emergency.sh counts as on" 'sh "$AS" status > /dev/null'
+sh "$AS" on > /dev/null
+check "Titos' older emergency.sh: replaced by the block" '! grep -q titos-autostarted "$K/us/emergency.sh" && grep -q "titos autostart" "$K/us/emergency.sh"'
+cp "$ROOT/system/emergency.sh" "$K/us/emergency.sh"
+sh "$AS" off > /dev/null
+check "Titos' older emergency.sh: off takes it away" '! [ -e "$K/us/emergency.sh" ]'
+
+echo G00346000000000 > "$K/usid"
+sh "$AS" on > /dev/null
+check "Paperwhite 12: an upstart job, not emergency.sh" '[ -f "$K/upstart-titos.conf" ] && ! [ -e "$K/us/emergency.sh" ] && sh "$AS" status > /dev/null'
+sh "$AS" off > /dev/null
+check "Paperwhite 12: off takes the job away" '! [ -e "$K/upstart-titos.conf" ]'
+echo G000WP0000000000 > "$K/usid"
+
+# ------------------------------------------------------------------ remove (on_remove)
+
+sh "$AS" on > /dev/null
+cp "$WORK/site/Titos.sh" "$K/us/documents/Titos(1).sh"
+sh "$INSTALLER" remove
+check "One copy of Titos.sh deleted, another left: still opens at startup" 'sh "$AS" status > /dev/null'
+rm -f "$K/us/documents/Titos(1).sh"
+sh "$INSTALLER" remove
+check "Titos.sh deleted from the Library: no longer opens at startup" '! sh "$AS" status > /dev/null && [ -x "$K/local/titos/titos" ]'
+
+[ $FAILED = 0 ] && echo "All passed." || { echo "Some failed."; exit 1; }
