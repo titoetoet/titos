@@ -119,6 +119,8 @@ if [ "$KEEP_LIGHT" = 1 ] ; then
 	fi
 fi
 
+# Run again after the USB drive mode (below), as the app asked by quitting for it.
+while : ; do
 @PRESTART@
 echo "--- start $(date)" >> info.log
 LIBC_FATAL_STDERR_=1 ./@ID@ "$@" >> info.log 2>&1
@@ -137,9 +139,9 @@ for pid in $(pidof lipc-wait-event) ; do
 done
 sync
 
-# /mnt/us went to the PC (the app quit for it, `Userstore::Restart`): wait for it before
-# starting anything that reads it.
-if [ -e /tmp/@ID@_userstore ] ; then
+# /mnt/us went to the PC (the app quit for it, `Userstore::Restart`): wait for it, then start
+# @NAME@ again, where it was (it used to go back to Titos or the Amazon UI instead).
+[ -e /tmp/@ID@_userstore ] || break
 	rm -f /tmp/@ID@_userstore
 	# Titos' script says so on the screen, and a tap switches the cable back to SSH.
 	if [ -f "$USB_SSH" ] ; then
@@ -148,7 +150,7 @@ if [ -e /tmp/@ID@_userstore ] ; then
 		command -v eips > /dev/null 2>&1 && { eips -c ; eips 2 2 "USB drive mode: eject the Kindle on the PC." ; } > /dev/null 2>&1
 	fi
 	while ! userstore_ready ; do sleep 2 ; done
-fi
+done
 
 if [ "$RETURN_TO" = caller ] ; then
 	exit 0

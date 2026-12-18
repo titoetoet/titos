@@ -70,8 +70,14 @@ fn rotation_allowed(lock: Option<&str>, n: i8, landscape: bool) -> bool {
     }
 }
 
+/// Whether an app (`landscape`: it turns to landscape too) follows the device to rotation
+/// `n`, with Titos' `rotation-lock`. For the apps with a main loop of their own.
+pub fn may_turn(n: i8, landscape: bool) -> bool {
+    (0..4).contains(&n) && rotation_allowed(rotation_lock().as_deref(), n, landscape)
+}
+
 /// Turns the screen to rotation `n` and tells the app its new size.
-fn turn<A: App>(app: &mut A, n: i8, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) -> Result<(), Error> {
+pub fn turn<A: App>(app: &mut A, n: i8, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) -> Result<(), Error> {
     let dims = context.fb.set_rotation(n)?;
     let resized = dims != context.display.dims;
     context.display.rotation = n;
@@ -85,7 +91,7 @@ fn turn<A: App>(app: &mut A, n: i8, hub: &Hub, rq: &mut RenderQueue, context: &m
 
 /// The rotation an app starts in: Titos' (it leaves the framebuffer as it was), if that's
 /// upside down; landscape (a book read sideways) gives upright portrait.
-fn start_rotation(current: i8) -> i8 {
+pub fn start_rotation(current: i8) -> i8 {
     if current == 2 { 2 } else { 0 }
 }
 

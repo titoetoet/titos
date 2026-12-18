@@ -26,7 +26,7 @@ use ui::battery::{Battery, FakeBattery, KindleBattery};
 use ui::context::Context;
 use ui::framebuffer::{Framebuffer, KindleFramebuffer, UpdateMode};
 use ui::gesture::gesture_events;
-use ui::input::{device_events, raw_events, DeviceEvent};
+use ui::input::{device_events, display_rotate_event, raw_events, DeviceEvent};
 use ui::kindle;
 use ui::view::{process_render_queue, wait_for_all, Bus, Event, Hub, RenderData, RenderQueue, View};
 use std::path::PathBuf;
@@ -89,10 +89,10 @@ pub fn main() -> Result<(), Error> {
     let termination = kindle::termination_events();
 
     let mut fb = Box::new(KindleFramebuffer::new(FB_DEVICE).context("can't create framebuffer")?) as Box<dyn Framebuffer>;
-    // Amazon's window manager turns the framebuffer when the device is turned over
-    // (custom-mode.sh pauses it now): Audiobooks is drawn upright.
-    if fb.rotation() != 0 {
-        fb.set_rotation(0).context("can't set the rotation")?;
+    // Portrait, upright or upside down as Titos was, like the other apps (`ui::app`).
+    let rotation = app::start_rotation(fb.rotation());
+    if fb.rotation() != rotation {
+        fb.set_rotation(rotation).context("can't set the rotation")?;
     }
     let data = std::env::var_os("AUDIOBOOKS_DATA").map_or_else(|| PathBuf::from("."), PathBuf::from);
     let root = std::env::var_os("AUDIOBOOKS_ROOT").map_or_else(|| PathBuf::from("/mnt/us"), PathBuf::from);
@@ -116,7 +116,11 @@ pub fn main() -> Result<(), Error> {
     let mut paths = Vec::new();
     paths.extend(inputs.touch);
     paths.extend(inputs.buttons);
-    let (_raw_sender, raw_receiver) = raw_events(paths);
+    let (raw_sender, raw_receiver) = raw_events(paths);
+    // Turned upside down, the screen follows (`RotateScreen` below), as in the other apps.
+    if let Some(path) = inputs.accelerometer {
+        kindle::accelerometer_events(path, raw_sender.clone());
+    }
     let touch_screen = gesture_events(device_events(raw_receiver, context.display, context.button_scheme));
     let system = kindle::system_events();
     println!("[{:7.1} ms] input and system event threads", ms(start));
@@ -161,6 +165,8 @@ pub fn main() -> Result<(), Error> {
     // When powerd was last asked whether the Kindle is really asleep (a touch on the sleep
     // screen): `outOfScreenSaver` can be missed over a long sleep (as in `ui::app`).
     let mut wake_check: Option<Instant> = None;
+    // The way the device was last turned while asleep: the screen follows on wake-up.
+    let mut turned: Option<i8> = None;
     let mut background = false;
     println!("Audiobooks is running, library in {}.", data.display());
 
@@ -175,8 +181,15 @@ pub fn main() -> Result<(), Error> {
             background = false;
             ui::input::pause_input(false);
             app.set_background(false);
-            if let Err(e) = context.fb.set_rotation(0) {
-                eprintln!("Can't set the rotation: {:#}.", e);
+            // Upright, or upside down as Titos left it; never landscape.
+            let n = app::start_rotation(context.fb.rotation());
+            match context.fb.set_rotation(n) {
+                Ok(dims) => {
+                    context.display.rotation = n;
+                    context.display.dims = dims;
+                    raw_sender.send(display_rotate_event(n)).ok();
+                },
+                Err(e) => eprintln!("Can't set the rotation: {:#}.", e),
             }
             tx.send(Event::ClockTick).ok();
             rq = RenderQueue::new();
@@ -199,6 +212,18 @@ pub fn main() -> Result<(), Error> {
             },
             Event::Gesture(_) | Event::Back | Event::Notify(_) if background => (),
             Event::Device(DeviceEvent::Finger { .. } | DeviceEvent::Button { .. }) if background => (),
+            // Titos has the screen: it turns it.
+            Event::Device(DeviceEvent::RotateScreen(_)) if background => (),
+            Event::Device(DeviceEvent::RotateScreen(n)) if asleep => turned = Some(n),
+            Event::Device(DeviceEvent::RotateScreen(n)) => {
+                if n != context.display.rotation && app::may_turn(n, app.might_rotate()) {
+                    wait_for_all(&mut updating, &mut context);
+                    match app::turn(&mut app, n, &tx, &mut rq, &mut context) {
+                        Ok(()) => { raw_sender.send(display_rotate_event(n)).ok(); },
+                        Err(e) => eprintln!("Can't turn the screen: {:#}.", e),
+                    }
+                }
+            },
             // The minute, in the background: the sleep timer and the pause limit, but not the
             // calendar's reminders (`dispatch`), which Titos, in front, shows: taken here,
             // they'd be lost with the hidden screen.
@@ -218,6 +243,9 @@ pub fn main() -> Result<(), Error> {
             Event::Device(DeviceEvent::ScreenSaverOff) if !asleep => (),
             Event::Device(DeviceEvent::ScreenSaverOff) => {
                 asleep = false;
+                if let Some(n) = turned.take() {
+                    tx.send(Event::Device(DeviceEvent::RotateScreen(n))).ok();
+                }
                 rq.add(RenderData::new(app.id(), *app.rect(), UpdateMode::Full));
             },
             // `/mnt/us` is about to go to the PC: save and quit.

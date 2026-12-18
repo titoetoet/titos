@@ -2729,14 +2729,20 @@ impl View for Home {
     }
 
     fn resize(&mut self, rect: Rectangle, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        // Drop the overlays: they're positioned for the previous geometry.
-        self.children.truncate(self.base_len);
+        // Drop the overlays: they're positioned for the previous geometry. Not the messages: a
+        // reminder stays until tapped, and comes only once.
+        let notifications: Vec<Box<dyn View>> = self.children.split_off(self.base_len.min(self.children.len()))
+                                                    .into_iter().filter(|c| c.is::<Notification>()).collect();
         if self.focus.is_some() {
             context.kb_rect = Rectangle::default();
             self.focus = None;
         }
         self.rect = rect;
         self.rebuild(hub, rq, context);
+        for mut notif in notifications {
+            notif.resize(rect, hub, rq, context);
+            self.children.push(notif);
+        }
         rq.add(RenderData::new(self.id, self.rect, UpdateMode::Full));
     }
 
