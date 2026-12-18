@@ -118,9 +118,6 @@ power-off-screen = "logo:"
 # below `battery-power-off`.
 battery-warning = 10.0
 battery-power-off = 3.0
-# The "clock:" sleep screen is drawn again every this many minutes (1 to 60), each time waking
-# the Kindle up: every minute empties the battery in a day or two.
-clock-every = 15
 
 [home]
 # Possible values: "classic", "dashboard", "wibu".

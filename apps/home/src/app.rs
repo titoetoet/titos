@@ -497,18 +497,16 @@ pub fn run() -> Result<(), Error> {
                         asleep = true;
                         wake_check = None;
                     },
-                    // The desk clock (`clock:` sleep screen): wake up at its next update
-                    // (`rest.clock-every` minutes) to redraw it. Otherwise `powerd` sleeps
-                    // until the power button.
+                    // The desk clock (`clock:` sleep screen): wake up at midnight to show the
+                    // new day. Otherwise `powerd` sleeps until the power button.
                     DeviceEvent::ReadyToSuspend(delay) => {
-                        let every = locate::<Intermission>(view.as_ref())
+                        let clock = locate::<Intermission>(view.as_ref())
                             .and_then(|index| view.child(index).downcast_ref::<Intermission>())
-                            .and_then(Intermission::clock_wakeup_every);
-                        if let Some(every) = every {
+                            .is_some_and(Intermission::wakes_at_midnight);
+                        if clock {
                             let now = Local::now();
                             let of_day = now.num_seconds_from_midnight() as f64 + now.nanosecond() as f64 / 1e9;
-                            let until = kindle::until_next_update(of_day, every);
-                            kindle::set_rtc_wakeup(kindle::minute_wakeup(until, delay));
+                            kindle::set_rtc_wakeup(kindle::minute_wakeup(86_400.0 - of_day, delay));
                         }
                     },
                     // The thread sending `ClockTick` sleeps on a clock that stops while the

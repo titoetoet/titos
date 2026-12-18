@@ -97,8 +97,6 @@ const CACHES: &[&str] = &[
 ];
 
 const SLEEP_CHOICES: &[u32] = &[2, 5, 10, 15, 30, 60];
-/// The desk clock's update intervals, in minutes (Titos' `rest.clock-every`, `DESK_CLOCK_EVERY`).
-const CLOCK_EVERY_CHOICES: [u32; 4] = [1, 5, 15, 30];
 /// Titos' home layouts (`home.layout`): key, name, what it shows.
 const LAYOUTS: &[(&str, &str, &str)] = ui::home_layout::BUILT_IN;
 /// The height of a layout's sketch in the preview.
@@ -340,7 +338,6 @@ enum Action {
     ToggleWifiSleep,
     Backup,
     SetWallpaper(bool, String),
-    SetClockEvery(u32),
     SleepNow,
     // Uses a layout, downloading it first when it isn't here.
     UseLayout(String),
@@ -1587,10 +1584,7 @@ impl SettingsApp {
                 self.conf.set_wallpaper(deep, &value);
                 self.refresh_body(rq);
             },
-            Action::SetClockEvery(minutes) => {
-                self.conf.set_clock_every(minutes);
-                self.refresh_body(rq);
-            },
+
             Action::SleepNow => {
                 self.save_conf(hub);
                 sys::sleep_now();
@@ -2198,7 +2192,7 @@ fn battery_state(b: &Battery) -> String {
 const SMART_SLEEP_SCREENS: [(&str, &str, &str); 3] = [
     ("cover-banner:", "Book cover with progress", "The cover, with % read, time left and your streak"),
     ("highlight:", "Random highlight", "A passage you highlighted, from any book"),
-    ("clock:", "Desk clock", "Time, calendar, today's goal and pinned notes"),
+    ("clock:", "Desk clock", "The day, calendar, today's goal and pinned notes"),
 ];
 
 /// "logo:", "cover:" and the like, rather than a picture's path.

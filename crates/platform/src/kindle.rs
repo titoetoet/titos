@@ -360,15 +360,6 @@ pub fn set_rtc_wakeup(seconds: u32) {
          .map_err(|e| eprintln!("Can't set the RTC wakeup: {:#}.", e)).ok();
 }
 
-/// Seconds from `of_day` (seconds since midnight) to the next minute of the day that is a
-/// multiple of `every` minutes: the desk clock's next update.
-pub fn until_next_update(of_day: f64, every: u32) -> f64 {
-    let step = every.max(1) as f64 * 60.0;
-    let next = ((of_day / step).floor() + 1.0) * step;
-    // Midnight: the clock redraws its calendar then.
-    next.min(86_400.0) - of_day
-}
-
 /// Seconds from now to a minute boundary the alarm can't miss: `until_minute` is the time to the
 /// next one, `delay` what powerd said it waits before suspending (`readyToSuspend N`). An alarm
 /// due before the suspend (or right after it) would never ring, and the device would sleep until
@@ -612,19 +603,6 @@ mod tests {
         assert_eq!(minute_wakeup(16.0, None), 16);
         // A long grace period.
         assert_eq!(minute_wakeup(30.0, Some(25)), 90);
-    }
-
-    #[test]
-    fn update_wakeups() {
-        // Every minute: the next minute.
-        assert!((until_next_update(10.0 * 3600.0 + 15.5, 1) - 44.5).abs() < 1e-9);
-        // Every 15 minutes, at 10:07:30: 10:15.
-        assert!((until_next_update(10.0 * 3600.0 + 7.0 * 60.0 + 30.0, 15) - 450.0).abs() < 1e-9);
-        // On the boundary: the next one.
-        assert!((until_next_update(10.0 * 3600.0 + 30.0 * 60.0, 30) - 1800.0).abs() < 1e-9);
-        // Every 7 minutes at 23:58: midnight, not 00:05.
-        assert!((until_next_update(23.0 * 3600.0 + 58.0 * 60.0, 7) - 120.0).abs() < 1e-9);
-        assert_eq!(minute_wakeup(until_next_update(36_000.0 + 895.0, 15), Some(5)), 65);
     }
 
     #[test]

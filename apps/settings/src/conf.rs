@@ -321,16 +321,6 @@ impl TitosConf {
         self.set(&["rest", sleep_screen_key(deep)], Value::String(value.to_string()));
     }
 
-    /// Minutes between two updates of the desk clock sleep screen (Titos' `rest.clock-every`,
-    /// 15 when unset): each one wakes the Kindle up.
-    pub fn clock_every(&self) -> u32 {
-        self.float(&["rest", "clock-every"]).map_or(15, |m| (m as u32).clamp(1, 60))
-    }
-
-    pub fn set_clock_every(&mut self, minutes: u32) {
-        self.set(&["rest", "clock-every"], Value::Integer(minutes as i64));
-    }
-
     /// The picture behind Titos' home screen (`home.picture`): "titos:" (Titos' drawings),
     /// "none:" or the path of an image.
     pub fn home_picture(&self) -> String {
