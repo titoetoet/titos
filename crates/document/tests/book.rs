@@ -272,9 +272,17 @@ fn render_a_book() {
     let mut book = book::open(&path).expect("can't open");
     let text_align = match std::env::var("ALIGN").as_deref() {
         Ok("justify") => document::config::TextAlign::Justify,
+        Ok("left") => document::config::TextAlign::Left,
         _ => document::config::DEFAULT_TEXT_ALIGN,
     };
-    book.set_layout(&LayoutConfig { width: 1264, height: 1680, dpi: 300, text_align, ..Default::default() });
+    // LINE_HEIGHT, FONT_SIZE, MARGIN, FONT: the reader's settings, to compare layouts.
+    let env = |k: &str| std::env::var(k).ok();
+    let mut cfg = LayoutConfig { width: 1264, height: 1680, dpi: 300, text_align, ..Default::default() };
+    if let Some(v) = env("LINE_HEIGHT").and_then(|v| v.parse().ok()) { cfg.line_height = v; }
+    if let Some(v) = env("FONT_SIZE").and_then(|v| v.parse().ok()) { cfg.font_size = v; }
+    if let Some(v) = env("MARGIN").and_then(|v| v.parse().ok()) { cfg.margin_width = v; }
+    if let Some(v) = env("FONT") { cfg.font_family = v; }
+    book.set_layout(&cfg);
     let mut page = book.page_at(0).unwrap();
     println!("first page after {} ms", started.elapsed().as_millis());
     for n in 0..std::env::var("PAGES").ok().and_then(|p| p.parse().ok()).unwrap_or(6) {

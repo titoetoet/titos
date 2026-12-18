@@ -75,25 +75,18 @@ Tap the library label to bring up the library menu.
 
 ## Viewer
 
-The screen is divided into nine regions:
+Taps on the page, as on a Kindle (Settings → Reading → *Taps on the page* → *Like a Kindle*, the default):
 
-![Touch Regions](../artworks/touch_regions.svg)
+- the left quarter of the page: previous page (previous results page in search mode);
+- anywhere else: next page (next results page in search mode), with one thumb wherever it rests;
+- a band along the top or the bottom of the page (an eighth of its height): show the top and bottom bars;
+- with the bars shown, a tap on the page hides them and turns no page.
 
-Tap gestures by region:
+With *Three columns*, the page is cut in three columns, 1/5, 3/5 and 1/5 of its width: the left one goes back, the right one forward, the middle one shows or hides the bars, and two quick taps on a word select its sentence (on a picture, show it on the whole screen).
 
-- *WS* (West Strip):
-	- Normal Mode: previous page.
-	- Search Mode: previous results page.
-- *ES* (East Strip):
-	- Normal Mode: next page.
-	- Search Mode: next results page.
-- *CR* (Center Rectangle), *SS* (South Strip) and *NS* (North Strip): toggle the top and bottom bars.
-- *NWC* (North-West Corner): previous location.
-- *NEC* (North-East Corner): toggle bookmark.
-- *SWC* (South-West Corner): toggle the table of contents in normal mode, previous page in search mode.
-- *SEC* (South-East Corner): go to page in normal mode, next page in search mode.
+A link is followed wherever it's tapped. A hold on a picture shows it on the whole screen.
 
-Swipe west/east to go to the next/previous page.
+Swipe west/east to go to the next/previous page, slanted too (a thumb's swipe from the corner of the Kindle). A curved swipe stays a swipe: the arrow and corner gestures below are drawn with a sharp bend.
 
 Swipe north/south to scroll the page stream when the zoom mode is fit-to-width. If the scroll mode is set to *page*, the scrolling is limited to the current page.
 
@@ -125,9 +118,9 @@ Simultaneous swipe sequences:
 
 ### Text Selection
 
-Tap a word, in the middle of the page (its first and last lines included), to select it. To select more, tap another word: everything between the two is selected; a tap on a word further out (before or after) stretches the selection to it. Or tap and hold the first or last word, wait for the selection feedback, move your finger to the other end and lift it; to move an end of a selection, tap and hold it and slide. While text is selected, the top and bottom bars are hidden and a floating bar at the bottom of the screen (at its top when the selection is down there) offers *Look Up* (a single word: see *Dictionary* below), *Explain*, *Highlight*, *Note*, *To Notes*, *Search* and *Go To* (in a book with page names). A tap anywhere else, the selection included, drops it. Tapping a highlight opens its menu (remove it, add or edit its note).
+Hold a word to select it. To select more, tap another word: everything between the two is selected; a tap on a word further out (before or after) stretches the selection to it. Or tap and hold the first or last word, wait for the selection feedback, move your finger to the other end and lift it; to move an end of a selection, tap and hold it and slide. While text is selected, the top and bottom bars are hidden and a floating bar at the bottom of the screen (at its top when the selection is down there) offers *Look Up* (a single word: see *Dictionary* below), *Explain*, *Highlight*, *Note*, *To Notes*, *Search* and *Go To* (in a book with page names). A tap anywhere else, the selection included, drops it. Tapping a highlight opens its menu (remove it, add or edit its note).
 
-In the reader, the top and bottom bars are shown by a tap off the text (between paragraphs, in the margins of the middle column; on a web page, also in the top or bottom eighth of the page), and hidden by any tap or by turning the page with a swipe or a tap on its side.
+In the reader, the top and bottom bars are shown by a tap at the top or bottom of the page (with *Three columns*: in the middle column), and hidden by any tap on the page or by turning the page.
 
 ## Bottom bar
 

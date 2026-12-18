@@ -22,7 +22,7 @@ button-scheme = "natural"
 # "current" (stays as it is).
 # rotation-lock = "current"
 # At the end of a book. Possible values: "close", "notify".
-finished = "close"
+finished = "notify"
 # A thin line at the bottom of the page shows how far into the book it is.
 progress-line = false
 # Sliding a finger along the page's left edge sets the brightness, the right edge the warmth.
@@ -35,7 +35,7 @@ font-size = 11.0
 min-font-size = 5.5
 max-font-size = 28.0
 # Possible values: "left", "right", "center", "justify".
-text-align = "left"
+text-align = "justify"
 # The margins, and the smallest and largest offered, in millimeters.
 margin-width = 8
 min-margin-width = 0
@@ -75,6 +75,10 @@ corner-width = 0.4
 # A swipe into the bottom right corner. Possible values: "toggle-dithered",
 # "toggle-inverted".
 bottom-right-gesture = "toggle-dithered"
+# Where a tap turns the page. "kindle": the left quarter goes back, the rest of the page
+# forward, a band along the top and the bottom shows the bars. "columns": the left fifth
+# back, the right fifth forward, the middle the bars.
+tap-zones = "kindle"
 
 [light]
 on = true

@@ -11,6 +11,9 @@ use crate::device::CURRENT_DEVICE;
 use crate::geom::{Point, Vec2, Dir, DiagDir, Axis, nearest_segment_point, elbow};
 
 pub const TAP_JITTER_MM: f32 = 6.0;
+/// How far the bend of a stroke must stray from its chord, as a fraction of the chord
+/// (1/`ARROW_BEND`), for an arrow or a corner rather than a swipe.
+const ARROW_BEND: f32 = 3.0;
 pub const HOLD_JITTER_MM: f32 = 1.5;
 pub const HOLD_DELAY_SHORT: Duration = Duration::from_millis(666);
 pub const HOLD_DELAY_LONG: Duration = Duration::from_millis(1333);
@@ -386,7 +389,11 @@ fn interpret_segment(sp: &[Point], tap_jitter: f32) -> GestureEvent {
         };
         let np = p - n;
         let ds = np.length();
-        if ds > d / 5.0 {
+        // An arrow (or a corner) bends sharply: a "<" drawn on purpose strays from its chord
+        // by about half of it. A swipe made with a thumb curves too, a fifth of its chord or
+        // more when long: it must stay a swipe (in the reader, a curved page turn opened the
+        // search bar or jumped a chapter).
+        if ds > d / ARROW_BEND {
             let g = (np.x as f32 / np.y as f32).abs();
             if g < 0.5 || g > 2.0 {
                 GestureEvent::Arrow {
@@ -448,6 +455,33 @@ mod tests {
             E::Gesture(g) => Some(format!("{:?}", g).split(['(', ' ']).next().unwrap().to_string()),
             E::Device => None,
         }).collect()
+    }
+
+    // Points along a stroke from `a` to `b` whose middle strays `bend` (a fraction of the
+    // chord) to its side, as a thumb's arc does.
+    fn arc(a: Point, b: Point, bend: f32, n: usize) -> Vec<Point> {
+        let (dx, dy) = ((b.x - a.x) as f32, (b.y - a.y) as f32);
+        let len = (dx * dx + dy * dy).sqrt();
+        let (nx, ny) = (-dy / len, dx / len);
+        (0..=n).map(|i| {
+            let t = i as f32 / n as f32;
+            let off = 4.0 * t * (1.0 - t) * bend * len;
+            pt!((a.x as f32 + dx * t + nx * off).round() as i32, (a.y as f32 + dy * t + ny * off).round() as i32)
+        }).collect()
+    }
+
+    #[test]
+    fn curved_swipes_stay_swipes() {
+        let jitter = 50.0;
+        // A thumb's arc, a fifth and a quarter of the chord off: still a swipe to the left.
+        for bend in [0.2, 0.25] {
+            let g = interpret_segment(&arc(pt!(900, 800), pt!(300, 800), bend, 20), jitter);
+            assert!(matches!(g, GestureEvent::Swipe { dir: Dir::West, .. }), "{:?} at {}", g, bend);
+        }
+        // A "<" drawn on purpose stays an arrow.
+        let mut v: Vec<Point> = (0..=10).map(|i| pt!(600 - 30 * i, 400 + 30 * i)).collect();
+        v.extend((1..=10).map(|i| pt!(300 + 30 * i, 700 + 30 * i)));
+        assert!(matches!(interpret_segment(&v, jitter), GestureEvent::Arrow { dir: Dir::West, .. }));
     }
 
     #[test]

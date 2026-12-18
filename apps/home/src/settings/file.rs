@@ -14,7 +14,7 @@ use crate::frontlight::LightLevels;
 use crate::warmth_schedule::WarmthSchedule;
 use crate::night_schedule::NightSchedule;
 use super::{Settings, ButtonScheme, RotationLock, FinishedAction, BottomRightGestureAction, ButtonHoldSettings,
-            ParagraphBreakerSettings, RefreshRatePair, RefreshRateSettings, ReaderSettings, HomeSettings, HomeLayout,
+            ParagraphBreakerSettings, RefreshRatePair, TapZones, RefreshRateSettings, ReaderSettings, HomeSettings, HomeLayout,
             LibrarySettings, ImportSettings, BatterySettings, Intermissions, LightPreset};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +94,9 @@ pub struct Touch {
     pub corner_width: f32,
     /// A swipe into the bottom right corner: "toggle-dithered" or "toggle-inverted".
     pub bottom_right_gesture: BottomRightGestureAction,
+    /// Where taps turn pages: "kindle" (the left quarter back, the rest forward, the top and
+    /// bottom bands the bars) or "columns" (1/5 back, 3/5 the bars, 1/5 forward).
+    pub tap_zones: TapZones,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +205,7 @@ impl From<Settings> for TitosToml {
                     edge_width: r.strip_width,
                     corner_width: r.corner_width,
                     bottom_right_gesture: r.bottom_right_gesture,
+                    tap_zones: r.tap_zones,
                 },
             },
             light: Light {
@@ -288,6 +292,7 @@ impl From<TitosToml> for Settings {
                 progress_line: r.progress_line,
                 button_hold: r.button_hold,
                 edge_light: r.edge_light,
+                tap_zones: r.touch.tap_zones,
             },
             import: t.home.import,
             battery: BatterySettings { warn: t.rest.battery_warning, power_off: t.rest.battery_power_off },
