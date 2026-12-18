@@ -8,9 +8,11 @@
 //! - `highlight:` a passage highlighted somewhere in the library, picked at random, with
 //!   its book's title,
 //! - `clock:` a desk clock: the time, large, a month calendar, today's reading goal and the
-//!   notes pinned in Notes. Only the clock is redrawn, once a minute, with a partial
-//!   refresh: `app.rs` asks `powerd` to wake the device at the next minute
-//!   ([`Intermission::wants_minute_wakeup`]), and the minute tick redraws it.
+//!   notes pinned in Notes. Only the clock is redrawn, every `rest.clock-every` minutes (15
+//!   by default), with a partial refresh: `app.rs` asks `powerd` to wake the device then
+//!   ([`Intermission::clock_wakeup_every`]), and the minute tick redraws it. Each wake-up
+//!   costs battery: every minute, the Oasis 2's went in a day or two. It shows the time it
+//!   was drawn at, then 10:15, 10:30… (every 15 minutes).
 //! - anything else: the path of a picture.
 
 use std::fs;
@@ -57,8 +59,8 @@ const NOTE_BODY: crate::font::Style = style(Family::SansSerif, Variant::REGULAR,
 
 /// The desk clock's pinned notes, at most.
 const MAX_NOTES: usize = 2;
-/// The desk clock flashes its clock (a full refresh of that part only) every this many
-/// minutes, to clear what the partial refreshes leave behind.
+/// The desk clock flashes its clock (a full refresh of that part only) once an hour, to
+/// clear what the partial refreshes leave behind.
 const CLOCK_FULL_EVERY: u32 = 60;
 /// The desk clock's bands, from the top: the clock, the calendar and goal, the notes.
 const CLOCK_HEIGHT: f32 = 560.0;
@@ -97,6 +99,8 @@ pub struct Desk {
     pub day: NaiveDate,
     /// The minute on screen (minutes since midnight).
     pub minute: u32,
+    /// Minutes between two updates (`rest.clock-every`).
+    pub every: u32,
     pub time_format: String,
     pub battery: Option<u8>,
     /// Seconds read today, and the goal in minutes.
@@ -146,9 +150,12 @@ impl Intermission {
         }
     }
 
-    /// The desk clock: the device should wake up at each minute to redraw it.
-    pub fn wants_minute_wakeup(&self) -> bool {
-        matches!(self.message, Message::Clock(_))
+    /// The desk clock: the device should wake up every this many minutes to redraw it.
+    pub fn clock_wakeup_every(&self) -> Option<u32> {
+        match self.message {
+            Message::Clock(ref desk) => Some(desk.every),
+            _ => None,
+        }
     }
 
     /// The desk clock's time and battery, a band at the top.
@@ -246,6 +253,7 @@ fn desk(context: &Context) -> Desk {
     Desk {
         day,
         minute: now.hour() * 60 + now.minute(),
+        every: context.settings.desk_clock_every.max(1),
         time_format: context.settings.time_format.clone(),
         battery: None,
         today: stats.today(),
@@ -305,10 +313,11 @@ impl View for Intermission {
                 // Midnight: the calendar, today's reading and the notes too.
                 **desk = desk_with_battery(context);
                 rq.add(RenderData::new(self.id, self.rect, UpdateMode::Partial));
-            } else if minute != desk.minute {
+            } else if minute / desk.every != desk.minute / desk.every {
+                // A new hour: a flash (the wake-up may come a minute after the interval).
+                let mode = if minute / CLOCK_FULL_EVERY != desk.minute / CLOCK_FULL_EVERY { UpdateMode::Full } else { UpdateMode::Partial };
                 desk.minute = minute;
                 desk.battery = battery_level(context);
-                let mode = if minute % CLOCK_FULL_EVERY == 0 { UpdateMode::Full } else { UpdateMode::Partial };
                 let clock = self.clock_rect();
                 rq.add(RenderData::new(self.id, clock, mode));
             }

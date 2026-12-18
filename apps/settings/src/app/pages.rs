@@ -592,6 +592,17 @@ impl SettingsApp {
                                    Some(Action::SetWallpaper(deep, value.to_string()))));
             }
         }
+        // The desk clock chosen: how often it's drawn again, each time waking the Kindle up.
+        if !deep && s == "clock:" {
+            let every = self.conf.clock_every();
+            rows.push(section("Desk clock"));
+            for m in CLOCK_EVERY_CHOICES {
+                let label = if m == 1 { "Updated every minute".to_string() } else { format!("Updated every {} minutes", m) };
+                rows.push(radio(&label, every == m, Action::SetClockEvery(m)));
+            }
+            rows.push(Row::new(Kind::Text("Each update wakes the Kindle from its sleep. Every minute, a full \
+                battery lasts a day or two; every 15 minutes, many days.".to_string()), None));
+        }
         rows.extend(self.picture_rows(&s, false, |value| Action::SetWallpaper(deep, value)));
         rows.extend(self.more_rows(ExtraKind::Pictures, "More pictures"));
         rows

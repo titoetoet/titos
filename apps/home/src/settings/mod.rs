@@ -32,6 +32,11 @@ pub const COVER_SPECIAL_PATH: &str = "cover:";
 pub const COVER_BANNER_SPECIAL_PATH: &str = "cover-banner:";
 pub const HIGHLIGHT_SPECIAL_PATH: &str = "highlight:";
 pub const CLOCK_SPECIAL_PATH: &str = "clock:";
+/// The desk clock's update intervals offered, in minutes (`rest.clock-every`). Every minute,
+/// the Kindle woke up 1,440 times a night and its battery went in a day or two (Oasis 2,
+/// 2026-12-18): every 15 minutes by default.
+pub const DESK_CLOCK_EVERY: [u32; 4] = [1, 5, 15, 30];
+pub const DEFAULT_DESK_CLOCK_EVERY: u32 = 15;
 pub use document::config::{DEFAULT_FONT_SIZE, DEFAULT_MARGIN_WIDTH, DEFAULT_LINE_HEIGHT, DEFAULT_FONT_FAMILY,
                            DEFAULT_TEXT_ALIGN, HYPHEN_PENALTY, STRETCH_TOLERANCE};
 // Titos: reading fonts shipped in `fonts/`, offered next to the ones in `font_path`.
@@ -150,6 +155,9 @@ pub struct Settings {
     pub libraries: Vec<LibrarySettings>,
     /// `rest.sleep-screen`, `rest.power-off-screen`.
     pub intermissions: Intermissions,
+    /// `rest.clock-every`: the desk clock sleep screen is drawn again every this many
+    /// minutes, each time waking the Kindle up from its suspend ([`DESK_CLOCK_EVERY`]).
+    pub desk_clock_every: u32,
     /// `[[light.presets]]`.
     pub frontlight_presets: Vec<LightPreset>,
     /// `[home]`.
@@ -528,6 +536,7 @@ impl Default for Settings {
                 suspend: PathBuf::from(LOGO_SPECIAL_PATH),
                 power_off: PathBuf::from(LOGO_SPECIAL_PATH),
             },
+            desk_clock_every: DEFAULT_DESK_CLOCK_EVERY,
             home: HomeSettings::default(),
             reader: ReaderSettings::default(),
             import: ImportSettings::default(),

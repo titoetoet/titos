@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use home::anyhow::{Error, Context as ResultExt, format_err};
-use home::chrono::Local;
+use home::chrono::{Local, Timelike};
 use home::framebuffer::{Framebuffer, KindleFramebuffer, UpdateMode};
 use home::view::{View, Event, EntryId, EntryKind, ViewId, RenderData, RenderQueue, UpdateData};
 use home::view::{handle_event, process_render_queue, wait_for_all, next_event};
@@ -497,14 +497,17 @@ pub fn run() -> Result<(), Error> {
                         asleep = true;
                         wake_check = None;
                     },
-                    // The desk clock (`clock:` sleep screen): wake up at the next minute to
-                    // redraw it. Otherwise `powerd` sleeps until the power button.
+                    // The desk clock (`clock:` sleep screen): wake up at its next update
+                    // (`rest.clock-every` minutes) to redraw it. Otherwise `powerd` sleeps
+                    // until the power button.
                     DeviceEvent::ReadyToSuspend(delay) => {
-                        let clock = locate::<Intermission>(view.as_ref())
+                        let every = locate::<Intermission>(view.as_ref())
                             .and_then(|index| view.child(index).downcast_ref::<Intermission>())
-                            .is_some_and(Intermission::wants_minute_wakeup);
-                        if clock {
-                            let until = ui::app::until_next_minute().as_secs_f64();
+                            .and_then(Intermission::clock_wakeup_every);
+                        if let Some(every) = every {
+                            let now = Local::now();
+                            let of_day = now.num_seconds_from_midnight() as f64 + now.nanosecond() as f64 / 1e9;
+                            let until = kindle::until_next_update(of_day, every);
                             kindle::set_rtc_wakeup(kindle::minute_wakeup(until, delay));
                         }
                     },

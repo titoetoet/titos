@@ -133,6 +133,8 @@ pub struct Rest {
     /// Battery levels, in percent: a warning below the first, powered off below the second.
     pub battery_warning: f32,
     pub battery_power_off: f32,
+    /// Minutes between two updates of the desk clock sleep screen.
+    pub clock_every: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,6 +228,7 @@ impl From<Settings> for TitosToml {
                 power_off_screen: s.intermissions.power_off,
                 battery_warning: s.battery.warn,
                 battery_power_off: s.battery.power_off,
+                clock_every: s.desk_clock_every,
             },
             home: Home {
                 layout: s.home.layout,
@@ -261,6 +264,7 @@ impl From<TitosToml> for Settings {
             external_urls_queue: r.web_links_file,
             libraries: t.home.libraries,
             intermissions: Intermissions { suspend: moved(t.rest.sleep_screen), power_off: moved(t.rest.power_off_screen) },
+            desk_clock_every: t.rest.clock_every.clamp(1, 60),
             frontlight_presets: t.light.presets.iter().map(|p| LightPreset {
                 timestamp: minutes(&p.time),
                 lightsensor_level: p.light_sensor,
