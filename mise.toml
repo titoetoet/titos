@@ -86,6 +86,11 @@ env = { KINDLE_HOST = "koa2", KINDLE_TARGET = "armv7-unknown-linux-gnueabi" }
 description = "Dò phần cứng Oasis 2 qua SSH, chỉ đọc (tools/probe-koa2.sh), kết quả ở probe/"
 run = "sh tools/probe-koa2.sh"
 
+[tasks."koa2:power-diag"]
+env = { KINDLE_HOST = "koa2", KINDLE_TARGET = "armv7-unknown-linux-gnueabi" }
+description = "Chẩn đoán pin Oasis 2 qua SSH (tools/power-diag.sh): chạy tối và sáng, lần sau so với lần trước; kết quả ở probe/"
+run = "sh tools/power-diag.sh"
+
 [tasks."titos:build"]
 description = "Cross-compile Titos cho Kindle ($KINDLE_TARGET, glibc $KINDLE_GLIBC)"
 run = "apps/home/build.sh"

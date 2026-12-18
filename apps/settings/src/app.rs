@@ -1584,6 +1584,7 @@ impl SettingsApp {
                 self.conf.set_wallpaper(deep, &value);
                 self.refresh_body(rq);
             },
+
             Action::SleepNow => {
                 self.save_conf(hub);
                 sys::sleep_now();
@@ -2191,7 +2192,7 @@ fn battery_state(b: &Battery) -> String {
 const SMART_SLEEP_SCREENS: [(&str, &str, &str); 3] = [
     ("cover-banner:", "Book cover with progress", "The cover, with % read, time left and your streak"),
     ("highlight:", "Random highlight", "A passage you highlighted, from any book"),
-    ("clock:", "Desk clock", "Time, calendar, today's goal and pinned notes, every minute"),
+    ("clock:", "Desk clock", "The day, calendar, today's goal and pinned notes"),
 ];
 
 /// "logo:", "cover:" and the like, rather than a picture's path.

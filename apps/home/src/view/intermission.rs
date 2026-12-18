@@ -7,15 +7,17 @@
 //! - `cover-banner:` the same, with a thin strip at its bottom: % read, time left, streak,
 //! - `highlight:` a passage highlighted somewhere in the library, picked at random, with
 //!   its book's title,
-//! - `clock:` a desk clock: the time, large, a month calendar, today's reading goal and the
-//!   notes pinned in Notes. Only the clock is redrawn, once a minute, with a partial
-//!   refresh: `app.rs` asks `powerd` to wake the device at the next minute
-//!   ([`Intermission::wants_minute_wakeup`]), and the minute tick redraws it.
+//! - `clock:` a desk clock, without the time: the day, large, the date, "Asleep since 22:07",
+//!   a month calendar, today's reading goal and the notes pinned in Notes. A time kept up to
+//!   date woke the Kindle at every minute (its battery went in a day or two, Oasis 2,
+//!   2026-12-18), and one that was not read as wrong: nothing on it goes stale but the day,
+//!   and `app.rs` asks `powerd` to wake the device at midnight for that
+//!   ([`Intermission::wakes_at_midnight`]).
 //! - anything else: the path of a picture.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use chrono::{Datelike, Local, NaiveDate, Timelike};
+use chrono::{Datelike, Local, NaiveDate};
 use crate::device::CURRENT_DEVICE;
 use crate::document::book;
 use crate::document::image::Image;
@@ -41,8 +43,8 @@ const QUOTE_MARK: crate::font::Style = style(Family::Serif, Variant::BOLD, 400);
 const QUOTE_SIZES: [u32; 7] = [120, 108, 96, 86, 76, 68, 60];
 const QUOTE_TITLE: crate::font::Style = style(Family::Serif, Variant::BOLD, 80);
 const QUOTE_AUTHOR: crate::font::Style = style(Family::SansSerif, Variant::REGULAR, 62);
-const CLOCK_TIME: crate::font::Style = style(Family::SansSerif, Variant::REGULAR, 900);
-const CLOCK_AMPM: crate::font::Style = style(Family::SansSerif, Variant::REGULAR, 140);
+/// The day, as large as the band is wide but no larger than this.
+const CLOCK_DAY: crate::font::Style = style(Family::SansSerif, Variant::REGULAR, 600);
 const CLOCK_DATE: crate::font::Style = style(Family::SansSerif, Variant::REGULAR, 90);
 const CLOCK_SMALL: crate::font::Style = style(Family::SansSerif, Variant::REGULAR, 56);
 const CAL_MONTH: crate::font::Style = style(Family::SansSerif, Variant::BOLD, 72);
@@ -57,9 +59,6 @@ const NOTE_BODY: crate::font::Style = style(Family::SansSerif, Variant::REGULAR,
 
 /// The desk clock's pinned notes, at most.
 const MAX_NOTES: usize = 2;
-/// The desk clock flashes its clock (a full refresh of that part only) every this many
-/// minutes, to clear what the partial refreshes leave behind.
-const CLOCK_FULL_EVERY: u32 = 60;
 /// The desk clock's bands, from the top: the clock, the calendar and goal, the notes.
 const CLOCK_HEIGHT: f32 = 560.0;
 const MIDDLE_HEIGHT: f32 = 580.0;
@@ -95,8 +94,8 @@ pub struct Highlight {
 /// What the desk clock shows, read when it goes up and again at midnight.
 pub struct Desk {
     pub day: NaiveDate,
-    /// The minute on screen (minutes since midnight).
-    pub minute: u32,
+    /// When the Kindle went to sleep ("Asleep since 22:07").
+    pub since: chrono::DateTime<Local>,
     pub time_format: String,
     pub battery: Option<u8>,
     /// Seconds read today, and the goal in minutes.
@@ -146,8 +145,8 @@ impl Intermission {
         }
     }
 
-    /// The desk clock: the device should wake up at each minute to redraw it.
-    pub fn wants_minute_wakeup(&self) -> bool {
+    /// The desk clock: the device should wake up at midnight, to show the new day.
+    pub fn wakes_at_midnight(&self) -> bool {
         matches!(self.message, Message::Clock(_))
     }
 
@@ -245,7 +244,7 @@ fn desk(context: &Context) -> Desk {
         .collect();
     Desk {
         day,
-        minute: now.hour() * 60 + now.minute(),
+        since: now,
         time_format: context.settings.time_format.clone(),
         battery: None,
         today: stats.today(),
@@ -297,20 +296,14 @@ fn clean_line(line: &str) -> String {
 
 impl View for Intermission {
     fn handle_event(&mut self, evt: &Event, _hub: &Hub, _bus: &mut Bus, rq: &mut RenderQueue, context: &mut Context) -> bool {
-        // The desk clock follows the minutes (and the device's wakeups, see `app.rs`).
+        // The desk clock follows the days (woken at midnight, see `app.rs`): the day, the
+        // calendar, today's reading and the notes. Still asleep since the same time.
         if let (Event::ClockTick, Message::Clock(desk)) = (evt, &mut self.message) {
-            let now = Local::now();
-            let minute = now.hour() * 60 + now.minute();
-            if now.date_naive() != desk.day {
-                // Midnight: the calendar, today's reading and the notes too.
+            if Local::now().date_naive() != desk.day {
+                let since = desk.since;
                 **desk = desk_with_battery(context);
-                rq.add(RenderData::new(self.id, self.rect, UpdateMode::Partial));
-            } else if minute != desk.minute {
-                desk.minute = minute;
-                desk.battery = battery_level(context);
-                let mode = if minute % CLOCK_FULL_EVERY == 0 { UpdateMode::Full } else { UpdateMode::Partial };
-                let clock = self.clock_rect();
-                rq.add(RenderData::new(self.id, clock, mode));
+                desk.since = since;
+                rq.add(RenderData::new(self.id, self.rect, UpdateMode::Full));
             }
         }
         true
@@ -323,7 +316,7 @@ impl View for Intermission {
             TEXT_NORMAL
         };
 
-        // The desk clock's minute: only its band is drawn again.
+        // The desk clock's top band alone.
         if let Message::Clock(ref desk) = self.message {
             let clock = self.clock_rect();
             if rect.min.x >= clock.min.x && rect.max.x <= clock.max.x &&
@@ -531,38 +524,30 @@ fn render_highlight(fb: &mut dyn Framebuffer, fonts: &mut Fonts, rect: &Rectangl
 
 // ------------------------------------------------------------------ Desk clock
 
-/// The time as `time_format` would show it, the AM/PM part apart (drawn smaller).
-fn clock_parts(format: &str, now: &chrono::DateTime<Local>) -> (String, Option<String>) {
-    let twelve = format.contains("%p") || format.contains("%P");
-    if twelve {
-        (now.format("%-I:%M").to_string(), Some(now.format("%p").to_string()))
+/// The time as `time_format` would show it ("22:07", "10:07 PM").
+fn clock_time(format: &str, at: &chrono::DateTime<Local>) -> String {
+    if format.contains("%p") || format.contains("%P") {
+        at.format("%-I:%M %p").to_string()
     } else {
-        (now.format("%H:%M").to_string(), None)
+        at.format("%H:%M").to_string()
     }
 }
 
 fn render_clock(fb: &mut dyn Framebuffer, fonts: &mut Fonts, rect: &Rectangle, desk: &Desk) {
-    let now = Local::now();
     let margin = px(96.0);
-    let (time, ampm) = clock_parts(&desk.time_format, &now);
+    let day = desk.day.format("%A").to_string();
     // As large as the band is wide.
-    let full_w = crate::view::ui::text_width(fonts, &CLOCK_TIME, &time)
-        + ampm.as_ref().map_or(0, |s| px(24.0) + crate::view::ui::text_width(fonts, &CLOCK_AMPM, s));
+    let full_w = crate::view::ui::text_width(fonts, &CLOCK_DAY, &day);
     let avail = rect.width() as i32 - 2 * px(48.0);
     let scale = if full_w > avail && full_w > 0 { avail as f32 / full_w as f32 } else { 1.0 };
-    let time_style = style(Family::SansSerif, Variant::REGULAR, (CLOCK_TIME.size as f32 * 10.0 / 64.0 * scale) as u32);
-    let ampm_style = style(Family::SansSerif, Variant::REGULAR, (CLOCK_AMPM.size as f32 * 10.0 / 64.0 * scale) as u32);
-    let tm = metrics(fonts, &time_style);
-    let baseline = rect.min.y + px(90.0) + tm.cap_height;
-    let time_w = crate::view::ui::text_width(fonts, &time_style, &time);
-    let ampm_w = ampm.as_ref().map_or(0, |s| px(24.0) + crate::view::ui::text_width(fonts, &ampm_style, s));
-    let x = rect.center().x - (time_w + ampm_w) / 2;
-    draw_text(fb, fonts, &time_style, &time, x, baseline, None, BLACK);
-    if let Some(ampm) = ampm {
-        draw_text(fb, fonts, &ampm_style, &ampm, x + time_w + px(24.0), baseline, None, GRAY07);
-    }
-    let date = now.format("%A, %B %-d").to_string();
-    draw_text_centered(fb, fonts, &CLOCK_DATE, &date, rect.center().x, baseline + px(130.0), BLACK);
+    let day_style = style(Family::SansSerif, Variant::REGULAR, (CLOCK_DAY.size as f32 * 10.0 / 64.0 * scale) as u32);
+    let dm = metrics(fonts, &day_style);
+    let baseline = rect.min.y + px(110.0) + dm.cap_height;
+    draw_text_centered(fb, fonts, &day_style, &day, rect.center().x, baseline, BLACK);
+    let date = desk.day.format("%B %-d, %Y").to_string();
+    draw_text_centered(fb, fonts, &CLOCK_DATE, &date, rect.center().x, baseline + px(140.0), BLACK);
+    let since = format!("Asleep since {}", clock_time(&desk.time_format, &desk.since));
+    draw_text_centered(fb, fonts, &CLOCK_SMALL, &since, rect.center().x, baseline + px(230.0), GRAY08);
     if let Some(level) = desk.battery {
         draw_text_right(fb, fonts, &CLOCK_SMALL, &format!("{}%", level), rect.max.x - margin, rect.min.y + px(70.0), GRAY08);
     }
@@ -824,8 +809,8 @@ mod tests {
     #[test]
     fn twelve_hour_clock() {
         let now = Local::now();
-        assert!(clock_parts("%-I:%M %p", &now).1.is_some());
-        assert!(clock_parts("%H:%M", &now).1.is_none());
+        assert!(clock_time("%-I:%M %p", &now).ends_with('M'));
+        assert_eq!(clock_time("%H:%M", &now).len(), 5);
     }
 
     #[test]
