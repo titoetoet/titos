@@ -160,18 +160,31 @@ impl NightSchedule {
 /// On a tick, while awake (not on the sleep screen), and once when Titos starts: dark mode and
 /// Wi-Fi as the night wants them, changed with Titos' own events.
 pub fn update(context: &mut Context, hub: &Hub) {
+    // What the last tick asked for, with events not handled yet: two ticks can follow each
+    // other (a wake-up sends its own), and the second took the setting still unchanged for
+    // a change by hand, so the morning put nothing back.
+    static ASKED: std::sync::Mutex<(Option<bool>, Option<bool>)> = std::sync::Mutex::new((None, None));
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
     // The setting, not the screen: the screen is inverted only in the reader.
-    let dark_on = context.settings.inverted;
-    let wifi_on = context.settings.wifi;
+    if asked.0 == Some(context.settings.inverted) {
+        asked.0 = None;
+    }
+    if asked.1 == Some(context.settings.wifi) {
+        asked.1 = None;
+    }
+    let dark_on = asked.0.unwrap_or(context.settings.inverted);
+    let wifi_on = asked.1.unwrap_or(context.settings.wifi);
     let now = Local::now().naive_local();
     let changes = context.settings.night.step(now, dark_on, wifi_on);
     if let Some(dark) = changes.dark.filter(|&d| d != dark_on) {
         println!("Night: dark mode {}.", if dark { "on" } else { "off" });
         hub.send(Event::Select(EntryId::ToggleInverted)).ok();
+        asked.0 = Some(dark);
     }
     if let Some(wifi) = changes.wifi.filter(|&w| w != wifi_on) {
         println!("Night: Wi-Fi {}.", if wifi { "on" } else { "off" });
         hub.send(Event::SetWifi(wifi)).ok();
+        asked.1 = Some(wifi);
     }
 }
 

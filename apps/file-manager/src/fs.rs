@@ -433,15 +433,37 @@ pub fn invalid_name(dir: &Path, name: &str, current: Option<&Path>) -> Option<&'
         return Some("Names can't contain /");
     }
     let target = dir.join(trimmed);
-    if Some(target.as_path()) != current && fs::symlink_metadata(&target).is_ok() {
+    if Some(target.as_path()) != current && fs::symlink_metadata(&target).is_ok() &&
+       !current.is_some_and(|c| same_file(c, &target)) {
         return Some("That name is taken");
     }
     None
 }
 
+/// Whether two paths are the same file: on the Kindle's drive (FAT, case-insensitive),
+/// `Book.epub` is `book.epub`.
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
 pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
     let dir = path.parent().unwrap_or(Path::new("/"));
     let dest = dir.join(new_name.trim());
+    if dest != path && same_file(path, &dest) {
+        // Only the case changes, on a case-insensitive drive: a rename to the same file does
+        // nothing there. Through a name of its own first.
+        let step = dir.join(format!(".titos-rename-{}", std::process::id()));
+        fs::rename(path, &step)?;
+        if let Err(e) = fs::rename(&step, &dest) {
+            fs::rename(&step, path).ok();
+            return Err(e);
+        }
+        return Ok(dest);
+    }
     fs::rename(path, &dest)?;
     Ok(dest)
 }

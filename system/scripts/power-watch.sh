@@ -119,6 +119,9 @@ note() {
 
 # Wi-Fi radio on (connected or looking for a network).
 wifi_on() {
+	# The switch itself: just turned on (a wake-up, then asleep again at once), wifid may not
+	# say anything yet, and Wi-Fi then stayed on for the whole sleep.
+	[ "$(lipc-get-prop com.lab126.cmd wirelessEnable 2> /dev/null)" = 1 ] && return 0
 	case "$(lipc-get-prop com.lab126.wifid cmState 2> /dev/null)" in
 		''|NA) return 1 ;;
 	esac

@@ -436,6 +436,20 @@ impl CalendarApp {
 
     /// Back from the editor: saved if it has a title (a new one without is dropped). If it
     /// can't be saved, the editor stays, with the changes.
+    /// Past midnight: today moves. Whether it did.
+    fn follow_today(&mut self) -> bool {
+        let today = Local::now().date_naive();
+        if today == self.today {
+            return false;
+        }
+        if self.selected == self.today {
+            self.selected = today;
+            self.month = calendar::month_start(today);
+        }
+        self.today = today;
+        true
+    }
+
     fn close_editor(&mut self, rq: &mut RenderQueue) {
         if let Screen::Edit(es) = std::mem::replace(&mut self.screen, Screen::Month) {
             let mut event = es.event.clone();
@@ -1318,14 +1332,7 @@ impl View for CalendarApp {
             },
             UiEvent::ClockTick => {
                 self.refresh(self.regions().status, rq);
-                // Past midnight: today moves.
-                let today = Local::now().date_naive();
-                if today != self.today {
-                    if self.selected == self.today {
-                        self.selected = today;
-                        self.month = calendar::month_start(today);
-                    }
-                    self.today = today;
+                if self.follow_today() {
                     self.refresh_body(rq);
                 }
                 false
@@ -1423,16 +1430,26 @@ impl ui::app::App for CalendarApp {
         TITLE
     }
 
+    /// Woken on another day: today moves now, not at the next minute.
+    fn on_wake(&mut self) {
+        self.follow_today();
+    }
+
     /// An event being edited is kept, as Back would.
     fn on_quit(&mut self) {
+        let mut saved = false;
         if let Screen::Edit(es) = &self.screen {
             let mut event = es.event.clone();
             event.summary = es.title.text.trim().to_string();
             event.description = es.notes.text.trim().to_string();
             if !event.summary.is_empty() && self.store.get(&event.id).is_none_or(|old| *old != event) {
                 self.store.upsert(event);
-                self.save_store();
+                saved = self.save_store();
             }
+        }
+        // Saved by a sleep: no longer new, the bin is there to take it out again.
+        if let (true, Screen::Edit(es)) = (saved, &mut self.screen) {
+            es.is_new = false;
         }
     }
 }

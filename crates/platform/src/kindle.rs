@@ -17,7 +17,7 @@ use std::thread;
 use nix::{ioctl_read_buf, ioctl_write_int};
 use crate::device::CURRENT_DEVICE;
 use crate::input::{InputEvent, DeviceEvent, PowerSource, GYROSCOPE_ROTATIONS};
-use crate::input::{EV_ABS, EV_MSC, EV_SYN, MSC_RAW, SYN_REPORT, ABS_PRESSURE, ABS_MT_POSITION_X};
+use crate::input::{EV_ABS, EV_MSC, MSC_RAW, ABS_PRESSURE, ABS_MT_POSITION_X};
 
 // Small wrappers around the stock lipc command line tools.
 // A static binary can't link liblipc, and these calls are rare (light changes,
@@ -408,10 +408,11 @@ pub fn accelerometer_events(path: String, raw_sender: Sender<InputEvent>) {
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
             }
-            // Same orientation as the screen's: Titos ignores it.
+            // Same orientation as the screen's: Titos ignores it. No SYN_REPORT after it: the
+            // parser takes one for the user doing something (`DeviceEvent::UserActivity`), and
+            // a Kindle carried in a bag would keep pushing its sleep back.
             let (index, time) = pending;
             raw_sender.send(InputEvent { time, kind: EV_MSC, code: MSC_RAW, value: GYROSCOPE_ROTATIONS[index] }).ok();
-            raw_sender.send(InputEvent { time, kind: EV_SYN, code: SYN_REPORT, value: 0 }).ok();
         }
     });
     thread::spawn(move || {

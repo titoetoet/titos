@@ -188,6 +188,13 @@ fn keys_of(word: &str) -> Option<String> {
 // A letter that doesn't change anything by itself: it may move the tone (hòa + n → hoàn,
 // gí + a → giá), or make the word impossible, which gives back the keys (bô + k → book).
 fn plain(word: &str, typed: Option<&str>, mut letters: Vec<Letter>, tone: usize, key: char) -> Option<String> {
+    // uơ with a letter after it is ươ (`uow` alone gives uơ, for thuở, huơ): muơ + n → mươn.
+    let n = letters.len();
+    if n >= 2 && letters[n - 1].base == 'o' && letters[n - 1].mark == Mark::Horn &&
+       letters[n - 2].base == 'u' && letters[n - 2].mark == Mark::None &&
+       syllable(&letters).is_some_and(|(start, _)| n - 2 >= start) {
+        letters[n - 2].mark = Mark::Horn;
+    }
     letters.push(literal(key)?);
     let mut inserted = word.to_string();
     inserted.push(key);
@@ -260,7 +267,11 @@ fn apply_typed(word: &str, typed: Option<&str>, key: char) -> Option<String> {
         'w' => {
             let pair = (start..end.saturating_sub(1))
                            .find(|&i| letters[i].base == 'u' && letters[i + 1].base == 'o');
-            let targets: Vec<usize> = if let Some(i) = pair {
+            let targets: Vec<usize> = if let Some(i) = pair.filter(|&i| i + 2 == letters.len()) {
+                // At the end of the word, the o alone: thuở, huơ. The u follows with the
+                // next letter (`plain`): thuơ + n → thươn(g).
+                vec![i + 1]
+            } else if let Some(i) = pair {
                 vec![i, i + 1]
             } else if let Some(i) = (start..end).rev().find(|&i| matches!(letters[i].base, 'o' | 'u' | 'a')) {
                 vec![i]
@@ -403,7 +414,17 @@ mod tests {
         assert_eq!(typed("aasa"), "áa");
         assert_eq!(typed("ww"), "w");
         assert_eq!(typed("nhww"), "nhw");
-        assert_eq!(typed("uow"), "ươ");
+        // uơ at the end of the word (thuở, huơ); ươ once a letter follows.
+        assert_eq!(typed("uow"), "uơ");
+        assert_eq!(typed("uown"), "ươn");
+        assert_eq!(typed("thuowr"), "thuở");
+        assert_eq!(typed("huow"), "huơ");
+        assert_eq!(typed("thuoww"), "thuow");
+        assert_eq!(typed("nguowif"), "người");
+        assert_eq!(typed("thuowng"), "thương");
+        assert_eq!(typed("dduwowngf"), "đường");
+        assert_eq!(typed("nuowcs"), "nước");
+        assert_eq!(typed("quow"), "quơ");
     }
 
     #[test]

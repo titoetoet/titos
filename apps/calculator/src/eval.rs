@@ -81,7 +81,16 @@ impl Expression {
     /// Adds `tok`, unless it can't go there: a second point in a number, an operator
     /// after an operator (it replaces it, but for a minus sign: `2×−3`), a `)` with
     /// nothing open.
+    /// Whether the expression ends with something an operator can follow.
+    pub fn ends_operand(&self) -> bool {
+        self.toks.last().is_some_and(Tok::ends_operand)
+    }
+
     pub fn push(&mut self, tok: Tok) {
+        // A digit after a value from the history: times it, as it's computed.
+        if matches!(tok, Tok::Digit(_)) && matches!(self.toks.last(), Some(Tok::Num(_))) {
+            self.toks.push(Tok::Op('×'));
+        }
         let last = self.toks.last();
         match &tok {
             Tok::Digit('.') => {

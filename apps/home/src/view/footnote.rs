@@ -127,6 +127,11 @@ impl View for Footnote {
                 hub.send(Event::Close(ViewId::Footnote)).ok();
                 true
             },
+            // A swipe turns the page, and closes it: it goes on to the reader.
+            Event::Gesture(GestureEvent::Swipe { dir: crate::geom::Dir::West | crate::geom::Dir::East, .. }) => {
+                hub.send(Event::Close(ViewId::Footnote)).ok();
+                false
+            },
             Event::Gesture(..) => true,
             // The page-turn buttons close it and turn the page.
             Event::Device(DeviceEvent::Button { code: ButtonCode::Forward | ButtonCode::Backward,

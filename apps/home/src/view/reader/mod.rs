@@ -175,6 +175,7 @@ pub struct Reader {
     // A bookmark, highlight or note was added, changed or removed: saved after the event.
     marks_changed: bool,
     finished: bool,
+    page_end: Option<usize>,                         // Titos: where the next page starts (`update`).
     // Where to hand the document back when the reader goes away, with its path and
     // layout settings (set by `quit`).
     prepared: Option<(PreparedSlot, PathBuf, LayoutSettings)>,
@@ -430,6 +431,7 @@ impl Reader {
                 ephemeral: false,
                 marks_changed: false,
                 finished: false,
+                page_end: None,
                 prepared: None,
                 article: None,
                 web: None,
@@ -543,6 +545,7 @@ impl Reader {
             ephemeral: true,
             marks_changed: false,
             finished: false,
+            page_end: None,
             prepared: None,
             article,
             web,
@@ -644,6 +647,9 @@ impl Reader {
             }
 
             self.current_page = location;
+            // Reading on elsewhere after "The end of the book.": not finished any more (it
+            // opened at the first page again the next time).
+            self.finished = false;
             self.selection = None;
             self.drop_selection_bar(rq);
             self.state = State::Idle;
@@ -710,10 +716,23 @@ impl Reader {
         min_loc.and_then(|min| max_loc.map(|max| [min, max]))
     }
 
+    /// The bookmarks on the page shown, which ends where the next starts (`end`). A bookmark
+    /// is where its page started when it was set: with another font size, margins or the
+    /// screen turned, the same text is in the middle of a page.
+    fn bookmarks_here(&self, end: Option<usize>) -> Vec<usize> {
+        let start = self.current_page;
+        let end = end.unwrap_or(usize::MAX).max(start + 1);
+        self.info.reader.as_ref()
+            .map(|r| r.bookmarks.range(start..end).copied().collect())
+            .unwrap_or_default()
+    }
+
     fn go_to_bookmark(&mut self, dir: CycleDir, hub: &Hub, rq: &mut RenderQueue, context: &Context) {
+        // Past the ones on this page.
+        let after = self.page_end.unwrap_or(0).max(self.current_page + 1);
         let loc_bkm = self.info.reader.as_ref().and_then(|r| {
             match dir {
-                CycleDir::Next => r.bookmarks.range(self.current_page+1 ..)
+                CycleDir::Next => r.bookmarks.range(after ..)
                                    .next().cloned(),
                 CycleDir::Previous => r.bookmarks.range(.. self.current_page)
                                        .next_back().cloned(),
@@ -785,6 +804,7 @@ impl Reader {
                 }
 
                 self.current_page = location;
+                self.finished = false;
                 // Titos: the selection stays, for a tap on this page to stretch it here; the
                 // words of the page left are kept with it, for its text.
                 let keep = self.selection.is_some();
@@ -866,6 +886,7 @@ impl Reader {
         }
         if let Some(location) = loc {
             self.current_page = location;
+            self.finished = false;
             self.selection = None;
             self.drop_selection_bar(rq);
             self.state = State::Idle;
@@ -889,6 +910,7 @@ impl Reader {
                 s.current_page = s.highlights.range(..=location).count().saturating_sub(1);
             }
             self.current_page = location;
+            self.finished = false;
             self.update_results_bar(rq);
             self.update_bottom_bar(rq);
             let mode = self.page_turn_mode(context);
@@ -924,8 +946,7 @@ impl Reader {
             pages_count: self.pages_count,
             bytes_per_page: doc.bytes_per_page().round() as usize,
         };
-        let bookmarked = self.info.reader.as_ref()
-                             .is_some_and(|r| r.bookmarks.contains(&self.current_page));
+        let bookmarked = !self.bookmarks_here(doc.next_page(self.current_page)).is_empty();
         (chapter, progress, bookmarked)
     }
 
@@ -1385,6 +1406,7 @@ impl Reader {
 
         self.chunks.clear();
         let location = self.current_page;
+        self.page_end = self.doc.lock().unwrap().next_page(location);
         self.load_pixmap(location);
         self.load_text(location);
         let Resource { frame, scale, .. } = self.cache[&location];
@@ -1446,6 +1468,10 @@ impl Reader {
     }
 
     fn search(&mut self, text: &str, query: Regex, hub: &Hub, rq: &mut RenderQueue) {
+        // The one before stops: it went on through the book, holding it.
+        if let Some(ref old) = self.search {
+            old.running.store(false, AtomicOrdering::Relaxed);
+        }
         let s = Search {
             query: text.to_string(),
             .. Default::default()
@@ -1732,13 +1758,20 @@ impl Reader {
     }
 
     fn toggle_bars(&mut self, enable: Option<bool>, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        if let Some(top_index) = locate::<TopBar>(self) {
+        if locate::<TopBar>(self).is_some() {
             if let Some(true) = enable {
                 return;
             }
 
             self.toggle_reading_settings(None, hub, rq, context);
+            // The contents drawer and the Quick Panel go with them: left floating over the
+            // page (the touch lock, the first search result), nothing closed them.
+            if locate::<ContentsDrawer>(self).is_some() {
+                self.toggle_contents(None, hub, rq, context);
+            }
+            self.toggle_quick_panel(Some(false), hub, rq, context);
 
+            let Some(top_index) = locate::<TopBar>(self) else { return };
             if let Some(bottom_index) = locate::<BottomBar>(self) {
                 let mut top_rect = *self.child(top_index).rect();
                 top_rect.absorb(self.child(top_index+1).rect());
@@ -2468,13 +2501,27 @@ impl Reader {
     }
 
     fn toggle_bookmark(&mut self, rq: &mut RenderQueue) {
+        let end = self.doc.lock().unwrap().next_page(self.current_page);
+        self.page_end = end;
+        let here = self.bookmarks_here(end);
+        let page = self.current_page;
         if let Some(ref mut r) = self.info.reader {
-            if !r.bookmarks.insert(self.current_page) {
-                r.bookmarks.remove(&self.current_page);
+            if here.is_empty() {
+                r.bookmarks.insert(page);
+            } else {
+                for location in here {
+                    r.bookmarks.remove(&location);
+                }
             }
             self.marks_changed = true;
         }
         self.bookmark_changed(rq);
+        // The drawer's Bookmarks, if it's open.
+        if let Some(index) = locate::<ContentsDrawer>(self) {
+            let contents = self.contents();
+            self.child_mut(index).downcast_mut::<ContentsDrawer>().unwrap().set_contents(contents);
+            rq.add(RenderData::new(self.child(index).id(), *self.child(index).rect(), UpdateMode::Gui));
+        }
     }
 
     // The page's bookmark mark is drawn again, and the header's.
@@ -3076,6 +3123,9 @@ impl Reader {
         let path = context.library.home.join(&self.info.file.path);
         // As laid out (half the screen in Bilingual mode).
         let settings = self.layout(context);
+        // A size asked for a moment ago, not laid out yet: now, or the book handed back as
+        // "laid out like this" opened at the old size (nothing to do otherwise).
+        self.doc.lock().unwrap().set_layout(&settings);
         self.prepared = Some((context.prepared.clone(), path, settings));
     }
 
@@ -3100,7 +3150,8 @@ impl Reader {
         // Titos: a finger put down on an end of the selection drags it (see `handle_at`), even
         // in the strips along the sides where the light is changed.
         let on_handle = matches!(*evt, Event::Device(DeviceEvent::Finger { status: FingerStatus::Down, position, .. })
-                                       if self.handle_at(position).is_some());
+                                       if self.handle_at(position).is_some() &&
+                                          !self.children.iter().any(|c| c.rect().includes(position)));
         if self.edge_light.handle(evt, self.rect, self.state == State::Idle && !on_handle, &mut self.children, rq, context) {
             return true;
         }
@@ -3281,6 +3332,12 @@ impl Reader {
             },
             Event::Device(DeviceEvent::Button { code, status: ButtonStatus::Released, .. }) => {
                 if !self.held_buttons.remove(&code) {
+                    // Turning the page hides the bars, as a tap or a swipe does; not under the
+                    // Display sheet, which shows its changes on the pages turned under it.
+                    if matches!(code, ButtonCode::Forward | ButtonCode::Backward) &&
+                       locate::<ReadingSettings>(self).is_none() {
+                        self.toggle_bars(Some(false), hub, rq, context);
+                    }
                     match code {
                         ButtonCode::Backward => {
                             if self.search.is_none() {
@@ -3306,7 +3363,9 @@ impl Reader {
             Event::Device(DeviceEvent::Finger { position, status: FingerStatus::Down, id, .. })
                 if self.state == State::Idle && self.focus.is_none() && self.rect.includes(position) => {
                 self.swallow = None;
-                if let Some(anchor) = self.handle_at(position) {
+                // On a popup (a lookup right under the word): not the selection's end below it.
+                let on_child = self.children.iter().any(|c| c.rect().includes(position));
+                if let Some(anchor) = self.handle_at(position).filter(|_| !on_child) {
                     if let Some(sel) = self.selection.as_mut() {
                         eprintln!("Selection: finger {} down on an end at {}.", id, position);
                         self.grab = Some([sel.start, sel.end]);
@@ -3764,6 +3823,17 @@ impl Reader {
                                     _ => ((number - 1.0) * bpp).max(0.0).round() as usize,
                                 }
                             };
+                            // The page that starts there or after: the one holding that
+                            // position starts before it, and is numbered n - 1.
+                            let location = if prefix.is_none() {
+                                let mut doc = self.doc.lock().unwrap();
+                                match doc.page_at(location) {
+                                    Some(p) if p < location => doc.next_page(p).unwrap_or(location),
+                                    _ => location,
+                                }
+                            } else {
+                                location
+                            };
                             self.go_to_page(location, true, hub, rq, context);
                         }
                     }
@@ -4002,6 +4072,9 @@ impl Reader {
                     self.toggle_results_bar(false, rq, context);
                     self.toggle_search_bar(false, hub, rq, context);
                     self.go_to_page(location, true, hub, rq, context);
+                    let notif = Notification::new("The page buttons now go from match to match: tap the top, then close the search, to turn pages again.".to_string(),
+                                                  hub, rq, context);
+                    self.children.push(Box::new(notif) as Box<dyn View>);
                 } else if location == self.current_page {
                     self.update(None, hub, rq, context);
                 }
@@ -4042,11 +4115,9 @@ impl Reader {
                     self.children.remove(index);
                 }
                 // The word the dictionary popup was for.
-                if self.state == State::Idle {
-                    if let Some(rect) = self.selection_rect() {
-                        self.selection = None;
-                        rq.add(RenderData::new(self.id, rect, UpdateMode::Partial));
-                    }
+                // Its bar too: it came back over the popup when a finger lifted on it.
+                if self.state == State::Idle && self.selection.is_some() {
+                    self.clear_selection(rq);
                 }
                 true
             },
@@ -4104,6 +4175,10 @@ impl Reader {
                     match make_query(text) {
                         Some(query) => {
                             self.search(text, query, hub, rq);
+                            // Its bars, as for a search typed in: what it looks for, how many
+                            // found, and how to close it. Without them the page buttons went
+                            // from match to match with nothing on the screen to say so.
+                            self.toggle_bars(Some(true), hub, rq, context);
                         },
                         None => {
                             let notif = Notification::new("Invalid search query.".to_string(),
@@ -4112,10 +4187,7 @@ impl Reader {
                         },
                     }
                 }
-                if let Some(rect) = self.selection_rect() {
-                    rq.add(RenderData::new(self.id, rect, UpdateMode::Partial));
-                }
-                self.selection = None;
+                self.clear_selection(rq);
                 true
             },
             Event::Select(EntryId::GoToSelectedPageName) => {
@@ -4446,7 +4518,7 @@ impl View for Reader {
             }
         }
 
-        if self.info.reader.as_ref().map_or(false, |r| r.bookmarks.contains(&self.current_page)) {
+        if !self.bookmarks_here(self.page_end).is_empty() {
             let dpi = CURRENT_DEVICE.dpi;
             let thickness = scale_by_dpi(3.0, dpi) as u16;
             let radius = mm_to_px(0.4, dpi) as i32 + thickness as i32;
@@ -4495,6 +4567,9 @@ impl View for Reader {
         // the selection menu is up), the children are empty afterwards and `children[0]`
         // below would panic.
         self.children.retain(|child| !child.is::<Menu>());
+        // The selection's bar: placed again once the page is laid out (it got the whole screen).
+        let selection_bar = locate_by_id(self, ViewId::SelectionMenu).is_some();
+        self.children.retain(|child| child.view_id() != Some(ViewId::SelectionMenu));
 
         if !self.children.is_empty() {
             let dpi = CURRENT_DEVICE.dpi;
@@ -4605,6 +4680,11 @@ impl View for Reader {
         self.update(Some(UpdateMode::Full), hub, rq, context);
         // The page count changed too.
         self.update_bottom_bar(rq);
+        // The More sheet's Rotate: from the way the screen is turned now.
+        self.update_reading_settings(rq, context);
+        if selection_bar && self.selection.is_some() {
+            self.toggle_selection_bar(Some(true), hub, rq, context);
+        }
     }
 
     fn might_rotate(&self) -> bool {

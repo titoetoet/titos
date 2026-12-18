@@ -590,8 +590,10 @@ impl Updater {
                         let known = self.available.as_ref().is_some_and(|b| b.build == a.build);
                         self.available = Some(a.clone());
                         // Said once: not again at every wake.
-                        if *auto && !known {
-                            notify(format!("Titos {} is available: Settings → This Kindle → Software update.", a.name()));
+                        if *auto {
+                            if !known {
+                                notify(format!("Titos {} is available: Settings → This Kindle → Software update.", a.name()));
+                            }
                         } else {
                             // The dialog shows one line: the notes, if any, go in a notification.
                             if !a.notes.is_empty() {

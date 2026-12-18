@@ -131,6 +131,10 @@ static ANNOUNCE_NET_UP: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 
 fn set_wifi(enable: bool, context: &mut Context) {
     if context.settings.wifi == enable {
+        // On already, as a setting: the radio may be off all the same (power-watch, idle).
+        if enable {
+            Command::new("scripts/wifi-enable.sh").status().ok();
+        }
         return;
     }
     context.settings.wifi = enable;
@@ -395,6 +399,10 @@ pub fn run() -> Result<(), Error> {
     // last asked whether it's really asleep (`check_awake`).
     let mut asleep = false;
     let mut wake_check: Option<Instant> = None;
+    // What came while the sleep screen was up, for the wake-up: the way the device was last
+    // turned, and the messages nobody could read.
+    let mut turned: Option<i8> = None;
+    let mut unread: Vec<String> = Vec::new();
 
     // A move held back by `next_event`, while it took the ones before it as one.
     let mut held = None;
@@ -469,7 +477,9 @@ pub fn run() -> Result<(), Error> {
                     println!("[{}] powerd: {:?}.", Local::now().format("%H:%M:%S"), de);
                 }
                 // Touches and button presses: the reading time of the open book.
-                if matches!(de, DeviceEvent::Finger { .. } | DeviceEvent::Button { .. }) {
+                // Not the fingers on the sleep screen (the buttons there were dropped above).
+                if matches!(de, DeviceEvent::Finger { .. } | DeviceEvent::Button { .. }) &&
+                   locate::<Intermission>(view.as_ref()).is_none() {
                     home::reading_stats::activity();
                 }
                 match de {
@@ -539,6 +549,13 @@ pub fn run() -> Result<(), Error> {
                         if context.online {
                             updater.net_up(&tx, &context);
                             tx.send(Event::Home(HomeAction::FeedsCheck)).ok();
+                        }
+                        // Turned while asleep: the screen follows now.
+                        if let Some(n) = turned.take() {
+                            tx.send(Event::Device(DeviceEvent::RotateScreen(n))).ok();
+                        }
+                        for msg in unread.drain(..) {
+                            tx.send(Event::Notify(msg)).ok();
                         }
                         // Woken with the power button: the touch lock goes off.
                         tx.send(Event::SetTouchLock(false)).ok();
@@ -614,6 +631,13 @@ pub fn run() -> Result<(), Error> {
                         tx.send(Event::BatteryTick).ok();
                     },
                     DeviceEvent::RotateScreen(n) => {
+                        // Asleep: the sleep screen stays as it was drawn. Turning the screen
+                        // would draw the book or Home again over it, as if the Kindle had
+                        // woken up, with powerd still asleep. Kept for the wake-up.
+                        if locate::<Intermission>(view.as_ref()).is_some() {
+                            turned = Some(n);
+                            continue;
+                        }
                         if let Some(rotation_lock) = context.settings.rotation_lock {
                             let orientation = CURRENT_DEVICE.orientation(n);
                             if rotation_lock == RotationLock::Current ||
@@ -627,7 +651,12 @@ pub fn run() -> Result<(), Error> {
                     },
                     // Kindle: the framework normally resets powerd's screen saver timer,
                     // since it's stopped, we need to do it ourselves.
-                    DeviceEvent::UserActivity => kindle::reset_screensaver_timer(),
+                    // Not asleep: a hand on the sleep screen mustn't hold the suspend back.
+                    DeviceEvent::UserActivity => {
+                        if !asleep {
+                            kindle::reset_screensaver_timer();
+                        }
+                    },
                     // A tap on the locked screen: how to unlock, now and then.
                     DeviceEvent::TouchIgnored => {
                         if let Some(msg) = unlocker.hint(Instant::now()) {
@@ -650,7 +679,7 @@ pub fn run() -> Result<(), Error> {
                         power_off(view.as_mut(), &mut history, &mut updating, &mut context);
                         exit_status = ExitStatus::PowerOff;
                         break;
-                    } else if v < context.settings.battery.warn {
+                    } else if v < context.settings.battery.warn && locate::<Intermission>(view.as_ref()).is_none() {
                         let notif = Notification::new("The battery capacity is getting low.".to_string(),
                                                       &tx, &mut rq, &mut context);
                         view.children_mut().push(Box::new(notif) as Box<dyn View>);
@@ -659,6 +688,8 @@ pub fn run() -> Result<(), Error> {
             },
             // Both page buttons together: no chapter jumps.
             Event::Gesture(_) if unlocker.swallows(&evt) => (),
+            // On the sleep screen: no screenshot, no refresh from two fingers.
+            Event::Gesture(GestureEvent::MultiTap(..)) if locate::<Intermission>(view.as_ref()).is_some() => (),
             Event::Gesture(ge) => {
                 match ge {
                     GestureEvent::HoldButtonLong(ButtonCode::Power) => {
@@ -832,6 +863,12 @@ pub fn run() -> Result<(), Error> {
                     view = next_view;
                 }
             },
+            // Asleep on Home: the sleep screen takes every event, and what a download sends
+            // back never reached Home (the feeds stuck on "Updating…" after a sleep during
+            // their update, no article opening any more). Straight to Home; drawn on wake-up.
+            Event::Home(_) if view.is::<Home>() && locate::<Intermission>(view.as_ref()).is_some() => {
+                view.handle_event(&evt, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), &mut context);
+            },
             // Titos: the reader's Next and the article it waits for, for Home below it; and the
             // feeds' update, finished while a reader was open (else stuck on "Updating…").
             Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..) |
@@ -847,7 +884,9 @@ pub fn run() -> Result<(), Error> {
             },
             Event::Back => {
                 if let Some(item) = history.pop() {
-                    view = item.view;
+                    // What's still to be read (a reminder stays until tapped) comes along.
+                    let mut closed = std::mem::replace(&mut view, item.view);
+                    transfer_notifications(closed.as_mut(), view.as_mut(), &mut rq, &mut context);
                     if item.monochrome != context.fb.monochrome() {
                         context.fb.set_monochrome(item.monochrome);
                     }
@@ -924,7 +963,8 @@ pub fn run() -> Result<(), Error> {
                 context.fb.toggle_dithered();
                 rq.add(RenderData::new(view.id(), context.fb.rect(), UpdateMode::Full));
             },
-            Event::Select(EntryId::Rotate(n)) if n != context.display.rotation && view.might_rotate() => {
+            Event::Select(EntryId::Rotate(n)) if n != context.display.rotation && view.might_rotate() &&
+                                                 locate::<Intermission>(view.as_ref()).is_none() => {
                 wait_for_all(&mut updating, &mut context);
                 if let Ok(dims) = context.fb.set_rotation(n) {
                     raw_sender.send(display_rotate_event(n)).ok();
@@ -977,6 +1017,12 @@ pub fn run() -> Result<(), Error> {
                 if let Some(entry) = history.get_mut(0).filter(|entry| entry.view.is::<Home>()) {
                     let (tx, _rx) = mpsc::channel();
                     entry.view.handle_event(&evt, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), &mut context);
+                }
+            },
+            // Asleep: it would be drawn over the sleep screen, and gone by the wake-up.
+            Event::Notify(msg) if asleep => {
+                if unread.len() < 4 && !unread.contains(&msg) {
+                    unread.push(msg);
                 }
             },
             Event::Notify(msg) => {

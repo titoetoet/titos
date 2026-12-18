@@ -54,6 +54,9 @@ pub struct State {
     pub ended: bool,
     /// Set once when there's no audio output, or a file can't be decoded.
     pub error: Option<String>,
+    /// Bumped by `load` and `seek`: a packet of before, still being written, doesn't put
+    /// its old position over the new one (saved against the new file).
+    generation: u64,
 }
 
 pub struct Player {
@@ -117,6 +120,7 @@ impl Player {
             let mut s = self.state.lock().unwrap();
             s.file = Some(path.to_path_buf());
             s.position = position;
+            s.generation += 1;
             s.playing = play;
             s.ended = false;
         }
@@ -134,7 +138,11 @@ impl Player {
     }
 
     pub fn seek(&self, position: f64) {
-        self.state.lock().unwrap().position = position.max(0.0);
+        {
+            let mut s = self.state.lock().unwrap();
+            s.position = position.max(0.0);
+            s.generation += 1;
+        }
         self.send(Request::Seek(position.max(0.0)));
     }
 
@@ -181,15 +189,16 @@ impl Source {
         Ok(Source { track: track.id, time_base: track.codec_params.time_base, format, decoder })
     }
 
-    /// Returns where it actually landed.
-    fn seek(&mut self, position: f64) -> f64 {
+    /// Returns where it actually landed; `None` if it couldn't (past the end): the reader is
+    /// still where it was. (It said "there" all the same, and the slider jumped back.)
+    fn seek(&mut self, position: f64) -> Option<f64> {
         let to = SeekTo::Time { time: Time::from(position.max(0.0)), track_id: Some(self.track) };
         match self.format.seek(SeekMode::Coarse, to) {
             Ok(seeked) => {
                 self.decoder.reset();
-                seconds(self.time_base, seeked.actual_ts, OUT_RATE)
+                Some(seconds(self.time_base, seeked.actual_ts, OUT_RATE))
             },
-            Err(_) => position,
+            Err(_) => None,
         }
     }
 }
@@ -371,6 +380,22 @@ struct Sink {
 
 /// How far a pipe may run ahead of real time (its own buffer).
 const PIPE_LEAD: Duration = Duration::from_millis(300);
+
+impl Sink {
+    /// Seconds written but not heard yet: the pipe's lead, and the output's own buffer
+    /// (audiomgrd and A2DP about 0.8 s, aplay's 0.25 s). No more than was written.
+    fn buffered(&self) -> f64 {
+        if self.child.is_none() {
+            return 0.0;
+        }
+        let output = match self.output {
+            Output::Mixer => 0.8,
+            Output::Command(_) => 0.25,
+            Output::Null => 0.0,
+        };
+        (PIPE_LEAD.as_secs_f64() + output).min(self.frames as f64 / OUT_RATE as f64)
+    }
+}
 /// How often to look for headphones while playing silently.
 const RETRY: Duration = Duration::from_secs(5);
 /// audiomgrd's ring and the A2DP chain still hold about a second when a file ends: the
@@ -546,10 +571,21 @@ impl Engine {
     }
 
     fn set_playing(&mut self, playing: bool) {
+        let was = self.playing;
         self.playing = playing;
         if !playing {
             if let Some(sink) = self.sink.take() {
+                // Paused: what the output still held is thrown away, unheard. Back that far,
+                // or each pause skipped a second of the book.
+                let unheard = if was { sink.buffered() } else { 0.0 };
                 sink.close();
+                if unheard > 0.0 {
+                    let back = (self.state.lock().unwrap().position - unheard * self.speed as f64).max(0.0);
+                    if let Some(at) = self.source.as_mut().and_then(|src| src.seek(back)) {
+                        self.resampler.clear();
+                        self.state.lock().unwrap().position = at;
+                    }
+                }
             }
         }
         self.state.lock().unwrap().playing = playing;
@@ -558,6 +594,14 @@ impl Engine {
     fn handle(&mut self, cmd: Request) {
         match cmd {
             Request::Load { path, position, play } => {
+                // Another chapter, picked while this one plays: what's still in the output's
+                // buffers (about a second) isn't heard after the tap. A file that ended isn't
+                // playing any more: its sink is kept, for the next to follow on.
+                if self.playing {
+                    if let Some(sink) = self.sink.take() {
+                        sink.close();
+                    }
+                }
                 // The book ended and goes back to its start, paused: its last seconds are
                 // still in the output's buffers, don't cut them off.
                 if !play && !self.playing {
@@ -568,7 +612,8 @@ impl Engine {
                 self.resampler.clear();
                 match Source::open(&path) {
                     Ok(mut src) => {
-                        let at = if position > 0.0 { src.seek(position) } else { 0.0 };
+                        // Couldn't get there (a position saved past the end): the start.
+                        let at = if position > 0.0 { src.seek(position).unwrap_or(0.0) } else { 0.0 };
                         self.source = Some(src);
                         {
                             let mut s = self.state.lock().unwrap();
@@ -592,7 +637,11 @@ impl Engine {
             Request::Pause => self.set_playing(false),
             Request::Seek(position) => {
                 if let Some(src) = self.source.as_mut() {
-                    let at = src.seek(position);
+                    let Some(at) = src.seek(position) else {
+                        eprintln!("Can't seek to {:.1} s.", position);
+                        (self.notify)();
+                        return;
+                    };
                     self.resampler.clear();
                     // Drop what the output buffered from before the seek.
                     if let Some(sink) = self.sink.take() {
@@ -614,6 +663,7 @@ impl Engine {
         };
         match next_packet(src) {
             Ok(Packet::Audio(samples, rate, end)) => {
+                let generation = self.state.lock().unwrap().generation;
                 let mut pcm = Vec::with_capacity(samples.len() + 4);
                 self.resampler.process(&samples, rate, self.speed, &mut pcm);
                 if self.sink.is_none() {
@@ -622,7 +672,12 @@ impl Engine {
                 if let Some(sink) = self.sink.as_mut() {
                     sink.write(&pcm, &mut self.warned, &self.state);
                 }
-                self.state.lock().unwrap().position = end;
+                {
+                    let mut s = self.state.lock().unwrap();
+                    if s.generation == generation {
+                        s.position = end;
+                    }
+                }
                 if self.last_tick.elapsed() >= TICK {
                     self.last_tick = Instant::now();
                     (self.notify)();

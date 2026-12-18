@@ -353,6 +353,11 @@ impl View for Explain {
                 bus.push_back(Event::Close(ViewId::Explain));
                 true
             },
+            // A swipe turns the page, and closes it: it goes on to the reader.
+            Event::Gesture(GestureEvent::Swipe { dir: crate::geom::Dir::West | crate::geom::Dir::East, .. }) => {
+                bus.push_back(Event::Close(ViewId::Explain));
+                false
+            },
             Event::Gesture(..) => true,
             // The page-turn buttons close it and turn the page.
             Event::Device(DeviceEvent::Button { code: ButtonCode::Forward | ButtonCode::Backward,

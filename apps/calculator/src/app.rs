@@ -309,8 +309,11 @@ impl CalcApp {
             Key::Func(f) => self.expr.push(Tok::Func(f)),
             Key::Const(c) => self.expr.push(Tok::Const(c)),
             Key::Square => {
-                self.expr.push(Tok::Op('^'));
-                self.expr.push(Tok::Digit('2'));
+                // Only after something to square: alone, `^` is refused and a bare 2 stayed.
+                if self.expr.ends_operand() {
+                    self.expr.push(Tok::Op('^'));
+                    self.expr.push(Tok::Digit('2'));
+                }
             },
             Key::Fact => self.expr.push(Tok::Fact),
             Key::Back => self.expr.backspace(),
@@ -372,6 +375,10 @@ impl CalcApp {
             let value = self.history[i].value;
             if let Some(Ok(_)) | Some(Err(_)) = self.done.take() {
                 self.expr.clear();
+            }
+            // After a number: times it, as it's computed (it showed `53` and gave 15).
+            if self.expr.ends_operand() {
+                self.expr.push(Tok::Op('×'));
             }
             self.expr.push(Tok::Num(value));
             self.refresh(self.regions().display, rq);

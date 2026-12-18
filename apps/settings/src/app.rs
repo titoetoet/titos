@@ -771,7 +771,9 @@ impl SettingsApp {
     }
 
     /// Polls wifid until it settles (connected, or off), up to `secs` seconds.
-    fn watch_wifi(&self, hub: &Hub, secs: u64, want: Option<String>) {
+    /// `on`: Wi-Fi just switched to that (`None`: joining `want`). Turned on, wifid may still
+    /// say off at the first look: that isn't settled (the switch flipped back to Off).
+    fn watch_wifi(&self, hub: &Hub, secs: u64, want: Option<String>, on: Option<bool>) {
         self.spawn(hub, move || {
             let start = Instant::now();
             loop {
@@ -779,6 +781,7 @@ impl SettingsApp {
                 let status = sys::wifi_status();
                 let settled = match &want {
                     Some(name) => status.connected() && status.essid.as_deref() == Some(name.as_str()),
+                    None if on == Some(true) => status.enabled && (status.connected() || status.state == "READY"),
                     None => status.connected() || !status.enabled || status.state == "READY",
                 };
                 if settled || start.elapsed() > Duration::from_secs(secs) {
@@ -845,7 +848,9 @@ impl SettingsApp {
                             hub.send(Event::Notify(format!("Connected to {}.", name))).ok();
                         }
                     }
-                    let rescan = status.enabled && !self.data.wifi.enabled;
+                    // On, and nothing listed yet: look for the networks (the switch already says
+                    // on when this comes, so "was off" never held).
+                    let rescan = status.enabled && self.data.networks.is_empty() && !self.data.scanning;
                     self.data.wifi = status;
                     if rescan && *self.page() == Page::Network {
                         self.scan(hub);
@@ -1250,7 +1255,7 @@ impl SettingsApp {
         }
         if self.conf.theme().is_none() {
             let before = toml::to_string(&self.conf.theme_values()).unwrap_or_default();
-            if let Err(e) = std::fs::create_dir_all(&places.state).and_then(|_| std::fs::write(places.before_theme(), before)) {
+            if let Err(e) = std::fs::create_dir_all(&places.state).and_then(|_| ui::titos_file::write_atomic(&places.before_theme(), before.as_bytes())) {
                 hub.send(Event::Notify(format!("Can't keep your settings to put them back: {}.", e))).ok();
                 return;
             }
@@ -1429,7 +1434,7 @@ impl SettingsApp {
                     self.data.wifi = WifiStatus { enabled: false, state: "NA".to_string(), ..Default::default() };
                     self.data.networks.clear();
                 }
-                self.watch_wifi(hub, 20, None);
+                self.watch_wifi(hub, 20, None, Some(on));
                 self.refresh_body(rq);
             },
             Action::Unavailable(msg) => { hub.send(Event::Notify(msg.to_string())).ok(); },
@@ -1531,7 +1536,7 @@ impl SettingsApp {
             Action::Connect(essid) => {
                 if sys::connect(&essid) {
                     self.data.connecting = Some(essid.clone());
-                    self.watch_wifi(hub, 25, Some(essid));
+                    self.watch_wifi(hub, 25, Some(essid), None);
                 } else {
                     hub.send(Event::Notify(format!("Can't connect to {}.", essid))).ok();
                 }
@@ -1945,7 +1950,7 @@ impl SettingsApp {
                     self.kbd = None;
                 }
                 self.data.connecting = Some(essid.clone());
-                self.watch_wifi(hub, 30, Some(essid));
+                self.watch_wifi(hub, 30, Some(essid), None);
                 self.refresh_all(rq, context);
             },
             Err(e) => {
@@ -2416,6 +2421,11 @@ impl View for SettingsApp {
                 false
             },
             Event::Gesture(GestureEvent::Swipe { dir, start, .. }) if self.rect.includes(start) => {
+                // A question is up: answered first (the page changed under it, and its
+                // answer then did nothing).
+                if self.confirm.is_some() {
+                    return true;
+                }
                 if self.kbd.as_ref().is_some_and(|k| k.rect.includes(start)) {
                     return true;
                 }
@@ -2428,6 +2438,9 @@ impl View for SettingsApp {
                 true
             },
             Event::Device(DeviceEvent::Button { code, status: ButtonStatus::Pressed, .. }) => {
+                if self.confirm.is_some() {
+                    return true;
+                }
                 let count = self.layout(&mut context.fonts).0.len();
                 match code {
                     ButtonCode::Forward => self.turn(true, count, rq),
@@ -2601,6 +2614,14 @@ impl ui::app::App for SettingsApp {
     fn on_wake(&mut self) {
         if matches!(self.page(), Page::Network | Page::NetworkInfo | Page::Connections) {
             self.data.wifi = sys::wifi_status();
+        }
+        // The battery as it is after the night, not as it was when the Kindle went to sleep
+        // (read from sysfs: no wait).
+        if matches!(self.page(), Page::Main | Page::Resting | Page::Battery) {
+            self.data.battery = sys::battery();
+            if !matches!(self.page(), Page::Main) {
+                self.data.sleeps = power::load_sleeps();
+            }
         }
     }
 

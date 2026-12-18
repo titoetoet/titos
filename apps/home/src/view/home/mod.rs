@@ -341,7 +341,7 @@ impl Home {
             feed_page: 0,
             feeds_fetching: false,
             feeds_manual: false,
-            feeds_last_fetch: None,
+            feeds_last_fetch: remembered_feeds_fetch(),
             feeds_status: String::new(),
             article_loading: None,
             article_replace: false,
@@ -1830,10 +1830,13 @@ impl Home {
             None => return,
         };
         if !item.needs_article() {
+            // The one still downloading no longer opens over this one.
+            self.article_loading = None;
             self.open_article_now(id, replace, hub);
             return;
         }
-        if self.article_loading.is_some() {
+        // The last one tapped wins: the other's `ArticleFetched` is then ignored.
+        if self.article_loading.as_deref() == Some(id) {
             return;
         }
         self.article_loading = Some(item.id.clone());
@@ -2346,6 +2349,9 @@ impl View for Home {
                         let now = chrono::Utc::now().timestamp();
                         // Nothing came (Wi-Fi not quite back after a wake): try again in a minute.
                         self.feeds_last_fetch = Some(if *failed == *total { now - FEEDS_MAX_AGE + 60 } else { now });
+                        if *failed != *total {
+                            remember_feeds_fetch(now);
+                        }
                         self.feed_store().save_items();
                         let status = if *failed == *total { "Offline".to_string() } else { updated_label(now, &context.settings.time_format) };
                         self.feeds_status = status;
@@ -2723,14 +2729,20 @@ impl View for Home {
     }
 
     fn resize(&mut self, rect: Rectangle, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
-        // Drop the overlays: they're positioned for the previous geometry.
-        self.children.truncate(self.base_len);
+        // Drop the overlays: they're positioned for the previous geometry. Not the messages: a
+        // reminder stays until tapped, and comes only once.
+        let notifications: Vec<Box<dyn View>> = self.children.split_off(self.base_len.min(self.children.len()))
+                                                    .into_iter().filter(|c| c.is::<Notification>()).collect();
         if self.focus.is_some() {
             context.kb_rect = Rectangle::default();
             self.focus = None;
         }
         self.rect = rect;
         self.rebuild(hub, rq, context);
+        for mut notif in notifications {
+            notif.resize(rect, hub, rq, context);
+            self.children.push(notif);
+        }
         rq.add(RenderData::new(self.id, self.rect, UpdateMode::Full));
     }
 
@@ -2753,4 +2765,31 @@ impl View for Home {
     fn id(&self) -> Id {
         self.id
     }
+}
+
+/// When the feeds were last fetched, kept across Titos' restarts (it starts again after every
+/// app): without it, each return from Notes or the Calendar downloaded all the feeds again.
+/// In `/tmp`: gone with a reboot, and no write to the flash.
+#[cfg(not(feature = "emulator"))]
+const FEEDS_FETCHED_FILE: &str = "/tmp/titos_feeds_fetched";
+
+#[cfg(not(feature = "emulator"))]
+fn remembered_feeds_fetch() -> Option<i64> {
+    let then: i64 = std::fs::read_to_string(FEEDS_FETCHED_FILE).ok()?.trim().parse().ok()?;
+    // Not from a clock that has since been set back.
+    (then <= chrono::Utc::now().timestamp()).then_some(then)
+}
+
+#[cfg(not(feature = "emulator"))]
+fn remember_feeds_fetch(now: i64) {
+    std::fs::write(FEEDS_FETCHED_FILE, now.to_string()).ok();
+}
+
+#[cfg(feature = "emulator")]
+fn remembered_feeds_fetch() -> Option<i64> {
+    None
+}
+
+#[cfg(feature = "emulator")]
+fn remember_feeds_fetch(_now: i64) {
 }
