@@ -455,7 +455,9 @@ fn main() -> Result<(), Error> {
                     history.push(view as Box<dyn View>);
                     view = next_view;
                 },
-                Event::Select(EntryId::Rotate(n)) if n != context.display.rotation && view.might_rotate() => {
+                // Not on the sleep screen, as on the Kindle (`app.rs`).
+                Event::Select(EntryId::Rotate(n)) if n != context.display.rotation && view.might_rotate() &&
+                                                     locate::<Intermission>(view.as_ref()).is_none() => {
                     wait_for_all(&mut updating, &mut context);
                     if let Ok(dims) = context.fb.set_rotation(n) {
                         context.display.rotation = n;

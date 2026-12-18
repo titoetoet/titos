@@ -175,6 +175,7 @@ pub struct Reader {
     // A bookmark, highlight or note was added, changed or removed: saved after the event.
     marks_changed: bool,
     finished: bool,
+    page_end: Option<usize>,                         // Titos: where the next page starts (`update`).
     // Where to hand the document back when the reader goes away, with its path and
     // layout settings (set by `quit`).
     prepared: Option<(PreparedSlot, PathBuf, LayoutSettings)>,
@@ -430,6 +431,7 @@ impl Reader {
                 ephemeral: false,
                 marks_changed: false,
                 finished: false,
+                page_end: None,
                 prepared: None,
                 article: None,
                 web: None,
@@ -543,6 +545,7 @@ impl Reader {
             ephemeral: true,
             marks_changed: false,
             finished: false,
+            page_end: None,
             prepared: None,
             article,
             web,
@@ -644,6 +647,9 @@ impl Reader {
             }
 
             self.current_page = location;
+            // Reading on elsewhere after "The end of the book.": not finished any more (it
+            // opened at the first page again the next time).
+            self.finished = false;
             self.selection = None;
             self.drop_selection_bar(rq);
             self.state = State::Idle;
@@ -710,10 +716,23 @@ impl Reader {
         min_loc.and_then(|min| max_loc.map(|max| [min, max]))
     }
 
+    /// The bookmarks on the page shown, which ends where the next starts (`end`). A bookmark
+    /// is where its page started when it was set: with another font size, margins or the
+    /// screen turned, the same text is in the middle of a page.
+    fn bookmarks_here(&self, end: Option<usize>) -> Vec<usize> {
+        let start = self.current_page;
+        let end = end.unwrap_or(usize::MAX).max(start + 1);
+        self.info.reader.as_ref()
+            .map(|r| r.bookmarks.range(start..end).copied().collect())
+            .unwrap_or_default()
+    }
+
     fn go_to_bookmark(&mut self, dir: CycleDir, hub: &Hub, rq: &mut RenderQueue, context: &Context) {
+        // Past the ones on this page.
+        let after = self.page_end.unwrap_or(0).max(self.current_page + 1);
         let loc_bkm = self.info.reader.as_ref().and_then(|r| {
             match dir {
-                CycleDir::Next => r.bookmarks.range(self.current_page+1 ..)
+                CycleDir::Next => r.bookmarks.range(after ..)
                                    .next().cloned(),
                 CycleDir::Previous => r.bookmarks.range(.. self.current_page)
                                        .next_back().cloned(),
@@ -785,6 +804,7 @@ impl Reader {
                 }
 
                 self.current_page = location;
+                self.finished = false;
                 // Titos: the selection stays, for a tap on this page to stretch it here; the
                 // words of the page left are kept with it, for its text.
                 let keep = self.selection.is_some();
@@ -866,6 +886,7 @@ impl Reader {
         }
         if let Some(location) = loc {
             self.current_page = location;
+            self.finished = false;
             self.selection = None;
             self.drop_selection_bar(rq);
             self.state = State::Idle;
@@ -889,6 +910,7 @@ impl Reader {
                 s.current_page = s.highlights.range(..=location).count().saturating_sub(1);
             }
             self.current_page = location;
+            self.finished = false;
             self.update_results_bar(rq);
             self.update_bottom_bar(rq);
             let mode = self.page_turn_mode(context);
@@ -924,8 +946,7 @@ impl Reader {
             pages_count: self.pages_count,
             bytes_per_page: doc.bytes_per_page().round() as usize,
         };
-        let bookmarked = self.info.reader.as_ref()
-                             .is_some_and(|r| r.bookmarks.contains(&self.current_page));
+        let bookmarked = !self.bookmarks_here(doc.next_page(self.current_page)).is_empty();
         (chapter, progress, bookmarked)
     }
 
@@ -1385,6 +1406,7 @@ impl Reader {
 
         self.chunks.clear();
         let location = self.current_page;
+        self.page_end = self.doc.lock().unwrap().next_page(location);
         self.load_pixmap(location);
         self.load_text(location);
         let Resource { frame, scale, .. } = self.cache[&location];
@@ -1446,6 +1468,10 @@ impl Reader {
     }
 
     fn search(&mut self, text: &str, query: Regex, hub: &Hub, rq: &mut RenderQueue) {
+        // The one before stops: it went on through the book, holding it.
+        if let Some(ref old) = self.search {
+            old.running.store(false, AtomicOrdering::Relaxed);
+        }
         let s = Search {
             query: text.to_string(),
             .. Default::default()
@@ -2468,9 +2494,17 @@ impl Reader {
     }
 
     fn toggle_bookmark(&mut self, rq: &mut RenderQueue) {
+        let end = self.doc.lock().unwrap().next_page(self.current_page);
+        self.page_end = end;
+        let here = self.bookmarks_here(end);
+        let page = self.current_page;
         if let Some(ref mut r) = self.info.reader {
-            if !r.bookmarks.insert(self.current_page) {
-                r.bookmarks.remove(&self.current_page);
+            if here.is_empty() {
+                r.bookmarks.insert(page);
+            } else {
+                for location in here {
+                    r.bookmarks.remove(&location);
+                }
             }
             self.marks_changed = true;
         }
@@ -3076,6 +3110,9 @@ impl Reader {
         let path = context.library.home.join(&self.info.file.path);
         // As laid out (half the screen in Bilingual mode).
         let settings = self.layout(context);
+        // A size asked for a moment ago, not laid out yet: now, or the book handed back as
+        // "laid out like this" opened at the old size (nothing to do otherwise).
+        self.doc.lock().unwrap().set_layout(&settings);
         self.prepared = Some((context.prepared.clone(), path, settings));
     }
 
@@ -3764,6 +3801,17 @@ impl Reader {
                                     _ => ((number - 1.0) * bpp).max(0.0).round() as usize,
                                 }
                             };
+                            // The page that starts there or after: the one holding that
+                            // position starts before it, and is numbered n - 1.
+                            let location = if prefix.is_none() {
+                                let mut doc = self.doc.lock().unwrap();
+                                match doc.page_at(location) {
+                                    Some(p) if p < location => doc.next_page(p).unwrap_or(location),
+                                    _ => location,
+                                }
+                            } else {
+                                location
+                            };
                             self.go_to_page(location, true, hub, rq, context);
                         }
                     }
@@ -4446,7 +4494,7 @@ impl View for Reader {
             }
         }
 
-        if self.info.reader.as_ref().map_or(false, |r| r.bookmarks.contains(&self.current_page)) {
+        if !self.bookmarks_here(self.page_end).is_empty() {
             let dpi = CURRENT_DEVICE.dpi;
             let thickness = scale_by_dpi(3.0, dpi) as u16;
             let radius = mm_to_px(0.4, dpi) as i32 + thickness as i32;
@@ -4605,6 +4653,8 @@ impl View for Reader {
         self.update(Some(UpdateMode::Full), hub, rq, context);
         // The page count changed too.
         self.update_bottom_bar(rq);
+        // The More sheet's Rotate: from the way the screen is turned now.
+        self.update_reading_settings(rq, context);
     }
 
     fn might_rotate(&self) -> bool {

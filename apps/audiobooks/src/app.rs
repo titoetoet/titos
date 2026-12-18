@@ -623,8 +623,12 @@ impl AudiobooksApp {
             // position saved, and nothing keeps the Kindle awake any more (`AWAKE_EVERY` is
             // only while playing): powerd's screen saver comes in its time and the Kindle
             // sleeps. In the background, Audiobooks then quits (`done_in_background`).
-            if due && playing {
+            // Run out while paused by hand: it's over, or it would stop the book right after
+            // the next play.
+            if due {
                 self.sleep = None;
+            }
+            if due && playing {
                 self.remote_paused = None;
                 self.player.pause();
                 self.save();

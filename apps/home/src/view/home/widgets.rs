@@ -649,7 +649,10 @@ impl QuickPanel {
     /// Across `width`, from `top` down (its height depends on what it shows).
     pub fn new(width: &Rectangle, top: i32, context: &mut Context) -> QuickPanel {
         let setup = ::ui::quick_panel::Setup {
-            wifi: context.settings.wifi,
+            // The radio, not only the setting: power-watch turns it off when idle, and the
+            // tile said "on" (two taps to get Wi-Fi back).
+            wifi: context.settings.wifi &&
+                  (cfg!(feature = "emulator") || std::path::Path::new("/sys/class/net/wlan0").exists()),
             bluetooth: ::ui::quick_panel::bluetooth_state(),
             auto_rotate: Some(context.settings.rotation_lock.is_none()),
             can_open_app: true,
@@ -674,9 +677,7 @@ impl QuickPanel {
             match action {
                 PanelAction::Close => bus.push_back(Event::Home(Action::Quick(QuickAction::Close))),
                 PanelAction::Wifi(on) => {
-                    if on != context.settings.wifi {
-                        hub.send(Event::Select(EntryId::ToggleWifi)).ok();
-                    }
+                    hub.send(Event::SetWifi(on)).ok();
                 },
                 PanelAction::Bluetooth(on) => {
                     let hub = hub.clone();

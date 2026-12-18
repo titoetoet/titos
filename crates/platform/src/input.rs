@@ -557,7 +557,16 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
     // even for a new contact (a second tap on the same column only sends Y).
     let mut slot_positions: FxHashMap<i32, Point> = FxHashMap::default();
 
+    // Something from a finger or a button since the last report. The accelerometer may share
+    // its device with the page buttons (KOA3): its reports alone (the device moved, in a bag)
+    // aren't the user's activity, and must not push the sleep back.
+    let mut frame_input = false;
+
     while let Ok(evt) = rx.recv() {
+        if evt.kind == EV_KEY && !matches!(evt.code, KEY_ROTATE_DISPLAY | KEY_BUTTON_SCHEME) ||
+           evt.kind == EV_ABS && evt.code != ABS_PRESSURE {
+            frame_input = true;
+        }
         // Titos: real multi-touch protocol B (the KOA3 touchscreen). The kernel only sends
         // what changed: the tracking id comes once when the finger lands and -1 when it
         // lifts, the frames in between only carry the position or the pressure. The old
@@ -593,10 +602,11 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
             continue;
         }
         if proto == TouchProto::MultiB && evt.kind == EV_SYN && evt.code == SYN_REPORT {
-            if (evt.time.tv_sec - last_activity).abs() >= 60 {
+            if frame_input && (evt.time.tv_sec - last_activity).abs() >= 60 {
                 last_activity = evt.time.tv_sec;
                 ty.send(DeviceEvent::UserActivity).ok();
             }
+            frame_input = false;
             let time = seconds(evt.time);
             for (&slot, (tracking_id, state)) in slots.iter_mut() {
                 let position = state.position;
@@ -660,10 +670,11 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
         } else if evt.kind == EV_SYN && evt.code == SYN_REPORT {
             // The absolute value accounts for the wrapping around that might occur,
             // since `tv_sec` can't grow forever.
-            if (evt.time.tv_sec - last_activity).abs() >= 60 {
+            if frame_input && (evt.time.tv_sec - last_activity).abs() >= 60 {
                 last_activity = evt.time.tv_sec;
                 ty.send(DeviceEvent::UserActivity).ok();
             }
+            frame_input = false;
 
             if proto == TouchProto::MultiB {
                 fingers.retain(|other_id, other_position| {

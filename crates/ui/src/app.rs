@@ -291,6 +291,10 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
     // When powerd was last asked whether the Kindle is really asleep (a touch on the sleep
     // screen): `outOfScreenSaver` can be missed over a long sleep.
     let mut wake_check: Option<Instant> = None;
+    // The way the device was last turned while asleep: the screen follows on wake-up.
+    let mut turned: Option<i8> = None;
+    // The messages that came while asleep: they'd be gone (4 s) before anyone could read them.
+    let mut unread: Vec<String> = Vec::new();
     println!("{} is running.", spec.name);
 
     while let Ok(evt) = rx.recv() {
@@ -315,6 +319,12 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
                 asleep = false;
                 app.on_wake();
                 rq.add(RenderData::new(app.id(), *app.rect(), UpdateMode::Full));
+                if let Some(n) = turned.take() {
+                    tx.send(Event::Device(DeviceEvent::RotateScreen(n))).ok();
+                }
+                for msg in unread.drain(..) {
+                    tx.send(Event::Notify(msg)).ok();
+                }
             },
             // `/mnt/us` is about to go to the PC.
             Event::Device(DeviceEvent::UserstoreUnavailable) if spec.userstore != Userstore::Stay => {
@@ -329,12 +339,21 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
                 app.on_quit();
                 break;
             },
-            Event::Device(DeviceEvent::UserActivity) => kindle::reset_screensaver_timer(),
+            // Not asleep: a hand on the sleep screen mustn't hold the suspend back.
+            Event::Device(DeviceEvent::UserActivity) => {
+                if !asleep {
+                    kindle::reset_screensaver_timer();
+                }
+            },
             // Portrait upside down and back: same size, the app is drawn again; landscape,
             // for the apps that turn to it, after a resize. The touch screen's mirroring
             // and the page turn buttons follow the rotation sent to `device_events`.
             Event::Device(DeviceEvent::RotateScreen(n)) => {
-                if asleep || !(0..4).contains(&n) || n == context.display.rotation ||
+                if asleep {
+                    turned = Some(n);
+                    continue;
+                }
+                if !(0..4).contains(&n) || n == context.display.rotation ||
                    !rotation_allowed(rotation_lock().as_deref(), n, app.might_rotate()) {
                     continue;
                 }
@@ -357,6 +376,11 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
                 }
             },
             Event::Gesture(_) if asleep => (),
+            Event::Notify(msg) if asleep => {
+                if unread.len() < 4 && !unread.contains(&msg) {
+                    unread.push(msg);
+                }
+            },
             _ => {
                 if let Flow::Quit = dispatch(&mut app, &evt, &tx, &mut bus, &mut rq, &mut context) {
                     break;

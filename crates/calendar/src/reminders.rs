@@ -115,10 +115,14 @@ impl Checker {
         if since > now {
             since = now - Duration::minutes(1);
         }
-        since = since.max(now - LATE_LIMIT);
+        // A day's reminder (due at midnight, or the evening before) isn't late while the day
+        // lasts: looked for further back than `LATE_LIMIT`, which is for the timed ones.
+        since = since.max(now - Duration::hours(48));
         fs::write(&self.state, now.format(TIME_FORMAT).to_string()).ok();
         let Some((_, store)) = self.cached.as_ref() else { return Vec::new() };
-        due(store, since, now)
+        let mut found = due(store, since, now);
+        found.retain(|d| d.at > now - LATE_LIMIT || (d.all_day && d.start.date() >= now.date()));
+        found
     }
 }
 

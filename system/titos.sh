@@ -512,13 +512,19 @@ while : ; do
 
 	# Menu Applications: the app (next_app), then Titos again. An update or a rollback: at the
 	# top of the loop.
-	if [ -e /tmp/titos_app ] || [ -e "$HANDOFF" ] || [ -e /tmp/titos_update ] || [ -e /tmp/titos_rollback ] ; then
-		continue
-	fi
-
+	# First: left behind (an app or an update asked for at the same moment), it turned the next
+	# reboot, power off or "Amazon UI" into a restart of Titos.
 	if [ -e /tmp/titos_userstore ] ; then
 		rm -f /tmp/titos_userstore
 		wait_userstore
+		continue
+	fi
+
+	# A hand-off still there after a crash is the one Titos was to take when it started (a book
+	# to open): it died before that, and would again and again, never counted as a crash.
+	[ "$STATUS" != 0 ] && rm -f "$HANDOFF"
+
+	if [ -e /tmp/titos_app ] || [ -e "$HANDOFF" ] || [ -e /tmp/titos_update ] || [ -e /tmp/titos_rollback ] ; then
 		continue
 	fi
 

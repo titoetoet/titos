@@ -158,6 +158,9 @@ pub fn main() -> Result<(), Error> {
     println!("[{:7.1} ms] first screen drawn", ms(start));
     let mut bus = VecDeque::with_capacity(4);
     let mut asleep = false;
+    // When powerd was last asked whether the Kindle is really asleep (a touch on the sleep
+    // screen): `outOfScreenSaver` can be missed over a long sleep (as in `ui::app`).
+    let mut wake_check: Option<Instant> = None;
     let mut background = false;
     println!("Audiobooks is running, library in {}.", data.display());
 
@@ -196,6 +199,12 @@ pub fn main() -> Result<(), Error> {
             },
             Event::Gesture(_) | Event::Back | Event::Notify(_) if background => (),
             Event::Device(DeviceEvent::Finger { .. } | DeviceEvent::Button { .. }) if background => (),
+            // The minute, in the background: the sleep timer and the pause limit, but not the
+            // calendar's reminders (`dispatch`), which Titos, in front, shows: taken here,
+            // they'd be lost with the hidden screen.
+            Event::ClockTick if background => {
+                app.handle_event(&evt, &tx, &mut bus, &mut rq, &mut context);
+            },
             // The Kindle suspends: the playback would stop anyway.
             Event::Device(DeviceEvent::ScreenSaverOn) => {
                 app.pause();
@@ -206,6 +215,7 @@ pub fn main() -> Result<(), Error> {
                 }
                 asleep = true;
             },
+            Event::Device(DeviceEvent::ScreenSaverOff) if !asleep => (),
             Event::Device(DeviceEvent::ScreenSaverOff) => {
                 asleep = false;
                 rq.add(RenderData::new(app.id(), *app.rect(), UpdateMode::Full));
@@ -220,8 +230,27 @@ pub fn main() -> Result<(), Error> {
                 app.pause();
                 break;
             },
-            Event::Device(DeviceEvent::UserActivity) => kindle::reset_screensaver_timer(),
-            Event::Gesture(_) | Event::Device(DeviceEvent::Finger { .. }) if asleep => (),
+            // Not asleep: a hand on the sleep screen mustn't hold the suspend back.
+            Event::Device(DeviceEvent::UserActivity) => {
+                if !asleep {
+                    kindle::reset_screensaver_timer();
+                }
+            },
+            // Asleep: nothing from the screen or the page buttons (a press in a bag skipped
+            // 30 s). Someone trying: if powerd is awake, the wake-up was missed.
+            Event::Device(DeviceEvent::Finger { .. } | DeviceEvent::Button { .. }) if asleep => {
+                if wake_check.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+                    wake_check = Some(Instant::now());
+                    let tx = tx.clone();
+                    thread::spawn(move || {
+                        if kindle::lipc::powerd_state().as_deref() == Some("active") {
+                            println!("powerd is active, the sleep screen still up: waking up.");
+                            tx.send(Event::Device(DeviceEvent::ScreenSaverOff)).ok();
+                        }
+                    });
+                }
+            },
+            Event::Gesture(_) if asleep => (),
             _ => match dispatch(&mut app, &evt, &tx, &mut bus, &mut rq, &mut context) {
                 Flow::Quit => break,
                 Flow::Background => {
