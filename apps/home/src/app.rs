@@ -233,6 +233,27 @@ fn toggle_wifi_ssh(tx: &Sender<Event>, context: &mut Context) {
     });
 }
 
+/// Asks powerd, on its own thread, whether the Kindle is awake although the sleep screen is
+/// still up: then `outOfScreenSaver` was missed (its listener died over a long sleep), and
+/// Titos wakes up as if it had come (`Event::Device(ScreenSaverOff)`). At most once every
+/// `WAKE_CHECK_INTERVAL`, after `delay`.
+fn check_awake(tx: &Sender<Event>, last: &mut Option<Instant>, delay: Duration) {
+    const WAKE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+    if last.is_some_and(|t| t.elapsed() < WAKE_CHECK_INTERVAL) {
+        return;
+    }
+    *last = Some(Instant::now());
+    let tx = tx.clone();
+    thread::spawn(move || {
+        thread::sleep(delay);
+        let state = kindle::lipc::powerd_state();
+        if state.as_deref() == Some("active") {
+            println!("[{}] powerd is active, the sleep screen still up: waking up.", Local::now().format("%H:%M:%S"));
+            tx.send(Event::Device(DeviceEvent::ScreenSaverOff)).ok();
+        }
+    });
+}
+
 #[derive(PartialEq)]
 enum ExitStatus {
     Quit,
@@ -370,6 +391,10 @@ pub fn run() -> Result<(), Error> {
     // TITOS_TRACE=1 (in config.sh): log every event handled by the main loop.
     let trace = env::var_os("TITOS_TRACE").is_some();
     let mut unlocker = Unlocker::default();
+    // The sleep screen is up (`ScreenSaverOn` until `ScreenSaverOff`), and when powerd was
+    // last asked whether it's really asleep (`check_awake`).
+    let mut asleep = false;
+    let mut wake_check: Option<Instant> = None;
 
     // A move held back by `next_event`, while it took the ones before it as one.
     let mut held = None;
@@ -429,9 +454,19 @@ pub fn run() -> Result<(), Error> {
                 // Asleep (the sleep screen is up, until `ScreenSaverOff`): drop the buttons.
                 // The sleep screen already swallows what reaches the views, but the light
                 // button is handled here and would toggle the light, and a press would count
-                // as reading time.
-                if matches!(de, DeviceEvent::Button { .. }) && locate::<Intermission>(view.as_ref()).is_some() {
-                    continue;
+                // as reading time. A touch or a press there means someone is trying to read:
+                // if powerd says the Kindle is awake, the wake-up was missed (`check_awake`).
+                if matches!(de, DeviceEvent::Button { .. } | DeviceEvent::Finger { .. }) && locate::<Intermission>(view.as_ref()).is_some() {
+                    if asleep {
+                        check_awake(&tx, &mut wake_check, Duration::ZERO);
+                    }
+                    if matches!(de, DeviceEvent::Button { .. }) {
+                        continue;
+                    }
+                }
+                if matches!(de, DeviceEvent::ScreenSaverOn | DeviceEvent::ScreenSaverOff |
+                                DeviceEvent::ReadyToSuspend(_) | DeviceEvent::WakeupFromSuspend) {
+                    println!("[{}] powerd: {:?}.", Local::now().format("%H:%M:%S"), de);
                 }
                 // Touches and button presses: the reading time of the open book.
                 if matches!(de, DeviceEvent::Finger { .. } | DeviceEvent::Button { .. }) {
@@ -459,6 +494,8 @@ pub fn run() -> Result<(), Error> {
                             context.fb.wait(token).ok();
                         }
                         view.children_mut().push(Box::new(interm) as Box<dyn View>);
+                        asleep = true;
+                        wake_check = None;
                     },
                     // The desk clock (`clock:` sleep screen): wake up at the next minute to
                     // redraw it. Otherwise `powerd` sleeps until the power button.
@@ -476,9 +513,20 @@ pub fn run() -> Result<(), Error> {
                     DeviceEvent::WakeupFromSuspend => {
                         if locate::<Intermission>(view.as_ref()).is_some() {
                             tx.send(Event::ClockTick).ok();
+                            // Woken by the power button, `outOfScreenSaver` follows at once;
+                            // if it doesn't come, powerd is asked (the desk clock's wake-ups
+                            // go back to sleep: powerd isn't active then).
+                            if asleep {
+                                wake_check = None;
+                                check_awake(&tx, &mut wake_check, Duration::from_secs(3));
+                            }
                         }
                     },
+                    // Already awake: the one `check_awake` sent, then powerd's (or the other
+                    // way round).
+                    DeviceEvent::ScreenSaverOff if !asleep => (),
                     DeviceEvent::ScreenSaverOff => {
+                        asleep = false;
                         if let Some(index) = locate::<Intermission>(view.as_ref()) {
                             let rect = *view.child(index).rect();
                             view.children_mut().remove(index);

@@ -23,47 +23,86 @@ use crate::input::{EV_ABS, EV_MSC, EV_SYN, MSC_RAW, SYN_REPORT, ABS_PRESSURE, AB
 // A static binary can't link liblipc, and these calls are rare (light changes,
 // sensor polling every few seconds at most), so spawning a process is fine.
 pub mod lipc {
-    use std::process::Command;
-    use anyhow::{Error, Context, format_err};
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::thread;
+    use std::time::{Duration, Instant};
+    use anyhow::{Error, format_err};
 
     pub const POWERD: &str = "com.lab126.powerd";
+
+    /// How long a `lipc-get-prop` / `lipc-set-prop` may take. They answer in a few
+    /// milliseconds, but one sent while powerd is suspending or waking the device up can
+    /// stay unanswered: called from the main loop (saving the light levels on
+    /// `goingToScreenSaver`), it would freeze Titos on its sleep screen for good.
+    pub const TIMEOUT: Duration = Duration::from_secs(3);
 
     // `lipc-get-prop` prints the bare value followed by a newline.
     pub fn parse_int(output: &str) -> Option<i64> {
         output.trim().parse::<i64>().ok()
     }
 
+    /// Runs `program` with `args`, its output (stdout) if it exits successfully within
+    /// `TIMEOUT`; killed otherwise.
+    pub fn run(program: &str, args: &[&str]) -> Result<String, Error> {
+        let mut child = Command::new(program).args(args)
+                                             .stdin(Stdio::null())
+                                             .stdout(Stdio::piped())
+                                             .stderr(Stdio::null())
+                                             .spawn()
+                                             .map_err(|e| format_err!("can't run {}: {}", program, e))?;
+        // Read on the side: a full pipe mustn't block the child (the values are short anyway).
+        let mut stdout = child.stdout.take();
+        let reader = thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(out) = stdout.as_mut() {
+                out.read_to_string(&mut text).ok();
+            }
+            text
+        });
+        let deadline = Instant::now() + TIMEOUT;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                Ok(None) => {
+                    child.kill().ok();
+                    child.wait().ok();
+                    return Err(format_err!("{} {}: no answer in {} s", program, args.join(" "), TIMEOUT.as_secs()));
+                },
+                Err(e) => return Err(format_err!("{} {}: {}", program, args.join(" "), e)),
+            }
+        };
+        let text = reader.join().unwrap_or_default();
+        if status.success() {
+            Ok(text)
+        } else {
+            Err(format_err!("{} {}: {}", program, args.join(" "), status))
+        }
+    }
+
     /// Whether wifid is connected to a network.
     pub fn wifi_connected() -> bool {
-        Command::new("lipc-get-prop")
-                .args(["com.lab126.wifid", "cmState"])
-                .output()
-                .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "CONNECTED")
+        get_string("com.lab126.wifid", "cmState").is_ok_and(|s| s == "CONNECTED")
+    }
+
+    pub fn get_string(publisher: &str, property: &str) -> Result<String, Error> {
+        run("lipc-get-prop", &[publisher, property]).map(|t| t.trim().to_string())
     }
 
     pub fn get_int(publisher: &str, property: &str) -> Result<i64, Error> {
-        let output = Command::new("lipc-get-prop")
-                             .args([publisher, property])
-                             .output()
-                             .with_context(|| format!("can't run lipc-get-prop {} {}", publisher, property))?;
-        if !output.status.success() {
-            return Err(format_err!("lipc-get-prop {} {}: {}", publisher, property, output.status));
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
+        let text = run("lipc-get-prop", &[publisher, property])?;
         parse_int(&text).ok_or_else(|| format_err!("unexpected value for {}.{}: {:?}", publisher, property, text.trim()))
     }
 
     pub fn set_int(publisher: &str, property: &str, value: i64) -> Result<(), Error> {
         let value = value.to_string();
-        let status = Command::new("lipc-set-prop")
-                             .args(["-i", publisher, property, value.as_str()])
-                             .status()
-                             .with_context(|| format!("can't run lipc-set-prop {} {}", publisher, property))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format_err!("lipc-set-prop {} {} {}: {}", publisher, property, value, status))
-        }
+        run("lipc-set-prop", &["-i", publisher, property, value.as_str()]).map(|_| ())
+    }
+
+    /// powerd's state: `active`, `screenSaver`, `readyToSuspend`, `suspended`…
+    pub fn powerd_state() -> Option<String> {
+        get_string(POWERD, "state").ok().filter(|s| !s.is_empty())
     }
 }
 
@@ -317,10 +356,8 @@ pub fn reset_screensaver_timer() {
 /// Asks `powerd` to wake the device up in `seconds` (sent on `readyToSuspend`, for the next
 /// suspend only). The desk clock uses it to redraw at each minute: see [`minute_wakeup`].
 pub fn set_rtc_wakeup(seconds: u32) {
-    Command::new("lipc-set-prop")
-            .args(["-i", "com.lab126.powerd", "rtcWakeup", &seconds.to_string()])
-            .status()
-            .ok();
+    lipc::set_int(lipc::POWERD, "rtcWakeup", seconds as i64)
+         .map_err(|e| eprintln!("Can't set the RTC wakeup: {:#}.", e)).ok();
 }
 
 /// Seconds from now to a minute boundary the alarm can't miss: `until_minute` is the time to the
@@ -441,8 +478,12 @@ fn volumd_event(line: &str) -> Option<DeviceEvent> {
 // The `lipc-wait-event` listeners: they outlive Titos unless killed (and ignore SIGTERM).
 static LISTENERS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
 
+// Set by `stop_system_events`: the listeners killed aren't started again.
+static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Stops the `lipc-wait-event` listeners: called when Titos quits.
 pub fn stop_system_events() {
+    STOPPING.store(true, std::sync::atomic::Ordering::SeqCst);
     for pid in LISTENERS.lock().unwrap().drain(..) {
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
     }
@@ -451,23 +492,53 @@ pub fn stop_system_events() {
 fn lipc_events(publisher: &'static str, events: &'static str,
                parse: fn(&str) -> Option<DeviceEvent>, tx: Sender<DeviceEvent>) {
     thread::spawn(move || {
-        let child = Command::new("lipc-wait-event")
-                            .args(["-m", publisher, events])
-                            .stdout(Stdio::piped())
-                            .spawn();
-        let Ok(mut child) = child.map_err(|e| eprintln!("Can't run lipc-wait-event {}: {:#}.", publisher, e)) else { return };
-        LISTENERS.lock().unwrap().push(child.id());
-        if let Some(stdout) = child.stdout.take() {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Some(evt) = parse(&line) {
-                    if tx.send(evt).is_err() {
-                        break;
+        // `lipc-wait-event` ends when lipcd or the publisher restarts, and has been seen to
+        // end over a long sleep (Oasis 2, FW 5.16.2): without listening again, Titos would
+        // never hear `outOfScreenSaver` and stay on its sleep screen, the touches swallowed.
+        let mut failures = 0u32;
+        loop {
+            let started = std::time::Instant::now();
+            let child = Command::new("lipc-wait-event")
+                                .args(["-m", publisher, events])
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::piped())
+                                .spawn();
+            let mut child = match child {
+                Ok(child) => child,
+                Err(e) => {
+                    eprintln!("Can't run lipc-wait-event {}: {:#}.", publisher, e);
+                    return;
+                },
+            };
+            LISTENERS.lock().unwrap().push(child.id());
+            let mut gone = false;
+            if let Some(stdout) = child.stdout.take() {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if let Some(evt) = parse(&line) {
+                        if tx.send(evt).is_err() {
+                            gone = true;
+                            break;
+                        }
                     }
                 }
             }
+            child.kill().ok();
+            child.wait().ok();
+            {
+                let mut listeners = LISTENERS.lock().unwrap();
+                let pid = child.id();
+                listeners.retain(|p| *p != pid);
+            }
+            // Titos is quitting (`stop_system_events` killed it, or no one listens).
+            if gone || STOPPING.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            // Quick deaths in a row: lipcd isn't there; wait longer between tries.
+            failures = if started.elapsed() < std::time::Duration::from_secs(10) { failures + 1 } else { 0 };
+            let delay = std::time::Duration::from_secs((1u64 << failures.min(5)).min(30));
+            eprintln!("lipc-wait-event {} ended: listening again in {} s.", publisher, delay.as_secs());
+            thread::sleep(delay);
         }
-        child.kill().ok();
-        child.wait().ok();
     });
 }
 
