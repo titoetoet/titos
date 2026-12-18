@@ -1409,13 +1409,20 @@ impl NotesApp {
     /// waveform, then once more in grays when typing pauses.
     fn after_edit(&mut self, before: (usize, usize, usize, i32), hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         let (old_line, old_top, old_count, old_height) = before;
+        // A ``` typed or deleted: every paragraph after it changes its look (code or not).
+        let fences = |screen: &Screen| match screen {
+            Screen::Edit(es) => es.layout.paras.iter().filter(|p| p.kind == Kind::Fence).count(),
+            _ => 0,
+        };
+        let old_fences = fences(&self.screen);
         self.layout_editor(&mut context.fonts);
         let body = self.regions().body;
+        let fences_changed = fences(&self.screen) != old_fences;
         let Screen::Edit(es) = &self.screen else { return };
         let first = old_line.min(es.cursor_line);
         let rect = if es.top != old_top {
             body
-        } else if es.layout.lines.len() == old_count && es.layout.height == old_height {
+        } else if es.layout.lines.len() == old_count && es.layout.height == old_height && !fences_changed {
             self.editor_band(first, old_line.max(es.cursor_line) + 1).unwrap_or(body)
         } else {
             self.editor_band(first, usize::MAX).unwrap_or(body)
@@ -1596,12 +1603,9 @@ impl NotesApp {
                 }
             },
             Screen::Edit(_) => {
-                if self.keyboard_top().is_none() {
-                    self.show_keyboard(context);
-                    self.layout_editor(&mut context.fonts);
-                    self.full_refresh(rq);
-                    return;
-                }
+                // Read with the keyboard away: the tap still puts the cursor where it landed
+                // (or ticks the box), then the keyboard comes. It went back to the old cursor.
+                let keyboard_hidden = self.keyboard_top().is_none();
                 let Some(before) = self.edit_snapshot() else { return };
                 let item = self.edit_geo().item;
                 let x0 = regions.body.min.x + pad;
@@ -1625,6 +1629,15 @@ impl NotesApp {
                     },
                     None => es.editor.text.len(),
                 };
+                if keyboard_hidden {
+                    es.editor.anchor = None;
+                    es.editor.cursor = index;
+                    self.show_keyboard(context);
+                    self.layout_editor(&mut context.fonts);
+                    self.word_changed(None);
+                    self.full_refresh(rq);
+                    return;
+                }
                 if es.editor.anchor.take().is_some() {
                     es.editor.cursor = index;
                     return self.edit_changed(rq, context);

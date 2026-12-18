@@ -436,7 +436,9 @@ fn current(e: &Editor) -> (Vec<Para>, usize) {
 fn replace_marker(e: &mut Editor, p: &Para, marker: &str) {
     let old = p.content - p.start;
     e.text.replace_range(p.start..p.content, marker);
-    if e.cursor >= p.content {
+    if e.cursor < p.start {
+        // In a paragraph before (a box ticked further down): it stays.
+    } else if e.cursor >= p.content {
         e.cursor = e.cursor + marker.len() - old;
     } else {
         e.cursor = p.start + marker.len();

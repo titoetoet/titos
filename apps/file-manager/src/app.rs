@@ -239,7 +239,8 @@ impl App {
         let prefs = format!("layout={}\nhidden={}\nsort={}\ncwd={}\ntelex={}\n",
                             if self.layout == Layout::Grid { "grid" } else { "list" },
                             self.hidden as u8, self.sort.key(), self.cwd.display(), self.telex as u8);
-        fs::write(PREFS_PATH, prefs).ok();
+        // Whole or not at all: cut short, the layout, the order and the last folder were lost.
+        ui::titos_file::write_atomic(std::path::Path::new(PREFS_PATH), prefs.as_bytes()).ok();
     }
 
     // ------------------------------------------------------------------ Folder
@@ -1164,6 +1165,8 @@ impl App {
                 }
             },
         }
+        // The selection's bar (or Paste's) gone: more entries a page, fewer pages ("3 / 2").
+        self.page = self.page.min(self.pages() - 1);
         self.redraw(rq);
     }
 
@@ -1357,6 +1360,7 @@ impl App {
             self.hub.send(Event::Quit).ok();
             return;
         }
+        self.page = self.page.min(self.pages() - 1);
         self.redraw(rq);
     }
 

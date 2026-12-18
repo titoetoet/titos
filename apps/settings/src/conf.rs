@@ -42,6 +42,9 @@ pub struct TitosConf {
     path: PathBuf,
     table: Table,
     dirty: bool,
+    /// The changes not saved yet, in order (a key and its value, `None`: removed): played
+    /// again over the file when another process changed it (`reload`).
+    pending: Vec<(Vec<String>, Option<Value>)>,
     /// Why the file couldn't be read or parsed. Then it's never written: the table is
     /// empty (defaults), and saving it would wipe Titos' settings.
     load_error: Option<String>,
@@ -77,16 +80,23 @@ impl TitosConf {
         if let Some(e) = &load_error {
             eprintln!("{}. Titos' settings won't be saved.", e);
         }
-        TitosConf { path: path.to_path_buf(), table, dirty: false, load_error }
+        TitosConf { path: path.to_path_buf(), table, dirty: false, pending: Vec::new(), load_error }
     }
 
     /// Reads the file again: another process changed it (the Quick Panel, `Event::TitosSettings`).
-    /// Changes not saved yet are written first, so they aren't lost.
+    /// The changes not saved yet are made again over it, and still to save. (They used to be
+    /// saved first, with the whole table as read before: what the other process had just
+    /// written, the light or Wi-Fi, was lost.)
     pub fn reload(&mut self) {
-        if self.dirty {
-            self.save().ok();
-        }
+        let pending = std::mem::take(&mut self.pending);
         *self = TitosConf::load(&self.path);
+        for (keys, value) in pending {
+            let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+            match value {
+                Some(value) => self.set(&keys, value),
+                None => self.remove(&keys),
+            }
+        }
     }
 
     /// Why Titos' settings couldn't be loaded (and so won't be saved).
@@ -110,6 +120,7 @@ impl TitosConf {
             .map_err(|e| format!("Can't write {}: {}.", self.path.display(), e))
             .inspect_err(|e| eprintln!("{}", e))?;
         self.dirty = false;
+        self.pending.clear();
         Ok(())
     }
 
@@ -136,8 +147,9 @@ impl TitosConf {
         }
         let last = keys[keys.len() - 1].to_string();
         if table.get(&last) != Some(&value) {
-            table.insert(last, value);
+            table.insert(last, value.clone());
             self.dirty = true;
+            self.pending.push((keys.iter().map(|k| k.to_string()).collect(), Some(value)));
         }
     }
 
@@ -151,6 +163,7 @@ impl TitosConf {
         }
         if table.remove(keys[keys.len() - 1]).is_some() {
             self.dirty = true;
+            self.pending.push((keys.iter().map(|k| k.to_string()).collect(), None));
         }
     }
 

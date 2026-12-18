@@ -534,7 +534,8 @@ impl AudiobooksApp {
         let playing = self.is_playing();
         let book = &mut self.library.data.books[i];
         let file = file.min(book.files.len() - 1);
-        let position = position.clamp(0.0, book.durations[file].max(0.0));
+        // Not the very end: a container can't seek there (the skip did nothing).
+        let position = position.clamp(0.0, (book.durations[file] - 1.0).max(0.0));
         book.progress.finished = false;
         if file != book.progress.file {
             book.progress.file = file;
@@ -590,6 +591,9 @@ impl AudiobooksApp {
             } else {
                 book.progress.position = book.durations.last().copied().unwrap_or(0.0);
                 book.progress.finished = true;
+                // An "end of chapter" timer set in the last one: done (it paused the next
+                // play at its first tick, the chapter being another).
+                self.sleep = None;
                 self.player.load(&book.files[0].clone(), 0.0, false);
                 book.progress.file = 0;
                 book.progress.position = 0.0;
@@ -1170,6 +1174,8 @@ impl AudiobooksApp {
                 let title = self.library.data.books[i].title.clone();
                 self.library.remove(i);
                 self.save();
+                // No longer "now playing" in the status bars and the Quick Panels.
+                self.publish();
                 hub.send(Event::Notify(format!("Removed {} (the files are still on the Kindle).", title))).ok();
             },
             Action::Filter(f) => {
