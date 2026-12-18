@@ -204,9 +204,15 @@ impl KindleFramebuffer {
         let mut dither_mode = EPDC_FLAG_USE_DITHERING_PASSTHROUGH;
         let mut quant_bit = 0;
 
+        // Page turns (`Partial`) are REAGL (GLR16), as in Amazon's reader: REAGL is made to be
+        // paired with a FULL update, which doesn't flash but drives every pixel of the region,
+        // so the ghosts of the page before are cleared at each turn (with PARTIAL, only the
+        // pixels that change are driven, and the ghosting piles up until the next flash).
+        // FBInk's and KOReader's `refresh_zelda` do the same; both keep the REAGL flag for
+        // GLD16 (REAGLD) only.
         let (update_mode, mut waveform_mode) = match mode {
             UpdateMode::Gui => (UPDATE_MODE_PARTIAL, WAVEFORM_MODE_AUTO),
-            UpdateMode::Partial => (UPDATE_MODE_PARTIAL, ZELDA_WAVEFORM_MODE_GLR16),
+            UpdateMode::Partial => (UPDATE_MODE_FULL, ZELDA_WAVEFORM_MODE_GLR16),
             UpdateMode::Full => (UPDATE_MODE_FULL, ZELDA_WAVEFORM_MODE_GC16),
             UpdateMode::Fast => (UPDATE_MODE_PARTIAL, ZELDA_WAVEFORM_MODE_A2),
             UpdateMode::FastMono => {
@@ -214,10 +220,8 @@ impl KindleFramebuffer {
                 (UPDATE_MODE_PARTIAL, ZELDA_WAVEFORM_MODE_A2)
             },
         };
-
-        if waveform_mode == ZELDA_WAVEFORM_MODE_GLR16 {
-            flags |= ZELDA_EPDC_FLAG_USE_REGAL;
-        }
+        // "REAGL all around" (KOReader): the histogram waveforms too.
+        let reagl = waveform_mode == ZELDA_WAVEFORM_MODE_GLR16;
 
         if monochrome && waveform_mode != ZELDA_WAVEFORM_MODE_A2 {
             waveform_mode = ZELDA_WAVEFORM_MODE_DU;
@@ -232,10 +236,10 @@ impl KindleFramebuffer {
         // variants for an inverted screen (GCK16, GLKW16). AUTO stays AUTO (the EPDC picks
         // the waveform, as FBInk leaves it), and DU, A2 have none: DU chosen above for
         // monochrome is right inverted too.
+        // GLKW16 is REAGL too: FULL as well (KOReader's `night_is_reagl`, KOA2 and KOA3).
         if self.inverted {
             if waveform_mode == ZELDA_WAVEFORM_MODE_GLR16 {
                 waveform_mode = ZELDA_WAVEFORM_MODE_GLKW16;
-                flags &= !ZELDA_EPDC_FLAG_USE_REGAL;
             } else if waveform_mode == ZELDA_WAVEFORM_MODE_GC16 {
                 waveform_mode = ZELDA_WAVEFORM_MODE_GCK16;
             }
@@ -251,8 +255,8 @@ impl KindleFramebuffer {
             dither_mode,
             quant_bit,
             alt_buffer_data: MxcfbAltBufferData::default(),
-            hist_bw_waveform_mode: ZELDA_WAVEFORM_MODE_DU,
-            hist_gray_waveform_mode: ZELDA_WAVEFORM_MODE_GC16,
+            hist_bw_waveform_mode: if reagl { ZELDA_WAVEFORM_MODE_GLR16 } else { ZELDA_WAVEFORM_MODE_DU },
+            hist_gray_waveform_mode: if reagl { ZELDA_WAVEFORM_MODE_GLR16 } else { ZELDA_WAVEFORM_MODE_GC16 },
             ts_pxp: 0,
             ts_epdc: 0,
         };

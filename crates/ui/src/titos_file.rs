@@ -21,7 +21,7 @@
 //!   `ignore-book-css`, `web-links-file`; `[reading.button-hold]` `top`, `bottom`;
 //!   `[reading.line-breaking]` `hyphen-penalty`, `stretch-tolerance`;
 //!   `[reading.full-refresh]` `every`, `every-dark`, `[reading.full-refresh.kinds.<kind>]`;
-//!   `[reading.touch]` `edge-width`, `corner-width`, `bottom-right-gesture`
+//!   `[reading.touch]` `edge-width`, `corner-width`, `bottom-right-gesture`, `tap-zones`
 //! - `[light]` `on`, `intensity`, `warmth`; `[light.warmth-schedule]`; `[[light.presets]]`
 //!   `time`, `light-sensor`, `intensity`, `warmth`
 //! - `[night]` `dark`, `wifi-off`, `start`, `morning`

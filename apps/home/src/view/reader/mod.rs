@@ -48,7 +48,7 @@ use crate::view::notification::Notification;
 use crate::view::explain::Explain;
 use crate::view::footnote::Footnote;
 use crate::view::picture::Picture;
-use crate::settings::{guess_frontlight, FinishedAction, BottomRightGestureAction, ButtonHoldAction};
+use crate::settings::{guess_frontlight, FinishedAction, BottomRightGestureAction, ButtonHoldAction, TapZones, TapZone};
 
 /// The largest text the reading settings offer, in points, whatever `titos.toml` says
 /// (it used to stop at 1.5 times the default size).
@@ -836,8 +836,8 @@ impl Reader {
                         };
                         match action {
                             FinishedAction::Notify => {
-                                let notif = Notification::new("No next page.".to_string(),
-                                                              hub, rq, context);
+                                let msg = if self.ephemeral { "No next page." } else { "The end of the book." };
+                                let notif = Notification::new(msg.to_string(), hub, rq, context);
                                 self.children.push(Box::new(notif) as Box<dyn View>);
                             },
                             FinishedAction::Close => {
@@ -3164,6 +3164,23 @@ impl Reader {
                 };
                 true
             },
+            // Titos: a swipe slanted across the page (a thumb's, from the corner of the
+            // Kindle) turns the page too, by which way it goes across.
+            Event::Gesture(GestureEvent::SlantedSwipe { dir, start, end }) if self.rect.includes(start) => {
+                if self.swallow.take().is_some() {
+                    return true;
+                }
+                // Steeper than 45°: not a page turn.
+                if (end.x - start.x).abs() < (end.y - start.y).abs() {
+                    return true;
+                }
+                self.toggle_bars(Some(false), hub, rq, context);
+                match dir {
+                    DiagDir::NorthWest | DiagDir::SouthWest => self.go_to_neighbor(CycleDir::Next, hub, rq, context),
+                    DiagDir::NorthEast | DiagDir::SouthEast => self.go_to_neighbor(CycleDir::Previous, hub, rq, context),
+                }
+                true
+            },
             Event::Gesture(GestureEvent::Arrow { dir, .. }) => {
                 match dir {
                     Dir::West => {
@@ -3573,48 +3590,66 @@ impl Reader {
                     return true;
                 }
 
-                // A picture, in the middle column (its sides still turn pages): two taps show it on
-                // the whole screen; one shows or hides the bars, once no second tap came.
-                if 5 * x >= width && 5 * x < 4 * width {
+                let tap_zones = context.settings.reader.tap_zones;
+                let columns = tap_zones == TapZones::Columns;
+
+                // Columns: a picture, in the middle column (its sides still turn pages): two
+                // taps show it on the whole screen; one shows or hides the bars, once no second
+                // tap came. (Like a Kindle, a tap turns the page at once: a hold shows it.)
+                if columns && 5 * x >= width && 5 * x < 4 * width {
                     if let Some((page, index)) = self.picture_at(center) {
                         self.wait_for_second_tap(center, TapTarget::Picture(page, index), hub);
                         return true;
                     }
                 }
 
-                // Titos: a tap on a word, in the middle column, selects nothing (a hold does): it
-                // shows or hides the bars, as a tap off the text does, but only once no second
-                // tap came (`DOUBLE_TAP_DELAY`): two taps on a word select its sentence.
+                // Columns: a tap on a word, in the middle column, selects nothing (a hold does):
+                // it shows or hides the bars, as a tap off the text does, but only once no
+                // second tap came (`DOUBLE_TAP_DELAY`): two taps on a word select its sentence.
                 let tap_jitter = (scale_by_dpi(TAP_WORD_JITTER, CURRENT_DEVICE.dpi) as i32).pow(2) as u32;
                 let words_here = self.web.is_none() || !in_band;
-                if words_here && 5 * x >= width && 5 * x < 4 * width {
+                if columns && words_here && 5 * x >= width && 5 * x < 4 * width {
                     if let Some((word, _)) = self.word_at(center, tap_jitter) {
                         self.wait_for_second_tap(center, TapTarget::Word(word.pos), hub);
                         return true;
                     }
                 }
 
-                // Titos: the page is cut in three columns, 1/5, 3/5 and 1/5 of its width:
-                // left goes back a page, right forward, the middle shows or hides the bars.
-                if self.web.is_some() && in_band && 5 * x >= width && 5 * x < 4 * width {
-                    self.toggle_bars(None, hub, rq, context);
-                } else if 5 * x < width {
-                    // Titos: turning the page hides the bars.
+                // Like a Kindle: with the bars up, a tap on the page puts them away, and turns
+                // no page (the reader looks at the page they covered).
+                if !columns && locate::<TopBar>(self).is_some() {
                     self.toggle_bars(Some(false), hub, rq, context);
-                    if self.search.is_none() {
-                        self.go_to_neighbor(CycleDir::Previous, hub, rq, context);
-                    } else {
-                        self.go_to_results_neighbor(CycleDir::Previous, hub, rq, context);
-                    }
-                } else if 5 * x >= 4 * width {
-                    self.toggle_bars(Some(false), hub, rq, context);
-                    if self.search.is_none() {
-                        self.go_to_neighbor(CycleDir::Next, hub, rq, context);
-                    } else {
-                        self.go_to_results_neighbor(CycleDir::Next, hub, rq, context);
-                    }
+                    return true;
+                }
+
+                // Where the tap landed (`TapZones`): like a Kindle, the left quarter goes back,
+                // the rest of the page forward, a band along the top and the bottom shows the
+                // bars; in columns, 1/5 back, 3/5 the bars, 1/5 forward. A web page's top and
+                // bottom bands always show the bars.
+                let zone = if self.web.is_some() && in_band && 5 * x >= width && 5 * x < 4 * width {
+                    TapZone::Bars
                 } else {
-                    self.toggle_bars(None, hub, rq, context);
+                    tap_zones.zone(x, y, width, height)
+                };
+                match zone {
+                    TapZone::Previous => {
+                        // Titos: turning the page hides the bars.
+                        self.toggle_bars(Some(false), hub, rq, context);
+                        if self.search.is_none() {
+                            self.go_to_neighbor(CycleDir::Previous, hub, rq, context);
+                        } else {
+                            self.go_to_results_neighbor(CycleDir::Previous, hub, rq, context);
+                        }
+                    },
+                    TapZone::Next => {
+                        self.toggle_bars(Some(false), hub, rq, context);
+                        if self.search.is_none() {
+                            self.go_to_neighbor(CycleDir::Next, hub, rq, context);
+                        } else {
+                            self.go_to_results_neighbor(CycleDir::Next, hub, rq, context);
+                        }
+                    },
+                    TapZone::Bars => self.toggle_bars(None, hub, rq, context),
                 }
 
                 true

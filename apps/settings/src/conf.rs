@@ -420,9 +420,19 @@ impl TitosConf {
         self.set(&["night", key], Value::String(time.to_string()));
     }
 
-    /// When a book is finished: close it (true, the default) or only say so (false).
+    /// When a book is finished: close it (true) or only say so (false, the default).
     pub fn finished_closes(&self) -> bool {
-        self.str(&["reading", "finished"]) != Some("notify")
+        self.str(&["reading", "finished"]) == Some("close")
+    }
+
+    /// Taps on the page as on a Kindle (true, the default: the left quarter back, the rest
+    /// forward, the top and bottom bands the bars) or in three columns (false).
+    pub fn tap_zones_kindle(&self) -> bool {
+        self.str(&["reading", "touch", "tap-zones"]) != Some("columns")
+    }
+
+    pub fn set_tap_zones_kindle(&mut self, on: bool) {
+        self.set(&["reading", "touch", "tap-zones"], Value::String(if on { "kindle" } else { "columns" }.to_string()));
     }
 
     pub fn set_finished_closes(&mut self, on: bool) {

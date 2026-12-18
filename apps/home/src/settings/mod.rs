@@ -289,6 +289,55 @@ pub struct ReaderSettings {
     /// A finger sliding up or down the page's left edge sets the brightness, the right
     /// edge the warmth (the Light sheet's "Edge swipe").
     pub edge_light: bool,
+    /// What a tap on the page does, by where it lands (`reading.touch.tap-zones`).
+    pub tap_zones: TapZones,
+}
+
+/// The regions of the page a tap turns pages in, or shows the bars (`reading.touch.tap-zones`).
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TapZones {
+    /// As on a Kindle: a band along the top (and the bottom) shows the bars, the left quarter
+    /// goes back a page, the rest of the page forward: one hand holding the Kindle turns
+    /// pages with a thumb anywhere.
+    Kindle,
+    /// Three columns, 1/5, 3/5 and 1/5 of the width: back, the bars, forward. Two taps on a
+    /// word in the middle select its sentence.
+    Columns,
+}
+
+/// Where a tap on the page lands, for `TapZones`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum TapZone {
+    Previous,
+    Next,
+    Bars,
+}
+
+impl TapZones {
+    /// The zone of a tap at (`x`, `y`) on a page `width` by `height`.
+    pub fn zone(self, x: i32, y: i32, width: i32, height: i32) -> TapZone {
+        match self {
+            TapZones::Kindle => {
+                if 8 * y < height || 10 * y >= 9 * height {
+                    TapZone::Bars
+                } else if 4 * x < width {
+                    TapZone::Previous
+                } else {
+                    TapZone::Next
+                }
+            },
+            TapZones::Columns => {
+                if 5 * x < width {
+                    TapZone::Previous
+                } else if 5 * x >= 4 * width {
+                    TapZone::Next
+                } else {
+                    TapZone::Bars
+                }
+            },
+        }
+    }
 }
 
 /// What a page-turn button does when it's held (`gesture::BUTTON_HOLD_DELAY`) rather than
@@ -408,7 +457,7 @@ impl Default for ParagraphBreakerSettings {
 impl Default for ReaderSettings {
     fn default() -> Self {
         ReaderSettings {
-            finished: FinishedAction::Close,
+            finished: FinishedAction::Notify,
             bottom_right_gesture: BottomRightGestureAction::ToggleDithered,
             strip_width: 0.6,
             corner_width: 0.4,
@@ -428,6 +477,7 @@ impl Default for ReaderSettings {
             progress_line: false,
             button_hold: ButtonHoldSettings::default(),
             edge_light: true,
+            tap_zones: TapZones::Kindle,
         }
     }
 }
@@ -494,6 +544,25 @@ impl Default for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tap_zones() {
+        let (w, h) = (1264, 1680);
+        let k = TapZones::Kindle;
+        // The left quarter back, the rest forward: the middle of the page too.
+        assert_eq!(k.zone(100, 800, w, h), TapZone::Previous);
+        assert_eq!(k.zone(632, 800, w, h), TapZone::Next);
+        assert_eq!(k.zone(1200, 800, w, h), TapZone::Next);
+        // The top and bottom bands: the bars.
+        assert_eq!(k.zone(632, 100, w, h), TapZone::Bars);
+        assert_eq!(k.zone(100, 1600, w, h), TapZone::Bars);
+        let c = TapZones::Columns;
+        assert_eq!(c.zone(100, 800, w, h), TapZone::Previous);
+        assert_eq!(c.zone(632, 800, w, h), TapZone::Bars);
+        assert_eq!(c.zone(1200, 100, w, h), TapZone::Next);
+        // Left out of the file: like a Kindle.
+        assert_eq!(ReaderSettings::default().tap_zones, TapZones::Kindle);
+    }
 
     #[test]
     fn button_hold_follows_the_scheme() {

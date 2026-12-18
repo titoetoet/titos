@@ -288,6 +288,9 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
     println!("[{:7.1} ms] first screen drawn", ms(start));
     let mut bus = VecDeque::with_capacity(4);
     let mut asleep = false;
+    // When powerd was last asked whether the Kindle is really asleep (a touch on the sleep
+    // screen): `outOfScreenSaver` can be missed over a long sleep.
+    let mut wake_check: Option<Instant> = None;
     println!("{} is running.", spec.name);
 
     while let Ok(evt) = rx.recv() {
@@ -307,6 +310,7 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
                 }
                 asleep = true;
             },
+            Event::Device(DeviceEvent::ScreenSaverOff) if !asleep => (),
             Event::Device(DeviceEvent::ScreenSaverOff) => {
                 asleep = false;
                 app.on_wake();
@@ -340,7 +344,19 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
                     Err(e) => eprintln!("Can't turn the screen: {:#}.", e),
                 }
             },
-            Event::Gesture(_) | Event::Device(DeviceEvent::Finger { .. }) if asleep => (),
+            Event::Device(DeviceEvent::Finger { .. } | DeviceEvent::Button { .. }) if asleep => {
+                if wake_check.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+                    wake_check = Some(Instant::now());
+                    let tx = tx.clone();
+                    thread::spawn(move || {
+                        if kindle::lipc::powerd_state().as_deref() == Some("active") {
+                            println!("powerd is active, the sleep screen still up: waking up.");
+                            tx.send(Event::Device(DeviceEvent::ScreenSaverOff)).ok();
+                        }
+                    });
+                }
+            },
+            Event::Gesture(_) if asleep => (),
             _ => {
                 if let Flow::Quit = dispatch(&mut app, &evt, &tx, &mut bus, &mut rq, &mut context) {
                     break;

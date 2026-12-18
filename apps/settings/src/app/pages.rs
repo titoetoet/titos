@@ -399,9 +399,10 @@ impl SettingsApp {
         let orientation = ORIENTATIONS.iter().position(|(l, _, _)| l.as_deref() == lock.as_deref())
             .unwrap_or(ORIENTATIONS.len() - 1);
         let closes = c.finished_closes();
+        let kindle_taps = c.tap_zones_kindle();
         let adblock = if self.data.adblock.enabled { "Ads blocked" } else { "Ads not blocked" };
         vec![
-            section("Page-turn buttons"),
+            section("Turning pages"),
             choice("page-turn", "Buttons",
                    Some(if inv { "Upper button: next page · lower: previous" } else { "Upper button: previous page · lower: next" }),
                    &[("Standard", Action::SetButtons(false)), ("Swapped", Action::SetButtons(true))], inv as usize),
@@ -409,6 +410,11 @@ impl SettingsApp {
                 Action::Open(Page::ButtonHold(true))),
             nav("page-turn", &format!("Lower button held: {}", button_hold_label(c.button_hold(false))), None, None,
                 Action::Open(Page::ButtonHold(false))),
+            choice("page-turn", "Taps on the page",
+                   Some(if kindle_taps { "Left quarter: back · elsewhere: next · top or bottom edge: the bars" }
+                        else { "Left fifth: back · right fifth: next · middle: the bars" }),
+                   &[("Like a Kindle", Action::SetTapZones(true)), ("Three columns", Action::SetTapZones(false))],
+                   (!kindle_taps) as usize),
             choice("rotate", "Screen", Some(ORIENTATIONS[orientation].2),
                    &ORIENTATIONS.map(|(l, label, _)| (label, Action::SetOrientation(l))), orientation),
             section("Books"),

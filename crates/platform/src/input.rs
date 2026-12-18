@@ -342,9 +342,38 @@ fn grab_touchscreen(file: &File, path: &str) {
     }
 }
 
+// The name the kernel gives the input device at `path` (`/dev/input/eventN`).
+fn input_name(path: &str) -> Option<String> {
+    let node = path.rsplit('/').next()?;
+    std::fs::read_to_string(format!("/sys/class/input/{}/device/name", node)).ok().map(|n| n.trim().to_string())
+}
+
+// The input device named `name`: at `path` still, or at another `eventN` (a driver that
+// registers its device again after a suspend may get a new number).
+fn find_input(path: &str, name: Option<&str>) -> Option<(File, String)> {
+    let matches = |p: &str| name.is_none() || input_name(p).as_deref() == name;
+    if matches(path) {
+        if let Ok(file) = File::open(path) {
+            return Some((file, path.to_string()));
+        }
+    }
+    let name = name?;
+    let mut paths: Vec<String> = std::fs::read_dir("/dev/input").into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().to_str().filter(|n| n.starts_with("event")).map(|n| format!("/dev/input/{}", n)))
+        .collect();
+    paths.sort();
+    paths.into_iter().filter(|p| input_name(p).as_deref() == Some(name))
+         .find_map(|p| File::open(&p).ok().map(|f| (f, p)))
+}
+
+/// How often a device that failed is looked for again.
+const REOPEN_INTERVAL: i32 = 2000;
+
 pub fn parse_raw_events(paths: &[String], tx: &Sender<InputEvent>) -> Result<(), Error> {
     let mut files = Vec::new();
     let mut pfds = Vec::new();
+    let mut paths: Vec<String> = paths.to_vec();
+    let names: Vec<Option<String>> = paths.iter().map(|p| input_name(p)).collect();
 
     for path in paths.iter() {
         let file = File::open(path)
@@ -360,7 +389,10 @@ pub fn parse_raw_events(paths: &[String], tx: &Sender<InputEvent>) -> Result<(),
     }
 
     loop {
-        let ret = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, -1) };
+        // A device gone (`fd` -1): poll with a timeout, to look for it again.
+        let failed = pfds.iter().any(|p| p.fd < 0);
+        let timeout = if failed { REOPEN_INTERVAL } else { -1 };
+        let ret = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, timeout) };
         // A signal (EINTR) or a transient failure mustn't end this thread: with it gone,
         // the touchscreen and the buttons would stop working until Titos is restarted.
         if ret < 0 {
@@ -371,16 +403,41 @@ pub fn parse_raw_events(paths: &[String], tx: &Sender<InputEvent>) -> Result<(),
             }
             continue;
         }
-        for (pfd, (mut file, path)) in pfds.iter_mut().zip(files.iter().zip(paths)) {
+        // The devices that failed, opened again if they're back (the Oasis 2's touchscreen
+        // after a long sleep): otherwise the screen would stay dead until Titos restarts.
+        if failed {
+            for i in 0..pfds.len() {
+                if pfds[i].fd >= 0 {
+                    continue;
+                }
+                if let Some((file, path)) = find_input(&paths[i], names[i].as_deref()) {
+                    println!("Input device {} is back (at {}).", paths[i], path);
+                    grab_touchscreen(&file, &path);
+                    pfds[i].fd = file.as_raw_fd();
+                    pfds[i].revents = 0;
+                    files[i] = file;
+                    paths[i] = path;
+                }
+            }
+            if ret == 0 {
+                continue;
+            }
+        }
+        for i in 0..pfds.len() {
+            let pfd = &mut pfds[i];
+            if pfd.fd < 0 {
+                continue;
+            }
             // The device is gone or broken: stop polling it, or `poll` would return at once
-            // forever and spin this thread.
+            // forever and spin this thread. It's looked for again every `REOPEN_INTERVAL`.
             if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 &&
                pfd.revents & libc::POLLIN == 0 {
-                eprintln!("Input device {} failed, no longer reading it.", path);
+                eprintln!("Input device {} failed: looking for it again.", paths[i]);
                 pfd.fd = -1;
                 continue;
             }
             if pfd.revents & libc::POLLIN != 0 {
+                let mut file = &files[i];
                 // All the events waiting, in one read (evdev hands whole events only): a finger
                 // moving sends a handful at each report.
                 const BATCH: usize = 64;
@@ -395,8 +452,14 @@ pub fn parse_raw_events(paths: &[String], tx: &Sender<InputEvent>) -> Result<(),
                 };
                 let n = match n {
                     Ok(n) => n,
+                    // ENODEV: the device went away (its driver unregistered it).
+                    Err(e) if e.raw_os_error() == Some(libc::ENODEV) => {
+                        eprintln!("Input device {} is gone: looking for it again.", paths[i]);
+                        pfd.fd = -1;
+                        continue;
+                    },
                     Err(e) => {
-                        eprintln!("Can't read input device {}: {}.", path, e);
+                        eprintln!("Can't read input device {}: {}.", paths[i], e);
                         continue;
                     },
                 };

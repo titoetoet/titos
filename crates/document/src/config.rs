@@ -11,8 +11,9 @@ pub const DEFAULT_MARGIN_WIDTH: i32 = 8;
 pub const DEFAULT_LINE_HEIGHT: f32 = 1.2;
 // Default font family name.
 pub const DEFAULT_FONT_FAMILY: &str = "Libertinus Serif";
-// Default text alignment.
-pub const DEFAULT_TEXT_ALIGN: TextAlign = TextAlign::Left;
+// Default text alignment: justified, with hyphenation, as books are printed and as other
+// readers (Kindle, Kobo, KOReader) start.
+pub const DEFAULT_TEXT_ALIGN: TextAlign = TextAlign::Justify;
 pub const HYPHEN_PENALTY: i32 = 50;
 pub const STRETCH_TOLERANCE: f32 = 1.26;
 

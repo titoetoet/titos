@@ -332,6 +332,7 @@ enum Action {
     SetButtons(bool),
     SetButtonHold(bool, &'static str),
     SetFinished(bool),
+    SetTapZones(bool),
     SetSleep(u32),
     SetWifiIdle(u32),
     ToggleWifiSleep,
@@ -1514,6 +1515,10 @@ impl SettingsApp {
             },
             Action::SetFinished(closes) => {
                 self.conf.set_finished_closes(closes);
+                self.refresh_body(rq);
+            },
+            Action::SetTapZones(kindle) => {
+                self.conf.set_tap_zones_kindle(kindle);
                 self.refresh_body(rq);
             },
             Action::SetClock24(on) => {

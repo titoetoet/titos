@@ -23,7 +23,8 @@ from the same pieces, so they all know what you're reading and how far along you
   <img src="docs/screenshots/display.png" width="32%" alt="The Display sheet: typeface, size, weight">
 </p>
 
-A tap in the middle shows the bars, a swipe or a page button turns the page. Hold a word to select
+As on a Kindle, a tap anywhere on the page turns it (the left quarter goes back), a tap at the top
+shows the bars, a swipe or a page button turns the page too. Hold a word to select
 it, then tap further on to stretch the selection, like on a computer. From there: look it up in a
 dictionary, highlight it, write a note, copy it, or send it to Notes. Typeface, size, weight,
 margins and line spacing are in the Display sheet, per book or as the default.
