@@ -76,7 +76,8 @@ impl SettingsApp {
             }).collect(),
             Page::WifiIdle => {
                 let mut rows = vec![Row::new(Kind::Text("Wi-Fi turns off by itself after this long without traffic. \
-                    Never while an SSH session or Wi-Fi Transfer uses it, nor while SSH over Wi-Fi is on.".to_string()), None)];
+                    Never while an SSH session or Wi-Fi Transfer uses it, nor while SSH over Wi-Fi is on \
+                    (but \"Wi-Fi off while asleep\" still turns it off for the night).".to_string()), None)];
                 rows.extend(power::IDLE_CHOICES.iter().map(|&m| {
                     let label = if m == 0 { "Never".to_string() } else { format!("After {} minutes", m) };
                     radio(&label, d.power.idle_min == m, Action::SetWifiIdle(m))

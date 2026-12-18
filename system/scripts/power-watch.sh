@@ -11,8 +11,10 @@
 # - Wi-Fi off (scripts/wifi-disable.sh) when the Kindle goes to sleep, and on again
 #   (scripts/wifi-enable.sh) as soon as it wakes up when it was on then; and off after WIFI_IDLE_MIN
 #   idle minutes: wlan0 received and sent less than IDLE_BYTES that minute. Never while an SSH
-#   session over Wi-Fi is open (Wi-Fi off cuts it), nor while Wi-Fi Transfer runs, nor while
-#   SSH over Wi-Fi is chosen (Tools → SSH Wi-Fi: the Kindle is there to be reached over Wi-Fi).
+#   session over Wi-Fi is open (Wi-Fi off cuts it), nor while Wi-Fi Transfer runs. SSH over Wi-Fi
+#   chosen (Tools → SSH Wi-Fi) keeps it on when idle, the Kindle being there to be reached, but
+#   not asleep: a suspended Kindle can't be reached anyway, and Wi-Fi kept on all night was the
+#   Oasis 2's battery gone in a day or two (2026-12-18). It's on again at the wake-up, SSH with it.
 # - No suspend while the USB cable carries SSH or the drive (usb-ssh.sh `watch` keeps
 #   /tmp/usb-ssh-awake then): powerd's readyToSuspend is answered with deferSuspend, so the Kindle
 #   stays in its screen saver (frontlight off) and the USB gadget stays up. One line in info.log
@@ -135,17 +137,19 @@ ssh_over_wifi() {
 	netstat -tn 2> /dev/null | grep ESTABLISHED | grep -q " $ip:$(ssh_port) "
 }
 
-# Why Wi-Fi must stay on now (printed), or nothing.
+# Why Wi-Fi must stay on now (printed), or nothing. $1 `sleep`: going to sleep, when SSH over
+# Wi-Fi chosen doesn't count (only a session open does).
 keep_reason() {
-	if [ -e "$SSH_WIFI" ] ; then echo "SSH over Wi-Fi chosen"
+	if [ "$1" != sleep ] && [ -e "$SSH_WIFI" ] ; then echo "SSH over Wi-Fi chosen"
 	elif ssh_over_wifi ; then echo "SSH session over Wi-Fi"
 	elif pidof wifi-transfer > /dev/null 2>&1 ; then echo "Wi-Fi Transfer running"
 	fi
 }
 
+# $1: why (`sleep`, `idle N min`), also given to keep_reason.
 wifi_off() {
 	wifi_on || return 0
-	why=$(keep_reason)
+	why=$(keep_reason "$1")
 	if [ -n "$why" ] ; then
 		note "Wi-Fi kept on ($1): $why"
 		return 1
