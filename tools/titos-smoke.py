@@ -26,6 +26,12 @@ its own in a temporary folder (a test book, a test dictionary, no network needed
   8. the keyboard (Global Search) suggests words for the letters typed, and a tapped suggestion
      goes into the field.
 
+Checks 5b to 7b run with the three columns' taps (`reading.touch.tap-zones = "columns"`); then,
+in a run directory of its own, the Kindle's, the default:
+  9. a tap in the middle of the page turns it forward, one in the left quarter back, one along
+     the top shows the bars, and with the bars up a tap puts them away without a page turn;
+     with a held word, a tap further on stretches the selection.
+
 Screenshots are kept in the run directory, printed at the end, for a look when a check fails.
 """
 
@@ -181,11 +187,8 @@ def run(run_dir, script):
     return out.stdout + out.stderr
 
 
-def main():
-    print("Building the emulator…")
-    subprocess.run(["cargo", "build", "-q", "-p", "titos", "--features", "titos/emulator", "--bin", "titos-emulator"],
-                   cwd=ROOT, check=True)
-
+def make_run_dir(extra=""):
+    """A run directory: the assets, a test book, titos.toml with `extra` at its end."""
     run_dir = tempfile.mkdtemp(prefix="titos-smoke-")
     for name in ["fonts", "icons", "css", "hyphenation-patterns", "resources", "suggest"]:
         os.symlink(os.path.join(ROOT, "assets", name), os.path.join(run_dir, name))
@@ -195,7 +198,19 @@ def main():
     os.makedirs(books)
     make_book(os.path.join(books, "smoke.epub"))
     with open(os.path.join(run_dir, "titos.toml"), "w") as f:
-        f.write('[home]\nlibrary = 0\n[[home.libraries]]\nname = "Smoke"\npath = "%s"\nmode = "filesystem"\n' % books)
+        f.write('[home]\nlibrary = 0\n[[home.libraries]]\nname = "Smoke"\npath = "%s"\nmode = "filesystem"\n' % books + extra)
+    return run_dir
+
+
+def main():
+    print("Building the emulator…")
+    subprocess.run(["cargo", "build", "-q", "-p", "titos", "--features", "titos/emulator", "--bin", "titos-emulator"],
+                   cwd=ROOT, check=True)
+
+    # The checks below are those of the three columns' taps (a tap in the middle shows the
+    # bars, two taps select a sentence); the Kindle's (the default) are checked at the end, in
+    # a run directory of their own (the book opened at its first page).
+    run_dir = make_run_dir('[reading.touch]\ntap-zones = "columns"\n')
     shot = lambda name: os.path.join(run_dir, name)
     hold_word = "down %d %d; hold %d %d; up %d %d; wait 1" % (WORD * 3)
     open_book = "wait 2; tap %d %d; wait 2" % BOOK_ON_HOME
@@ -277,7 +292,7 @@ def main():
     run(run_dir, "; ".join([open_book, hold_word, "tap %d %d" % LATER_WORD, "wait 1",
                             "down %d %d; hold %d %d; up %d %d; wait 1" % (fourth * 3), "shot u5.png"]))
     u5 = read_png(shot("u5.png"))
-    check(dark_share(u5, WORD_BOX) < 0.3 and dark_share(u5, BETWEEN_BOX) < 0.3 and dark_share(u5, (260, 970, 340, 1010)) > 0.5,
+    check(dark_share(u5, WORD_BOX) < 0.3 and dark_share(u5, BETWEEN_BOX) < 0.3 and dark_share(u5, (305, 965, 415, 1005)) > 0.5,
           "a hold with a selection starts a new one there")
     run(run_dir, "; ".join([open_book, hold_word, "tap 1120 %d" % ((AFTER_LATER_BOX[1] + AFTER_LATER_BOX[3]) // 2),
                             "wait 1", "shot u6.png", "tap 1240 %d" % WORD[1], "wait 1", "shot u7.png"]))
@@ -332,11 +347,32 @@ def main():
     check(dark_share(k2, STRIP_WORDS) < 0.002 and k2[FIELD_TEXT[1]:FIELD_TEXT[3]] != k1[FIELD_TEXT[1]:FIELD_TEXT[3]],
           "a tapped suggestion goes into the field")
 
-    print("Screenshots in", run_dir)
+    print("Taps like a Kindle (the default)…")
+    kdir = make_run_dir()
+    kshot = lambda name: os.path.join(kdir, name)
+    # The text, below the top bar and above the bottom one.
+    text = lambda rows: rows[300:1300]
+    run(kdir, "; ".join([open_book, "shot n0.png", "tap 950 900", "wait 1", "shot n1.png",
+                         "tap 100 900", "wait 1", "shot n2.png", "tap 600 80", "wait 1", "shot n3.png",
+                         "tap 950 900", "wait 1", "shot n4.png"]))
+    n0, n1, n2, n3, n4 = (read_png(kshot("n%d.png" % i)) for i in range(5))
+    check(text(n1) != text(n0) and dark_share(n1, (0, 0, 1264, 60)) < 0.01, "a tap in the middle of the page turns it forward")
+    check(text(n2) == text(n0), "a tap in the left quarter turns it back")
+    check(dark_share(n3, (0, 0, 1264, 60)) > 0.01, "a tap along the top shows the bars")
+    check(dark_share(n4, (0, 0, 1264, 60)) < 0.01 and text(n4) == text(n2),
+          "with the bars up, a tap puts them away and turns no page")
+    run(kdir, "; ".join([open_book, hold_word, "tap %d %d" % LATER_WORD, "wait 1", "shot n5.png"]))
+    n5 = read_png(kshot("n5.png"))
+    check(dark_share(n5, BETWEEN_BOX) > 0.5 and dark_share(n5, PARA_START_BOX) < 0.3,
+          "with a held word, a tap further on stretches the selection, and turns no page")
+
+    print("Screenshots in", run_dir, kdir)
     if failures:
         print("%d check(s) failed." % len(failures))
         sys.exit(1)
-    shutil.rmtree(run_dir) if os.environ.get("TITOS_SMOKE_CLEAN") else None
+    if os.environ.get("TITOS_SMOKE_CLEAN"):
+        shutil.rmtree(run_dir)
+        shutil.rmtree(kdir)
     print("All checks passed.")
 
 
