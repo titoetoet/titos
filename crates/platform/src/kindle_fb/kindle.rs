@@ -53,9 +53,9 @@ pub struct KindleFramebuffer {
     bytes_per_pixel: u8,
     // A MediaTek EPDC (`update_kindle_mtk`).
     mtk: bool,
-    // MediaTek: the last update sent and not yet waited for here, fenced before the next
-    // flashing one (`update_kindle_mtk`).
-    mtk_pending: Option<u32>,
+    // MediaTek: the last update sent and when, fenced before the next flashing one
+    // (`update_kindle_mtk`) if it may still be running.
+    mtk_pending: Option<(u32, std::time::Instant)>,
     var_info: VarScreenInfo,
     fix_info: FixScreenInfo,
 }
@@ -325,6 +325,40 @@ impl KindleFramebuffer {
 
 // A wait for an update longer than this is logged (MediaTek).
 const SLOW_WAIT_MS: u128 = 1500;
+// An update sent longer ago than this is done (ui's MAX_UPDATE_DELAY is 1 s): not fenced.
+const MTK_FENCE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+// The region sent to the MediaTek driver: `rect` inside the screen, at least 2 pixels each way
+// (`update_kindle_mtk`). None when it's off the screen.
+fn mtk_region(rect: &Rectangle, screen: &Rectangle) -> Option<Rectangle> {
+    let mut r = rect.intersection(screen)?;
+    if r.width() < 2 {
+        r.max.x = (r.min.x + 2).min(screen.max.x);
+        r.min.x = r.max.x - 2;
+    }
+    if r.height() < 2 {
+        r.max.y = (r.min.y + 2).min(screen.max.y);
+        r.min.y = r.max.y - 2;
+    }
+    Some(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mtk_regions() {
+        let screen = rect![0, 0, 1272, 1696];
+        assert_eq!(mtk_region(&rect![10, 20, 110, 220], &screen), Some(rect![10, 20, 110, 220]));
+        // Clipped to the screen.
+        assert_eq!(mtk_region(&rect![-5, 1600, 50, 1800], &screen), Some(rect![0, 1600, 50, 1696]));
+        // A 1-pixel rule: 2 pixels, also at the screen's edge.
+        assert_eq!(mtk_region(&rect![0, 100, 1272, 101], &screen), Some(rect![0, 100, 1272, 102]));
+        assert_eq!(mtk_region(&rect![1271, 0, 1272, 50], &screen), Some(rect![1270, 0, 1272, 50]));
+        assert_eq!(mtk_region(&rect![2000, 0, 2100, 50], &screen), None);
+    }
+}
 
 // Seconds since the epoch, for log lines (`date +%s` in the scripts' logs).
 fn epoch() -> u64 {
@@ -348,17 +382,19 @@ impl KindleFramebuffer {
     // Reviewed against FBInk and KOReader (`refresh_mtk`, `mxc_update`) after the Paperwhite 12
     // froze mid-update (docs/pw12/PORT.md §8). Same struct, waveforms, flags and FAST_MODE; what
     // KOReader does besides, done here too:
-    // - regions are clipped to the screen, and those 1 pixel wide or high are not sent ("they
-    //   might murder some kernels", koreader#1299);
-    // - a flashing (full) update waits for the previous update first (KOReader waits before
-    //   REAGL, GC16 and full-screen flashes): the driver never has more than one flash queued
-    //   behind other updates.
+    // - regions are clipped to the screen, and those 1 pixel wide or high are made 2 pixels
+    //   (KOReader drops them: "they might murder some kernels", koreader#1299; dropped here, a
+    //   1-pixel rule would never show);
+    // - a flashing (full) update waits for the previous update first, when that one was sent
+    //   less than MTK_FENCE ago (KOReader waits before REAGL, GC16 and full-screen flashes): the
+    //   driver never has a flash queued behind a running update. Older ones are done: no wait
+    //   for a marker the driver may have forgotten.
     // Every ioctl that fails is logged with its parameters, and every wait that takes long (see
     // `wait`): the log is what's left to read after a freeze.
     fn update_kindle_mtk(&mut self, rect: &Rectangle, mode: UpdateMode) -> Result<u32, Error> {
-        let rect = match rect.intersection(&self.visible()) {
-            Some(r) if r.width() > 1 && r.height() > 1 => r,
-            _ => return Err(anyhow::anyhow!("skipped an empty or 1-pixel update region {}", rect)),
+        let screen = self.visible();
+        let Some(rect) = mtk_region(rect, &screen) else {
+            return Err(anyhow::anyhow!("update region {} is off the screen {}", rect, screen));
         };
         let rect = &rect;
         let update_marker = self.token;
@@ -416,8 +452,10 @@ impl KindleFramebuffer {
         };
 
         if update_mode == UPDATE_MODE_FULL {
-            if let Some(previous) = self.mtk_pending.take() {
-                self.wait(previous).ok();
+            if let Some((previous, sent)) = self.mtk_pending.take() {
+                if sent.elapsed() < MTK_FENCE {
+                    self.wait(previous).ok();
+                }
             }
         }
 
@@ -433,7 +471,7 @@ impl KindleFramebuffer {
             },
             _ => {
                 self.token = self.token.wrapping_add(1);
-                self.mtk_pending = Some(update_marker);
+                self.mtk_pending = Some((update_marker, std::time::Instant::now()));
                 Ok(update_marker)
             }
         }

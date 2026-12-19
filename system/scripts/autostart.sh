@@ -141,6 +141,8 @@ rootfs_rw() {
 	mntroot rw > /dev/null 2>&1
 	[ "$(root_mode)" = rw ] && return 0
 	note "can't make the root file system writable (mntroot rw): nothing written"
+	# Half-done (rw, but /proc/mounts unreadable): back to read-only all the same.
+	rootfs_ro
 	return 1
 }
 
