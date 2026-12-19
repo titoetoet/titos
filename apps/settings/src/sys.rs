@@ -920,6 +920,40 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
         .ok_or_else(|| "Couldn't change how Titos starts (Logs: the installer's).".to_string())
 }
 
+/// Left by autostart.sh when `mntroot ro` failed after it wrote the Paperwhite's upstart job.
+const ROOTFS_WARN: &str = "/var/local/titos/rootfs-writable";
+
+/// The root file system is mounted writable now (it is read-only but for the moment something
+/// is written to it), or autostart.sh said it couldn't make it read-only again. Left writable,
+/// a freeze or a hard power-off can damage it, and the Kindle then never starts again
+/// (docs/pw12/PORT.md §8): a restart makes it read-only.
+pub fn rootfs_writable() -> bool {
+    if fake() {
+        return std::env::var("SETTINGS_ROOTFS_RW").is_ok_and(|v| v == "1");
+    }
+    if std::path::Path::new(ROOTFS_WARN).exists() {
+        return true;
+    }
+    // The last line for `/` is the real root (over `rootfs`).
+    fs::read_to_string("/proc/mounts").ok()
+        .and_then(|text| text.lines().filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let (_, mount, _, opts) = (f.next()?, f.next()?, f.next()?, f.next()?);
+            (mount == "/").then(|| opts.split(',').next() == Some("rw"))
+        }).last())
+        .unwrap_or(false)
+}
+
+/// Amazon's updates can't install themselves: their programs renamed away (Jobman's "Disable
+/// OTA Updates": `/usr/bin/otaupd` and `/usr/bin/otav3` become `.bck`). An update applied over a
+/// jailbroken root file system can leave the Kindle unable to start.
+pub fn ota_blocked() -> bool {
+    if fake() {
+        return true;
+    }
+    !["/usr/bin/otaupd", "/usr/bin/otav3"].iter().any(|p| std::path::Path::new(p).exists())
+}
+
 /// An older installer left its welcome: once. In the emulator, with
 /// `SETTINGS_WELCOME=1`.
 pub fn take_welcome() -> bool {

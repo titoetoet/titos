@@ -87,7 +87,7 @@ trong `documents/`.
 
 ## 2. Tự mở khi khởi động (`system/scripts/autostart.sh`)
 
-`sh /var/local/titos/scripts/autostart.sh on|off|status`. Gọi từ Settings → This Kindle →
+`sh /var/local/titos/scripts/autostart.sh on|off|status|purge`. Gọi từ Settings → This Kindle →
 **Open at startup**, và từ câu hỏi lần đầu.
 
 - **Oasis 2 / Oasis 3**: `kmc.conf` của jailbreak chạy `/mnt/us/emergency.sh` ở `framework_ready`.
@@ -96,7 +96,12 @@ trong `documents/`.
   trước mọi `exit` của họ. `off` gỡ khối, file chỉ còn shebang thì xoá file. `emergency.sh` cũ của
   Titos (cả file, từ `mise run kindle:install`) được tính là "on" và được thay bằng khối.
 - **Paperwhite 12**: `/mnt/us` chưa đọc được lúc `framework_ready` (`docs/pw12/PORT.md` §7c), nên
-  dùng job upstart `/etc/upstart/titos.conf` (`mntroot rw`, chép, `mntroot ro`).
+  dùng job upstart `/etc/upstart/titos.conf`. Job được ghi lên rootfs **một lần** (lần `on` đầu
+  tiên, hoặc khi job đang có là bản cũ không đọc file cờ); sau đó `on`/`off` chỉ tạo/xoá file cờ
+  `/var/local/titos/autostart`, không đụng rootfs. Mỗi lần ghi rootfs đều kiểm tra: `sync`, `mntroot ro`,
+  rồi xem `/proc/mounts` đã `ro` chưa, thử lại 5 lần; vẫn `rw` thì ghi `info.log`, để file
+  `/var/local/titos/rootfs-writable` (Settings → This Kindle → About báo "System partition: Writable")
+  và thoát với mã 1. `purge` gỡ hẳn job khỏi rootfs. Lý do: `docs/pw12/PORT.md` §8.
 - Lối thoát vẫn như cũ: có `/mnt/us/DISABLE_LAUNCHER` thì không tự mở.
 
 ## 3. Các file

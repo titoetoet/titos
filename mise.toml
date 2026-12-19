@@ -577,10 +577,11 @@ ssh "$KINDLE_HOST" "mkdir -p /mnt/us/custom /mnt/us/Applications/Titos && rm -f 
 scp system/kpm-app.sh "$KINDLE_HOST:/mnt/us/custom/"
 scp system/applications/titos.sh "$KINDLE_HOST:/mnt/us/Applications/Titos/titos.sh"
 ssh "$KINDLE_HOST" sh /mnt/us/custom/kpm-app.sh add titos Titos /mnt/us/Applications/Titos/titos.sh
-# Tự mở Titos khi boot: khối có đánh dấu trong /mnt/us/emergency.sh (system/scripts/autostart.sh, như
-# Settings → This Kindle → Open at startup); tắt: ssh kindle sh /var/local/titos/scripts/autostart.sh off
+# Tự mở Titos khi boot (system/scripts/autostart.sh của bản Titos đã deploy, cần scripts/kindle/ cạnh nó):
+# Oasis: khối có đánh dấu trong /mnt/us/emergency.sh; Paperwhite 12: job upstart (ghi rootfs MỘT lần,
+# có kiểm tra) + file cờ /var/local/titos/autostart. Tắt: ssh kindle sh /var/local/titos/scripts/autostart.sh off
 scp system/emergency.sh "$KINDLE_HOST:/mnt/us/custom/titos-autostart.sh"
-ssh "$KINDLE_HOST" sh -s on < system/scripts/autostart.sh
+ssh "$KINDLE_HOST" sh /var/local/titos/scripts/autostart.sh on
 '''
 
 [tasks."koa2:install"]

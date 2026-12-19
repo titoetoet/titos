@@ -273,7 +273,12 @@ install() {
 	sync
 
 	# Titos opens at startup: always, nothing to ask.
-	[ -f "$TITOS/scripts/autostart.sh" ] && sh "$TITOS/scripts/autostart.sh" on >> "$LOG" 2>&1
+	# Paperwhite 12: the first time, the upstart job on the root file system (checked: read-only
+	# again afterwards, or said here and in Settings > This Kindle > About).
+	if [ -f "$TITOS/scripts/autostart.sh" ] && ! sh "$TITOS/scripts/autostart.sh" on >> "$LOG" 2>&1; then
+		say "Titos won't open at startup (details: titos-install.log)."
+		[ -e "$TITOS/rootfs-writable" ] && say "The system partition stayed writable: restart the Kindle."
+	fi
 	say "Titos $VERSION is installed. Opening it…"
 	log "Installed Titos $VERSION build $BUILD."
 	open_titos

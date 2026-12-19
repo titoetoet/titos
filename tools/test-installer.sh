@@ -153,10 +153,45 @@ sh "$AS" off > /dev/null
 check "Titos' older emergency.sh: off takes it away" '! [ -e "$K/us/emergency.sh" ]'
 
 echo G00346000000000 > "$K/usid"
+FLAG=$K/local/titos/autostart
 sh "$AS" on > /dev/null
-check "Paperwhite 12: an upstart job, not emergency.sh" '[ -f "$K/upstart-titos.conf" ] && ! [ -e "$K/us/emergency.sh" ] && sh "$AS" status > /dev/null'
+check "Paperwhite 12: an upstart job and the flag, not emergency.sh" '[ -f "$K/upstart-titos.conf" ] && [ -f "$FLAG" ] && ! [ -e "$K/us/emergency.sh" ] && sh "$AS" status > /dev/null'
+check "Paperwhite 12: the job reads the flag" 'grep -q "/var/local/titos/autostart" "$K/upstart-titos.conf"'
+touch -d @1 "$K/upstart-titos.conf"
 sh "$AS" off > /dev/null
-check "Paperwhite 12: off takes the job away" '! [ -e "$K/upstart-titos.conf" ]'
+check "Paperwhite 12: off takes the flag away, the job stays untouched" '! [ -e "$FLAG" ] && [ "$(stat -c %Y "$K/upstart-titos.conf")" = 1 ] && ! sh "$AS" status > /dev/null'
+sh "$AS" on > /dev/null
+check "Paperwhite 12: on again, only the flag" '[ -f "$FLAG" ] && [ "$(stat -c %Y "$K/upstart-titos.conf")" = 1 ] && sh "$AS" status > /dev/null'
+
+# An older job (before 2026-12-19: no flag, always on): on, and off replaces it once.
+grep -v "titos/autostart" "$ROOT/system/upstart/titos.conf" > "$K/upstart-titos.conf"
+rm -f "$FLAG"
+check "Paperwhite 12: an older job counts as on" 'sh "$AS" status > /dev/null'
+sh "$AS" off > /dev/null
+check "Paperwhite 12: off replaces an older job with one that reads the flag" 'grep -q "/var/local/titos/autostart" "$K/upstart-titos.conf" && ! sh "$AS" status > /dev/null'
+sh "$AS" purge > /dev/null
+check "Paperwhite 12: purge takes the job away" '! [ -e "$K/upstart-titos.conf" ] && ! [ -e "$FLAG" ]'
+
+# The root file system, with a fake mntroot (and /proc/mounts): left writable is said, not hidden.
+mkdir -p "$WORK/bin"
+cat > "$WORK/bin/mntroot" <<- 'EOF2'
+	#! /bin/sh
+	# $1 rw|ro; MNTROOT_STUCK=1: ro fails (busy), as on a Kindle with a file open for writing.
+	[ "$1" = ro ] && [ "${MNTROOT_STUCK:-0}" = 1 ] && { echo "mount: / is busy" >&2; exit 1; }
+	echo "/dev/root / ext3 $1,relatime 0 0" > "$TITOS_MOUNTS"
+EOF2
+chmod +x "$WORK/bin/mntroot"
+export TITOS_MOUNTS=$K/mounts
+echo "/dev/root / ext3 ro,relatime 0 0" > "$TITOS_MOUNTS"
+PATH=$WORK/bin:$PATH sh "$AS" on > /dev/null 2>&1
+check "Paperwhite 12, mntroot: job installed, / read-only again" '[ -f "$K/upstart-titos.conf" ] && grep -q " ro," "$TITOS_MOUNTS" && ! [ -e "$K/local/titos/rootfs-writable" ]'
+rm -f "$K/upstart-titos.conf"
+status=0
+PATH=$WORK/bin:$PATH MNTROOT_STUCK=1 sh "$AS" on > /dev/null 2>&1 || status=$?
+check "Paperwhite 12, mntroot ro failing: exit status 1, said in info.log and rootfs-writable" '[ $status = 1 ] && [ -f "$K/local/titos/rootfs-writable" ] && grep -q "STILL WRITABLE" "$K/local/titos/info.log"'
+PATH=$WORK/bin:$PATH sh "$AS" purge > /dev/null 2>&1
+check "Paperwhite 12, mntroot working again: read-only, the warning gone" 'grep -q " ro," "$TITOS_MOUNTS" && ! [ -e "$K/local/titos/rootfs-writable" ]'
+unset TITOS_MOUNTS
 echo G000WP0000000000 > "$K/usid"
 
 # ------------------------------------------------------------------ remove (on_remove)
