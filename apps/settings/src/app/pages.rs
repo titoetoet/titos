@@ -223,6 +223,16 @@ impl SettingsApp {
                     info("Model", CURRENT_DEVICE.marketing_name()),
                     info("Firmware", sys::firmware()),
                     info("Launcher", titos_version()),
+                    info("System partition", if sys::rootfs_writable() {
+                        "Writable: restart the Kindle".to_string()
+                    } else {
+                        "Read-only".to_string()
+                    }),
+                    info("Amazon updates", if sys::ota_blocked() {
+                        "Blocked".to_string()
+                    } else {
+                        "Not blocked (Jobman: Disable OTA Updates)".to_string()
+                    }),
                     info("Battery", d.battery.level.map_or("?".to_string(), |l| format!("{}%", l))),
                 ];
                 if let Some(s) = &d.storage {
@@ -385,9 +395,15 @@ impl SettingsApp {
         let backup = d.backups.first().and_then(|(p, _)| std::fs::metadata(p).ok()?.modified().ok())
             .map(|t| ui::chrono::DateTime::<ui::chrono::Local>::from(t).format("last backup %b %-d").to_string())
             .unwrap_or_else(|| "no backup yet".to_string());
-        match d.usage {
+        let summary = match d.usage {
             Some(u) => format!("{} free · {} · update, restart", sys::human_size(u.free), backup),
             None => format!("Storage, date and time · {} · update, restart", backup),
+        };
+        // Left writable, the system partition can be damaged by a freeze: said first.
+        if sys::rootfs_writable() {
+            format!("System partition writable: restart · {}", summary)
+        } else {
+            summary
         }
     }
 

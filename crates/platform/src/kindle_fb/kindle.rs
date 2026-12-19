@@ -53,6 +53,9 @@ pub struct KindleFramebuffer {
     bytes_per_pixel: u8,
     // A MediaTek EPDC (`update_kindle_mtk`).
     mtk: bool,
+    // MediaTek: the last update sent and not yet waited for here, fenced before the next
+    // flashing one (`update_kindle_mtk`).
+    mtk_pending: Option<u32>,
     var_info: VarScreenInfo,
     fix_info: FixScreenInfo,
 }
@@ -109,6 +112,7 @@ impl KindleFramebuffer {
                    blue_index: 2 - red_index,
                    bytes_per_pixel: bytes_per_pixel as u8,
                    mtk: CURRENT_DEVICE.is_mtk(),
+                   mtk_pending: None,
                    var_info,
                    fix_info,
                };
@@ -319,6 +323,14 @@ impl KindleFramebuffer {
     }
 }
 
+// A wait for an update longer than this is logged (MediaTek).
+const SLOW_WAIT_MS: u128 = 1500;
+
+// Seconds since the epoch, for log lines (`date +%s` in the scripts' logs).
+fn epoch() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
 impl KindleFramebuffer {
     // The MediaTek driver turns updates into REAGL on its own unless told not to, as
     // KOReader does at startup (`_MTK_ToggleFastMode(true)`).
@@ -332,7 +344,23 @@ impl KindleFramebuffer {
     // Kindle Paperwhite 12 (MediaTek hwtcon). Modeled after FBInk's `refresh_kindle_mtk`:
     // the waveforms are the Zelda's, but REAGL needs no flag (the driver ignores
     // EPDC_FLAG_USE_REGAL), and dithering is a flag (the `dither_mode` field is unused).
+    //
+    // Reviewed against FBInk and KOReader (`refresh_mtk`, `mxc_update`) after the Paperwhite 12
+    // froze mid-update (docs/pw12/PORT.md §8). Same struct, waveforms, flags and FAST_MODE; what
+    // KOReader does besides, done here too:
+    // - regions are clipped to the screen, and those 1 pixel wide or high are not sent ("they
+    //   might murder some kernels", koreader#1299);
+    // - a flashing (full) update waits for the previous update first (KOReader waits before
+    //   REAGL, GC16 and full-screen flashes): the driver never has more than one flash queued
+    //   behind other updates.
+    // Every ioctl that fails is logged with its parameters, and every wait that takes long (see
+    // `wait`): the log is what's left to read after a freeze.
     fn update_kindle_mtk(&mut self, rect: &Rectangle, mode: UpdateMode) -> Result<u32, Error> {
+        let rect = match rect.intersection(&self.visible()) {
+            Some(r) if r.width() > 1 && r.height() > 1 => r,
+            _ => return Err(anyhow::anyhow!("skipped an empty or 1-pixel update region {}", rect)),
+        };
+        let rect = &rect;
         let update_marker = self.token;
         let mut flags = self.flags;
         let monochrome = self.monochrome && mode != UpdateMode::Full;
@@ -387,14 +415,25 @@ impl KindleFramebuffer {
             ts_epdc: 0,
         };
 
+        if update_mode == UPDATE_MODE_FULL {
+            if let Some(previous) = self.mtk_pending.take() {
+                self.wait(previous).ok();
+            }
+        }
+
         let result = unsafe {
             send_update_mtk(self.file.as_raw_fd(), &update_data)
         };
 
         match result {
-            Err(e) => Err(Error::from(e).context("can't send framebuffer update")),
+            Err(e) => {
+                eprintln!("{} MXCFB_SEND_UPDATE_MTK failed: {} (region {}, waveform {}, mode {}, flags {:#x}, marker {}).",
+                          epoch(), e, rect, waveform_mode, update_mode, flags, update_marker);
+                Err(Error::from(e).context("can't send framebuffer update"))
+            },
             _ => {
                 self.token = self.token.wrapping_add(1);
+                self.mtk_pending = Some(update_marker);
                 Ok(update_marker)
             }
         }
@@ -667,9 +706,19 @@ impl Framebuffer for KindleFramebuffer {
             update_marker: token,
             collision_test: 0,
         };
+        let started = std::time::Instant::now();
         let result = unsafe {
             wait_for_update(self.file.as_raw_fd(), &mut marker_data)
         };
+        // A flash takes well under a second: longer is the driver struggling, logged (with the
+        // time, to line it up with the kernel log) in case the Kindle freezes after it.
+        let elapsed = started.elapsed();
+        if self.mtk && (result.is_err() || elapsed.as_millis() >= SLOW_WAIT_MS) {
+            eprintln!("{} MXCFB_WAIT_FOR_UPDATE_COMPLETE for marker {}: {} after {} ms.",
+                      epoch(), token,
+                      result.as_ref().map_or_else(|e| format!("failed ({})", e), |_| "done".to_string()),
+                      elapsed.as_millis());
+        }
         result.context("can't wait for framebuffer update")
     }
 

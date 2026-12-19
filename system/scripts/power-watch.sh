@@ -15,6 +15,12 @@
 #   chosen (Tools → SSH Wi-Fi) keeps it on when idle, the Kindle being there to be reached, but
 #   not asleep: a suspended Kindle can't be reached anyway, and Wi-Fi kept on all night was the
 #   Oasis 2's battery gone in a day or two (2026-12-18). It's on again at the wake-up, SSH with it.
+# - Every ALIVE_MIN minutes awake (10), one line in alive.log, written out at once (sync):
+#   `<epoch> alive|start <uptime s> <battery %> <date>`. After a freeze, the last line says until when
+#   the Kindle ran; the uptime lines it up with the kernel's own log (PRINTKBUF in
+#   /var/local/log/messages_*, whose times are seconds since boot). Nothing while asleep (no ticks):
+#   battery.log's sleep and wake lines fill the gaps. Kept below 32 KB (the last 500 lines).
+#   (docs/pw12/PORT.md §8.)
 # - No suspend while the USB cable carries SSH or the drive (usb-ssh.sh `watch` keeps
 #   /tmp/usb-ssh-awake then): powerd's readyToSuspend is answered with deferSuspend, so the Kindle
 #   stays in its screen saver (frontlight off) and the USB gadget stays up. One line in info.log
@@ -27,7 +33,8 @@
 #
 # Every path can be overridden for tests on a PC (stubs of lipc-* on PATH):
 #   POWER_DIR (/var/local/titos), POWER_PID, NET_DEV, BATT_CAPACITY, CHARGER_STATUS, SSH_WIFI,
-#   WIFI_DISABLE, WIFI_ENABLE, WIFI_SLEPT, TICK (seconds in a "minute"), SUSPEND_HOLD, SUSPEND_DEFER (seconds).
+#   WIFI_DISABLE, WIFI_ENABLE, WIFI_SLEPT, TICK (seconds in a "minute"), SUSPEND_HOLD, SUSPEND_DEFER (seconds),
+#   ALIVE (alive.log), ALIVE_MIN (minutes, 0 = no alive lines).
 
 DIR=${POWER_DIR:-/var/local/titos}
 PID_FILE=${POWER_PID:-/tmp/power-watch.pid}
@@ -52,6 +59,8 @@ SUSPEND_HOLD=${SUSPEND_HOLD:-/tmp/usb-ssh-awake}
 SUSPEND_DEFER=${SUSPEND_DEFER:-300}
 JOBMAN_CONFIG=/mnt/us/jobman/ssh/etc/config.toml
 TICK=${TICK:-60}
+ALIVE=${ALIVE:-$DIR/alive.log}
+ALIVE_MIN=${ALIVE_MIN:-10}
 FIFO=/tmp/power-watch.$$.fifo
 
 # Every other power watcher (its forks too: the event reader) and the lipc-wait-event they
@@ -111,6 +120,19 @@ log() {
 	if [ "$(stat -c %s "$LOG" 2> /dev/null || echo 0)" -gt 65536 ] ; then
 		tail -n 1000 "$LOG" > "$LOG.new" && mv -f "$LOG.new" "$LOG"
 	fi
+	# Written out now: the sleep line comes right before a suspend, and a Kindle that never wakes
+	# up again is powered off hard (/var/local is ext3: no half-written log to replay).
+	sync
+}
+
+# One line in alive.log ($1: alive or start), written out at once.
+alive() {
+	up=$(cut -d ' ' -f 1 /proc/uptime 2> /dev/null)
+	echo "$(date +%s) $1 ${up%.*} $(battery) $(date '+%Y-%m-%d %H:%M:%S')" >> "$ALIVE"
+	if [ "$(stat -c %s "$ALIVE" 2> /dev/null || echo 0)" -gt 32768 ] ; then
+		tail -n 500 "$ALIVE" > "$ALIVE.new" && mv -f "$ALIVE.new" "$ALIVE"
+	fi
+	sync
 }
 
 note() {
@@ -233,9 +255,11 @@ trap cleanup EXIT
 trap 'exit 0' TERM INT HUP
 
 start_events
+alive start
 IDLE=0
 LAST=$(wlan_bytes)
 SLEEPER=
+MINUTES=0
 while : ; do
 	# In the background, so that TERM ends the wait at once.
 	sleep "$TICK" &
@@ -251,6 +275,11 @@ while : ; do
 	# deferSuspend runs out: defer again here, well before SUSPEND_DEFER is over.
 	if [ -e "$SUSPEND_HOLD" ] && [ "$(lipc-get-prop com.lab126.powerd state 2> /dev/null)" = readyToSuspend ] ; then
 		lipc-set-prop -i com.lab126.powerd deferSuspend "$SUSPEND_DEFER" 2> /dev/null
+	fi
+	MINUTES=$((MINUTES + 1))
+	if [ "$ALIVE_MIN" -gt 0 ] && [ "$MINUTES" -ge "$ALIVE_MIN" ] ; then
+		alive alive
+		MINUTES=0
 	fi
 	NOW=$(wlan_bytes)
 	LIMIT=$(conf WIFI_IDLE_MIN 15)

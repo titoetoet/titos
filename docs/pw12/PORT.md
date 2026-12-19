@@ -137,3 +137,76 @@ mở được thư viện, crash 3 lần → màn hình cứu hộ. Sửa:
 - SSH Wi-Fi: `usb-ssh.sh wifi on` (cờ `/var/local/usb-ssh/wifi`), titos.sh bật lại mỗi lần mở.
 
 Reboot thử lại: Titos tự mở sau ~90 s, SSH Wi-Fi có lại, không có lỗi stale.
+
+> Cập nhật 2026-12-19: job giờ do `autostart.sh` cài **một lần**, bật/tắt bằng file cờ
+> `/var/local/titos/autostart` (§8). Đừng cài/gỡ tay bằng `mntroot rw` nữa.
+
+## 8. Sự cố 2026-12-19: máy treo ở logo cây, không cứu được
+
+Máy thử (Paperwhite 12 Signature, FW 5.20.2.0.1, đã jailbreak, Titos nhánh `pw12` rồi `main`, có
+`/etc/upstart/titos.conf`) **không còn khởi động được**, và không có đường cứu bằng phần mềm. Người
+dùng liên hệ Amazon.
+
+### Chuyện gì đã xảy ra
+
+1. Máy để vài ngày không dùng. Khi mở ra, màn hình nhoè: hình vẽ dở, đứng yên.
+2. Tắt nguồn rồi bật lại: treo ở logo cây.
+3. Sau đó tự khởi động lại liên tục: đèn xanh → cam, màn hình trắng, logo cây, lặp lại. Không có
+   thanh tiến trình, không có màn hình "needs repair".
+
+### Đã kiểm tra (từ PC, `journalctl -k`)
+
+- Pin đầy. Cáp và cổng tốt (điện thoại cắm cùng cổng được nhận ngay).
+- Qua mọi lần boot lại (giữ nguồn 40 s, 60–90 s, để lặp ~15 phút) PC **không thấy sự kiện USB nào**:
+  không MTP, không fastboot, không preloader MediaTek, không cả lỗi descriptor.
+- SSH Wi-Fi không lên (quét cả /24 theo host key của máy).
+- Kết luận: u-boot có nạp kernel (máy vẽ lại logo, tự reboot), nhưng hệ thống chết trước khi bật USB,
+  có lẽ ở bước mount/kiểm tra phân vùng hoặc upstart giai đoạn sớm. Không đọc được log nên chưa biết
+  chính xác.
+
+Cộng đồng: với Kindle MediaTek (PW5/PW11/Scribe) bị như vậy, MobileRead trả lời là không cứu được
+bằng phần mềm; chỉ còn tháo eMMC ra ghi firmware trực tiếp. Không có mtkclient/BootROM, fastboot bị
+khoá, UART qua USB-C (DAM, 1,8 V) chỉ cho xem log, shell bị khoá. Nguồn:
+[PW11 không hiện USB](https://www.mobileread.com/forums/showthread.php?p=4538466),
+[PW11 bootloop sau jailbreak](https://www.mobileread.com/forums/showthread.php?t=365418),
+[TAKT – PW5 MT8113](https://kb.taktpraha.cz/projects/kindlepw5).
+
+### Nghi vấn liên quan tới Titos (chưa kiểm chứng)
+
+Titos chạy sau boot nên không trực tiếp làm treo boot. Nhưng chuỗi này có thể xảy ra: máy đóng băng
+khi bỏ không → tắt cứng → phân vùng hỏng → boot chết ở logo.
+
+1. **Đóng băng, màn hình nhoè**: Titos gửi ioctl thẳng tới driver hwtcon (`update_kindle_mtk`,
+   `MxcfbUpdateDataMtk` 96 byte, FAST_MODE lúc mở fb). Màn hình nhoè = driver đứng giữa lúc vẽ. Có thể
+   là lỗi kernel không liên quan.
+2. **Ghi rootfs**: `autostart.sh` chạy `mntroot rw` → chép/xoá job → `mntroot ro` mỗi lần bật/tắt và
+   mỗi lần installer chạy, và `rootfs()` nuốt mọi lỗi. Nếu `mntroot ro` thất bại (busy), rootfs mở ghi
+   tới lần boot sau mà không ai biết; một lần đóng băng/tắt cứng lúc đó có thể làm hỏng rootfs.
+3. **Ghi định kỳ vào `/var/local`** (`battery.log` mỗi lần ngủ/thức): tắt cứng giữa lúc ghi có thể làm
+   bẩn ext3 của `/var/local`, phân vùng boot cần mount.
+4. **OTA**: chưa rõ máy đã chặn OTA chưa. Một bản cập nhật Amazon áp lên rootfs đã sửa cũng có thể
+   làm boot hỏng.
+
+### Đã sửa (2026-12-19)
+
+| # | Gì | Ở đâu |
+|---|---|---|
+| 1 | Không ghi rootfs khi bật/tắt "Open at startup": job cài **một lần**, đọc file cờ `/var/local/titos/autostart`; `on`/`off` chỉ tạo/xoá file cờ. rootfs chỉ bị ghi khi chưa có job, khi job là bản cũ (không đọc cờ: `off` thay nó một lần), và khi `purge`. | `system/upstart/titos.conf`, `system/scripts/autostart.sh` |
+| 2 | Mỗi lần ghi rootfs đều kiểm tra: `mntroot rw` rồi xem `/proc/mounts` thật sự `rw`; xong thì `sync` + `mntroot ro`, xem lại `/proc/mounts`, thử 5 lần. Vẫn `rw`: dòng `STILL WRITABLE` trong `info.log`, file `/var/local/titos/rootfs-writable`, mã thoát 1; installer báo trên màn hình; Settings → This Kindle (dòng tóm tắt và About → "System partition") báo cho tới khi rootfs `ro` lại. | `autostart.sh`, `system/install/installer.sh`, `apps/settings` (`sys::rootfs_writable`) |
+| 3 | Rà đường ioctl MTK so với FBInk `refresh_kindle_mtk` và KOReader `refresh_mtk`/`mxc_update`: struct, waveform, cờ (A2 → FORCE_MONOCHROME, dither Y4, đảo màu), `hist_*_waveform_mode`, `swipe_data` = 0, FAST_MODE **khớp**. Khác và đã sửa theo KOReader: vùng được cắt theo màn hình, vùng rộng/cao ≤ 1 px không gửi (KOReader: "might murder some kernels"); update flash (FULL) chờ update trước xong rồi mới gửi (KOReader chờ trước REAGL/GC16/flash). Log: ioctl lỗi (kèm vùng, waveform, mode, cờ, marker) và mọi lần chờ ≥ 1,5 s hoặc lỗi, có thời điểm epoch. | `crates/platform/src/kindle_fb/kindle.rs` |
+| 4 | Dấu "còn sống": `power-watch.sh` ghi `alive.log` lúc bắt đầu và mỗi 10 phút thức (`<epoch> alive <uptime s> <pin %> <ngày giờ>`), có `sync` (nên `info.log` cũng xuống đĩa). Uptime khớp với thời điểm trong `PRINTKBUF` của `/var/local/log/messages_*`. `battery.log` cũng `sync` sau mỗi dòng (dòng `sleep` ngay trước khi suspend). | `system/scripts/power-watch.sh` |
+| 5 | OTA: Settings → This Kindle → About → "Amazon updates": `Blocked` khi không còn `/usr/bin/otaupd` và `/usr/bin/otav3` (Jobman "Disable OTA Updates" đổi thành `.bck`, `docs/00-jailbreak.md`). Chặn thì vẫn làm bằng Jobman. | `apps/settings` (`sys::ota_blocked`) |
+| 6 | Sao lưu eMMC: `tools/backup-emmc.sh <host>` đọc qua SSH từng phân vùng eMMC (`mmcblk0p*`, `mmcblk0boot0/1`; bỏ userstore > 1 GiB trừ khi `--all`), bảng GPT, layout, sha256 kiểm hai đầu, vào `backup/<thời điểm>/`. | `tools/backup-emmc.sh` |
+
+Test trên host: `tools/test-installer.sh` thêm các trường hợp PW12 (cờ, job cũ, `purge`, `mntroot` giả
+có `ro` thất bại).
+
+### Trước khi cài Titos lên một máy MediaTek mới
+
+1. Jailbreak, chặn OTA (Jobman), kiểm tra `ls /usr/bin/otaupd* /usr/bin/otav3*` chỉ còn `.bck`.
+2. **Sao lưu eMMC ngay**: `tools/backup-emmc.sh <host>`, chép thư mục `backup/…` ra một nơi khác nữa.
+3. Cài Titos (installer hoặc `mise run kindle:install`); xem Settings → This Kindle → About:
+   "System partition: Read-only", "Amazon updates: Blocked".
+4. Lần đóng băng sau (nếu có): trước khi tắt cứng, nếu SSH còn vào được thì lấy `alive.log`, `info.log`
+   và `/var/local/log/messages_*`. Nếu không, sau khi máy lên lại: dòng cuối của `alive.log` cho biết
+   máy chạy tới lúc nào; đối chiếu uptime với kernel log.
