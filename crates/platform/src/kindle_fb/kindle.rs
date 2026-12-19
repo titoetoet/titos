@@ -190,6 +190,50 @@ impl KindleFramebuffer {
              (self.var_info.yoffset as isize + y as isize) * (self.fix_info.line_length as isize))
     }
 
+    // The driver's geometry back to the one drawn with, when another process changed it; true
+    // if it was changed. Amazon's window manager (awesome), or on the Paperwhite 12 whatever
+    // follows its accelerometer, turns fb0 when the Kindle is turned: Titos goes on writing
+    // 1272-pixel portrait rows into a 1696-pixel landscape framebuffer, and each row lands 424
+    // pixels further than the one above it: four copies of the screen side by side, overlapping
+    // (seen on the Paperwhite 12, 2026-12-19). One FBIOGET_VSCREENINFO per update.
+    fn restore_geometry(&mut self) -> bool {
+        let Ok(now) = var_screen_info(&self.file) else { return false };
+        let v = &self.var_info;
+        if now.rotate == v.rotate && now.xres == v.xres && now.yres == v.yres &&
+           now.xoffset == v.xoffset && now.yoffset == v.yoffset &&
+           now.bits_per_pixel == v.bits_per_pixel {
+            return false;
+        }
+        eprintln!("The framebuffer was turned by another process ({}x{}, rotate {} -> {}x{}, rotate {}): putting it back.",
+                  v.xres, v.yres, v.rotate, now.xres, now.yres, now.rotate);
+        if let Err(e) = unsafe { write_variable_screen_info(self.file.as_raw_fd(), &self.var_info) } {
+            eprintln!("Can't put the framebuffer's geometry back: {}.", e);
+            return false;
+        }
+        // Read back: the line length goes with the rotation.
+        match (var_screen_info(&self.file), fix_screen_info(&self.file)) {
+            (Ok(var_info), Ok(fix_info)) if var_info.xres == self.var_info.xres &&
+                                            var_info.yres == self.var_info.yres &&
+                                            var_info.bits_per_pixel == self.var_info.bits_per_pixel => {
+                let frame_size = var_info.yres as usize * fix_info.line_length as usize;
+                let row = (var_info.xoffset as usize + var_info.xres as usize) * self.bytes_per_pixel as usize;
+                let end = (var_info.yoffset as usize + var_info.yres as usize) * fix_info.line_length as usize;
+                if end > self.map_len || row > fix_info.line_length as usize {
+                    eprintln!("The framebuffer's restored geometry is outside its mapping.");
+                    return false;
+                }
+                self.var_info = var_info;
+                self.fix_info = fix_info;
+                self.frame_size = frame_size;
+                true
+            },
+            _ => {
+                eprintln!("The framebuffer didn't take its geometry back.");
+                false
+            },
+        }
+    }
+
     fn as_bytes(&self) -> &[u8] {
         unsafe { slice::from_raw_parts(self.frame as *const u8, self.frame_size.min(self.map_len)) }
     }
@@ -601,6 +645,15 @@ impl Framebuffer for KindleFramebuffer {
 
     // Tell the driver that the screen needs to be redrawn.
     fn update(&mut self, rect: &Rectangle, mode: UpdateMode) -> Result<u32, Error> {
+        // Someone else turned the framebuffer: the whole screen, flashed, once it's put back.
+        if self.restore_geometry() {
+            let full = self.visible();
+            return if self.mtk {
+                self.update_kindle_mtk(&full, UpdateMode::Full)
+            } else {
+                self.update_kindle_zelda(&full, UpdateMode::Full)
+            };
+        }
         if self.mtk {
             self.update_kindle_mtk(rect, mode)
         } else {
