@@ -202,8 +202,9 @@ pub mod bluetooth {
     }
 }
 
-// Page turn buttons of the Kindle Oasis 2 and 3.
-// In portrait, the top button (104, KEY_PAGEUP) turns forward.
+// Page turn buttons of the Kindle Oasis 2 and 3, PagePress sensors of the Voyage. In portrait the
+// Oasis' top button (104, KEY_PAGEUP) turns forward; the Voyage's 104 is back
+// (`Device::page_forward_key`).
 pub const KEY_PAGE_FORWARD: u16 = 104;
 pub const KEY_PAGE_BACKWARD: u16 = 109;
 
@@ -276,7 +277,7 @@ pub fn scan_inputs() -> KindleInputs {
             continue;
         }
         // A single device may carry both the accelerometer and the buttons (KOA3; the
-        // Paperwhite 12 has neither).
+        // Paperwhite 12 has neither, the Voyage only its page press sensors).
         if CURRENT_DEVICE.has_gyroscope() && test_bit(&abs_bits, ABS_PRESSURE as usize) && !is_pen && !test_bit(&key_bits, BTN_TOUCH) {
             inputs.accelerometer.get_or_insert(path.clone());
         }
@@ -287,8 +288,8 @@ pub fn scan_inputs() -> KindleInputs {
         }
     }
 
-    // Fallback from KOReader's device table (KOA3).
-    if inputs.touch.is_none() && !CURRENT_DEVICE.is_mtk() {
+    // Fallback from KOReader's device table (KOA3): the i.MX7's I²C bus, the Zelda's only.
+    if inputs.touch.is_none() && CURRENT_DEVICE.epdc() == crate::device::Epdc::Zelda {
         let fallback = "/dev/input/by-path/platform-30a30000.i2c-event";
         if Path::new(fallback).exists() {
             inputs.touch = Some(fallback.to_string());
@@ -296,6 +297,22 @@ pub fn scan_inputs() -> KindleInputs {
     }
 
     inputs
+}
+
+/// The Voyage's PagePress sensors ("WhisperTouch", deviced's force sensing keypad) are turned off
+/// with the Amazon UI's framework: turned on again, as KOReader does when it starts without the
+/// framework (`KindleVoyage:init`). In the background: three lipc calls, nothing waits for them.
+pub fn enable_page_press() {
+    if CURRENT_DEVICE.model != crate::device::Model::KindleVoyage {
+        return;
+    }
+    thread::spawn(|| {
+        for property in ["fsrkeypadEnable", "fsrkeypadPrevEnable", "fsrkeypadNextEnable"] {
+            if let Err(e) = lipc::set_int("com.lab126.deviced", property, 1) {
+                eprintln!("Can't turn the page press sensors on ({}): {:#}.", property, e);
+            }
+        }
+    });
 }
 
 fn device_name(path: &str) -> Option<String> {
@@ -307,6 +324,7 @@ fn device_name(path: &str) -> Option<String> {
 /// every input device takes ~0.5 s on the KOA3. The cache is used while the devices
 /// still have the same names, and written again otherwise.
 pub fn cached_inputs(cache: &str) -> KindleInputs {
+    enable_page_press();
     let read = || -> Option<KindleInputs> {
         let text = fs::read_to_string(cache).ok()?;
         let mut inputs = KindleInputs::default();

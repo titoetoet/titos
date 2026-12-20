@@ -68,7 +68,11 @@ setup() {
 	printf '#! /bin/sh\necho "lab126_gui stop/waiting"\n' > "$WORK/bin/initctl"
 	# The real install, rollback and clean-up scripts; the hard-linker faked (in the background).
 	cp "$ROOT/deploy/kindle-install.sh" "$ROOT/system/scripts/rollback.sh" "$ROOT/system/scripts/post-update.sh" \
-		"$ROOT/system/scripts/install-update.sh" "$WORK/t/scripts/"
+		"$ROOT/system/scripts/install-update.sh" "$ROOT/system/scripts/kindle-model.sh" "$WORK/t/scripts/"
+	# An Oasis 3 (titos.sh only starts on a Kindle it knows).
+	echo G000WP0000000000 > "$WORK/usid"
+	export TITOS_USID=$WORK/usid
+	unset TITOS_MODEL
 	fake "$WORK/t/scripts/kindle-dedupe.sh" dedupe
 	echo "0.1.0 1 old" > "$WORK/t/VERSION"
 	# An app beside Titos (/var/local/notes), as an update brings them too.
@@ -128,6 +132,42 @@ for state in active screenSaver readyToSuspend ; do
 		FAILED=1
 	fi
 done
+
+# --- Only on a Kindle Titos knows: another one keeps the Amazon UI, Titos isn't started
+
+for serial in B0133H5000000000 G0033W0000000000 G000SA0000000000 ; do
+	setup
+	echo "$serial" > "$WORK/usid"
+	run
+	expect "known Kindle ($serial): Titos starts" "titos
+custom-mode off"
+done
+
+for serial in B0D4000000000000 G001VD0000000000 "" ; do
+	setup
+	printf '%s' "$serial" > "$WORK/usid"
+	printf '#! /bin/sh\necho "lab126_gui start/running"\n' > "$WORK/bin/initctl"
+	(cd "$WORK/t" && PATH="$WORK/bin:$PATH" timeout 60 sh ./titos.sh > /dev/null 2>&1) || true
+	if [ -s "$LOG" ] || ! grep -q "isn't one Titos runs on" "$WORK/t/info.log" ; then
+		echo "FAIL unknown Kindle (${serial:-no serial}): nothing started, the Amazon UI kept"
+		sed 's/^/     /' "$LOG"
+		FAILED=1
+	else
+		echo "ok   unknown Kindle (${serial:-no serial}): nothing started, the Amazon UI kept"
+	fi
+done
+
+# TITOS_MODEL in config.sh: a Kindle whose code is missing from the lists.
+setup
+echo B0D4000000000000 > "$WORK/usid"
+echo 'TITOS_MODEL=kv' > "$WORK/t/config.sh"
+step titos.1 <<- 'EOF'
+	echo "model $TITOS_MODEL" >> "$LOG"
+EOF
+run
+expect "unknown code, TITOS_MODEL=kv in config.sh: Titos starts, told the model" "titos
+model kv
+custom-mode off"
 
 # --- Hand-offs
 

@@ -161,10 +161,11 @@ impl ButtonCode {
             KEY_LIGHT => ButtonCode::Light,
             KEY_BACKWARD => resolve_button_direction(LinearDir::Backward, rotation, button_scheme),
             KEY_FORWARD => resolve_button_direction(LinearDir::Forward, rotation, button_scheme),
-            crate::kindle::KEY_PAGE_FORWARD =>
-                resolve_button_direction(LinearDir::Forward, rotation, button_scheme),
-            crate::kindle::KEY_PAGE_BACKWARD =>
-                resolve_button_direction(LinearDir::Backward, rotation, button_scheme),
+            // 104 and 109: forward and back on the Oasis, the other way round on the Voyage.
+            crate::kindle::KEY_PAGE_FORWARD | crate::kindle::KEY_PAGE_BACKWARD => {
+                let dir = if code == CURRENT_DEVICE.page_forward_key() { LinearDir::Forward } else { LinearDir::Backward };
+                resolve_button_direction(dir, rotation, button_scheme)
+            },
             PEN_ERASE => ButtonCode::Erase,
             PEN_HIGHLIGHT => ButtonCode::Highlight,
             _ => ButtonCode::Raw(code)

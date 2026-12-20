@@ -53,8 +53,9 @@ if [ -n "$TITOS_APP" ]; then
 	echo "Titos' Applications menu: apps/$TITOS_APP"
 fi
 # The Oasis 2's kpm.db has STRICT tables its sqlite3 can't read: deploy/koa2-kpm-app.sh edits it
-# on the PC (and has kpm create it if it isn't there yet). KINDLE_MODEL: mise.koa2.toml.
-if [ -n "$KPM" ] && [ "$KINDLE_MODEL" = koa2 ]; then
+# on the PC (and has kpm create it if it isn't there yet). KINDLE_MODEL: mise.koa2.toml. The Voyage
+# (FW 5.13.6, mise.kv.toml) has an sqlite3 at least as old: the same way.
+if [ -n "$KPM" ] && { [ "$KINDLE_MODEL" = koa2 ] || [ "$KINDLE_MODEL" = kv ]; }; then
 	ssh "$HOST" "mkdir -p '/mnt/us/Applications/$KPM' && rm -f '/mnt/us/documents/$KPM.sh'"
 	scp -q "$ROOT/system/applications/$ID.sh" "$HOST:/mnt/us/Applications/$KPM/$ID.sh"
 	KINDLE_HOST=$HOST "$ROOT/deploy/koa2-kpm-app.sh" add "$ID" "$KPM" "/mnt/us/Applications/$KPM/$ID.sh"

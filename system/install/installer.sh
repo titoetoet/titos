@@ -90,14 +90,26 @@ cleanup() {
 	rm -rf "$LOCK"
 }
 
-# The release for this Kindle: oasis2 (soft-float) or oasis3 (hard-float: Oasis 3, Paperwhite 12).
-# Device codes as crates/graphics/src/device.rs.
+# The release for this Kindle: oasis2 (soft-float: Oasis 2, Voyage) or oasis3 (hard-float: Oasis 3,
+# Paperwhite 12). The same rules and device codes as crates/graphics/src/device.rs and
+# system/scripts/kindle-model.sh (tools/test-installer.sh checks they agree): a serial starting with
+# B or 9 has its code in characters 3 and 4 (the Voyage), the others in characters 4 to 6. Told
+# apart first: characters 4 to 6 of a Voyage's serial can be a Paperwhite 12's code.
 platform() {
-	code=$(cut -c 4-6 "$USID" 2> /dev/null)
-	case $code in
-		0LM | 0LN | 0LP | 0LQ | 0P1 | 0P2 | 0P6 | 0P7 | 0P8 | 0S1 | 0S2 | 0S3 | 0S4 | 0S7 | 0SA) echo oasis2 ;;
-		11L | 0WQ | 0WP | 0WN | 0WM | 0WL) echo oasis3 ;;
-		33W | 33X | 346 | 349 | 3H3 | 3H5 | 3H8 | 3HA | 3J5 | 3JS) echo oasis3 ;;
+	usid=$(head -c 16 "$USID" 2> /dev/null)
+	case $usid in
+		B* | 9*)
+			case $(printf %s "$usid" | cut -c 3-4 | tr a-f A-F) in
+				13 | 54 | 2A | 4F | 52 | 53) echo oasis2 ;;
+				*) return 1 ;;
+			esac ;;
+		?????*)
+			case $(printf %s "$usid" | cut -c 4-6) in
+				0LM | 0LN | 0LP | 0LQ | 0P1 | 0P2 | 0P6 | 0P7 | 0P8 | 0S1 | 0S2 | 0S3 | 0S4 | 0S7 | 0SA) echo oasis2 ;;
+				11L | 0WQ | 0WP | 0WN | 0WM | 0WL) echo oasis3 ;;
+				33W | 33X | 346 | 349 | 3H3 | 3H5 | 3H8 | 3HA | 3J5 | 3JS) echo oasis3 ;;
+				*) return 1 ;;
+			esac ;;
 		*) return 1 ;;
 	esac
 }
@@ -164,7 +176,7 @@ install() {
 	say "Installing Titos"
 	log "--- install, $(cat "$USID" 2> /dev/null | cut -c 1-6)…"
 
-	PLATFORM=$(platform) || fail "This Kindle isn't one Titos runs on." "Titos runs on the Kindle Oasis 2, Oasis 3 and Paperwhite 12."
+	PLATFORM=$(platform) || fail "This Kindle isn't one Titos runs on." "Titos runs on the Kindle Oasis 2, Oasis 3, Paperwhite 12 and Voyage."
 
 	if installed; then
 		# Already there (the KPM package upgraded, the Library indexed Titos.sh again): newer

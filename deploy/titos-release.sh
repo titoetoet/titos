@@ -19,7 +19,8 @@
 #   TITOS_RELEASE_APPS    the apps in it (default: those of apps/multicall; "" for Titos alone)
 #
 # One package per ABI (home::version::PLATFORM), from KINDLE_TARGET (deploy/target.sh): `oasis3`,
-# hard-float (Oasis 3, Paperwhite 12), and `oasis2`, soft-float (MISE_ENV=koa2). Both go in the
+# hard-float (Oasis 3, Paperwhite 12), and `oasis2`, soft-float (MISE_ENV=koa2): the Oasis 2 and the
+# Voyage (the name stays: Kindles already installed ask for it). Both go in the
 # same manifest: release one, then build the other's dist and release it too; the second run adds
 # its package to the manifest of the same build (docs/titos/UPDATE.md §10).
 set -e
@@ -67,6 +68,14 @@ done
 for bin in "$DIST/titos" $(for a in $APPS; do echo "$ROOT/apps/$a/dist/$a"; done); do
 	python3 -I "$ROOT/deploy/elf-float.py" "$bin" "$FLOAT" || exit 1
 done
+# The soft-float package is for the Voyage too, a Cortex-A9: no VFPv4 fused multiply-add, no
+# integer divide in any of its binaries or libraries (deploy/elf-cpu.py), or it dies there with
+# SIGILL.
+if [ "$FLOAT" = soft ]; then
+	# shellcheck disable=SC2046
+	python3 -I "$ROOT/deploy/elf-cpu.py" "$DIST/titos" $(for a in $APPS; do echo "$ROOT/apps/$a/dist/$a"; done) \
+		$(find "$DIST" $(for a in $APPS; do echo "$ROOT/apps/$a/dist"; done) -name '*.so*' -type f 2> /dev/null) || exit 1
+fi
 
 NAME=titos-$VERSION-b$BUILD-$PLATFORM.tar.gz
 # Another platform's package of the same build stays (its manifest entry too); anything else goes.

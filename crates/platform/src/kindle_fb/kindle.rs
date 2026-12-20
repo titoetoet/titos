@@ -1,5 +1,5 @@
-// Kindle framebuffer, Zelda (Oasis 2/3) and MediaTek (Paperwhite 12) EPDCs, adapted from
-// Plato's Kobo framebuffer.
+// Kindle framebuffer, Zelda (Oasis 2/3), MediaTek (Paperwhite 12) and Wario (Voyage) EPDCs, adapted
+// from Plato's Kobo framebuffer.
 use std::ptr;
 use std::path::Path;
 use std::io;
@@ -11,7 +11,7 @@ use anyhow::{Error, Context};
 use crate::color::Color;
 use crate::geom::{Point, Rectangle};
 use crate::framebuffer::{Pixmap, UpdateMode, Framebuffer};
-use crate::device::CURRENT_DEVICE;
+use crate::device::{CURRENT_DEVICE, Epdc};
 use super::linuxfb_sys::*;
 use super::mxcfb_sys::*;
 use graphics::framebuffer::transform::*;
@@ -51,11 +51,11 @@ pub struct KindleFramebuffer {
     green_index: usize,
     blue_index: usize,
     bytes_per_pixel: u8,
-    // A MediaTek EPDC (`update_kindle_mtk`).
-    mtk: bool,
-    // MediaTek: the last update sent and when, fenced before the next flashing one
-    // (`update_kindle_mtk`) if it may still be running.
-    mtk_pending: Option<(u32, std::time::Instant)>,
+    // The EPDC's driver: which update ioctl (`update`).
+    epdc: Epdc,
+    // MediaTek and Wario: the last update sent and when, fenced before the next full one
+    // (`fence`) if it may still be running.
+    pending: Option<(u32, std::time::Instant)>,
     var_info: VarScreenInfo,
     fix_info: FixScreenInfo,
 }
@@ -111,15 +111,15 @@ impl KindleFramebuffer {
                    green_index: 1,
                    blue_index: 2 - red_index,
                    bytes_per_pixel: bytes_per_pixel as u8,
-                   mtk: CURRENT_DEVICE.is_mtk(),
-                   mtk_pending: None,
+                   epdc: CURRENT_DEVICE.epdc(),
+                   pending: None,
                    var_info,
                    fix_info,
                };
             // Every write is relative to `frame`: a visible area outside the mapping would
             // write past it. (`fb` unmaps on drop.)
             fb.check_mapping()?;
-            if fb.mtk {
+            if fb.epdc == Epdc::Mtk {
                 fb.disable_auto_reagl();
             }
             Ok(fb)
@@ -323,14 +323,14 @@ impl KindleFramebuffer {
     }
 }
 
-// A wait for an update longer than this is logged (MediaTek).
+// A wait for an update longer than this is logged (MediaTek, Wario).
 const SLOW_WAIT_MS: u128 = 1500;
 // An update sent longer ago than this is done (ui's MAX_UPDATE_DELAY is 1 s): not fenced.
-const MTK_FENCE: std::time::Duration = std::time::Duration::from_millis(1500);
+const FENCE: std::time::Duration = std::time::Duration::from_millis(1500);
 
-// The region sent to the MediaTek driver: `rect` inside the screen, at least 2 pixels each way
-// (`update_kindle_mtk`). None when it's off the screen.
-fn mtk_region(rect: &Rectangle, screen: &Rectangle) -> Option<Rectangle> {
+// The region sent to the MediaTek and Wario drivers: `rect` inside the screen, at least 2 pixels
+// each way (`update_kindle_mtk`). None when it's off the screen.
+fn clip_region(rect: &Rectangle, screen: &Rectangle) -> Option<Rectangle> {
     let mut r = rect.intersection(screen)?;
     if r.width() < 2 {
         r.max.x = (r.min.x + 2).min(screen.max.x);
@@ -348,15 +348,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mtk_regions() {
+    fn clip_regions() {
         let screen = rect![0, 0, 1272, 1696];
-        assert_eq!(mtk_region(&rect![10, 20, 110, 220], &screen), Some(rect![10, 20, 110, 220]));
+        assert_eq!(clip_region(&rect![10, 20, 110, 220], &screen), Some(rect![10, 20, 110, 220]));
         // Clipped to the screen.
-        assert_eq!(mtk_region(&rect![-5, 1600, 50, 1800], &screen), Some(rect![0, 1600, 50, 1696]));
+        assert_eq!(clip_region(&rect![-5, 1600, 50, 1800], &screen), Some(rect![0, 1600, 50, 1696]));
         // A 1-pixel rule: 2 pixels, also at the screen's edge.
-        assert_eq!(mtk_region(&rect![0, 100, 1272, 101], &screen), Some(rect![0, 100, 1272, 102]));
-        assert_eq!(mtk_region(&rect![1271, 0, 1272, 50], &screen), Some(rect![1270, 0, 1272, 50]));
-        assert_eq!(mtk_region(&rect![2000, 0, 2100, 50], &screen), None);
+        assert_eq!(clip_region(&rect![0, 100, 1272, 101], &screen), Some(rect![0, 100, 1272, 102]));
+        assert_eq!(clip_region(&rect![1271, 0, 1272, 50], &screen), Some(rect![1270, 0, 1272, 50]));
+        assert_eq!(clip_region(&rect![2000, 0, 2100, 50], &screen), None);
+    }
+
+    #[test]
+    fn wario_updates() {
+        let inv = EPDC_FLAG_ENABLE_INVERSION;
+        // Page turns: REAGL, full; in night mode GL16_INV, partial.
+        assert_eq!(wario_update(UpdateMode::Partial, false, false, 0), (UPDATE_MODE_FULL, WARIO_WAVEFORM_MODE_REAGL, 0));
+        assert_eq!(wario_update(UpdateMode::Partial, false, true, inv), (UPDATE_MODE_PARTIAL, WARIO_WAVEFORM_MODE_GL16_INV, inv));
+        assert_eq!(wario_update(UpdateMode::Full, false, true, inv), (UPDATE_MODE_FULL, WARIO_WAVEFORM_MODE_GC16, inv));
+        assert_eq!(wario_update(UpdateMode::Gui, false, false, 0), (UPDATE_MODE_PARTIAL, WARIO_WAVEFORM_MODE_GC16_FAST, 0));
+        assert_eq!(wario_update(UpdateMode::Fast, false, false, 0), (UPDATE_MODE_PARTIAL, WARIO_WAVEFORM_MODE_A2, 0));
+        assert_eq!(wario_update(UpdateMode::FastMono, false, false, 0), (UPDATE_MODE_PARTIAL, WARIO_WAVEFORM_MODE_DU, EPDC_FLAG_FORCE_MONOCHROME));
+        // Monochrome: DU (never a REAGL full update), FORCE_MONOCHROME.
+        assert_eq!(wario_update(UpdateMode::Partial, true, false, 0), (UPDATE_MODE_PARTIAL, WARIO_WAVEFORM_MODE_DU, EPDC_FLAG_FORCE_MONOCHROME));
+        // No Zelda-only flag ever (REAGL 0x8000 is Y4 dithering here).
+        for mode in [UpdateMode::Gui, UpdateMode::Partial, UpdateMode::Full, UpdateMode::Fast, UpdateMode::FastMono] {
+            for (mono, night) in [(false, false), (true, false), (false, true), (true, true)] {
+                let (_, _, flags) = wario_update(mode, mono, night, if night { inv } else { 0 });
+                assert_eq!(flags & !(inv | EPDC_FLAG_FORCE_MONOCHROME), 0);
+            }
+        }
     }
 }
 
@@ -386,14 +407,14 @@ impl KindleFramebuffer {
     //   (KOReader drops them: "they might murder some kernels", koreader#1299; dropped here, a
     //   1-pixel rule would never show);
     // - a flashing (full) update waits for the previous update first, when that one was sent
-    //   less than MTK_FENCE ago (KOReader waits before REAGL, GC16 and full-screen flashes): the
+    //   less than FENCE ago (KOReader waits before REAGL, GC16 and full-screen flashes): the
     //   driver never has a flash queued behind a running update. Older ones are done: no wait
     //   for a marker the driver may have forgotten.
     // Every ioctl that fails is logged with its parameters, and every wait that takes long (see
     // `wait`): the log is what's left to read after a freeze.
     fn update_kindle_mtk(&mut self, rect: &Rectangle, mode: UpdateMode) -> Result<u32, Error> {
         let screen = self.visible();
-        let Some(rect) = mtk_region(rect, &screen) else {
+        let Some(rect) = clip_region(rect, &screen) else {
             return Err(anyhow::anyhow!("update region {} is off the screen {}", rect, screen));
         };
         let rect = &rect;
@@ -452,11 +473,7 @@ impl KindleFramebuffer {
         };
 
         if update_mode == UPDATE_MODE_FULL {
-            if let Some((previous, sent)) = self.mtk_pending.take() {
-                if sent.elapsed() < MTK_FENCE {
-                    self.wait(previous).ok();
-                }
-            }
+            self.fence();
         }
 
         let result = unsafe {
@@ -471,11 +488,112 @@ impl KindleFramebuffer {
             },
             _ => {
                 self.token = self.token.wrapping_add(1);
-                self.mtk_pending = Some((update_marker, std::time::Instant::now()));
+                self.pending = Some((update_marker, std::time::Instant::now()));
                 Ok(update_marker)
             }
         }
     }
+
+    // Before a full update (MediaTek, Wario): waits for the previous update, when it was sent less
+    // than FENCE ago (KOReader waits before REAGL, GC16 and full-screen flashes): the driver never
+    // has a flash queued behind a running update. Older ones are done: no wait for a marker the
+    // driver may have forgotten.
+    fn fence(&mut self) {
+        if let Some((previous, sent)) = self.pending.take() {
+            if sent.elapsed() < FENCE {
+                self.wait(previous).ok();
+            }
+        }
+    }
+
+    // Kindle Voyage (i.MX6 "Wario" EPDC, Carta screen). Modeled after KOReader's `refresh_k51` and
+    // `mxc_update` for REAGL Kindles (`isREAGL`: PW2, KV, PW3…), FBInk's `refresh_kindle`:
+    // - the original `mxcfb_update_data` (72 bytes) and the waveform numbers of before the Zelda;
+    // - page turns are REAGL (8), "REAGL all around" (the histogram waveforms too), and REAGL is
+    //   a FULL update (it drives every pixel: no ghosts piling up, no flash);
+    // - the GUI is GC16_FAST, flashes GC16, fast updates A2 (DU for monochrome: KOReader's "A2
+    //   looks terrible on REAGL devices"), FORCE_MONOCHROME with DU;
+    // - night mode: EPDC_FLAG_ENABLE_INVERSION (in `self.flags`), page turns GL16_INV (partial:
+    //   not REAGL), flashes GC16 (KOReader's `waveform_night`, `waveform_flashnight`);
+    // - no hardware dithering (KOReader's `canHWDither` is the Zelda's and the MTK's only);
+    // - TEMP_USE_AUTO;
+    // - as on the MediaTek: the region clipped to the screen, at least 2 pixels each way (KOReader:
+    //   smaller "might murder some kernels"), a full update fenced behind the previous one, and every
+    //   failed ioctl and slow wait logged.
+    fn update_kindle_wario(&mut self, rect: &Rectangle, mode: UpdateMode) -> Result<u32, Error> {
+        let screen = self.visible();
+        let Some(rect) = clip_region(rect, &screen) else {
+            return Err(anyhow::anyhow!("update region {} is off the screen {}", rect, screen));
+        };
+        let rect = &rect;
+        let update_marker = self.token;
+        let monochrome = self.monochrome && mode != UpdateMode::Full;
+        let (update_mode, waveform_mode, flags) = wario_update(mode, monochrome, self.inverted, self.flags);
+        let reagl = waveform_mode == WARIO_WAVEFORM_MODE_REAGL;
+        let update_data = MxcfbUpdateData {
+            update_region: (*rect).into(),
+            waveform_mode,
+            update_mode,
+            update_marker,
+            hist_bw_waveform_mode: if reagl { WARIO_WAVEFORM_MODE_REAGL } else { WARIO_WAVEFORM_MODE_DU },
+            hist_gray_waveform_mode: if reagl {
+                WARIO_WAVEFORM_MODE_REAGL
+            } else if waveform_mode == WARIO_WAVEFORM_MODE_GC16 {
+                WARIO_WAVEFORM_MODE_GC16
+            } else {
+                WARIO_WAVEFORM_MODE_GC16_FAST
+            },
+            temp: TEMP_USE_AUTO,
+            flags,
+            alt_buffer_data: MxcfbAltBufferData::default(),
+        };
+
+        if update_mode == UPDATE_MODE_FULL {
+            self.fence();
+        }
+
+        let result = unsafe {
+            send_update_wario(self.file.as_raw_fd(), &update_data)
+        };
+
+        match result {
+            Err(e) => {
+                eprintln!("{} MXCFB_SEND_UPDATE failed: {} (region {}, waveform {}, mode {}, flags {:#x}, marker {}).",
+                          epoch(), e, rect, waveform_mode, update_mode, flags, update_marker);
+                Err(Error::from(e).context("can't send framebuffer update"))
+            },
+            _ => {
+                self.token = self.token.wrapping_add(1);
+                self.pending = Some((update_marker, std::time::Instant::now()));
+                Ok(update_marker)
+            }
+        }
+    }
+}
+
+// The Voyage's (update mode, waveform, flags) for an update (`update_kindle_wario`). `flags`
+// holds EPDC_FLAG_ENABLE_INVERSION in night mode.
+fn wario_update(mode: UpdateMode, monochrome: bool, inverted: bool, flags: u32) -> (u32, u32, u32) {
+    let mut flags = flags;
+    let (mut update_mode, mut waveform_mode) = match mode {
+        UpdateMode::Gui => (UPDATE_MODE_PARTIAL, WARIO_WAVEFORM_MODE_GC16_FAST),
+        UpdateMode::Partial => (UPDATE_MODE_FULL, WARIO_WAVEFORM_MODE_REAGL),
+        UpdateMode::Full => (UPDATE_MODE_FULL, WARIO_WAVEFORM_MODE_GC16),
+        UpdateMode::Fast => (UPDATE_MODE_PARTIAL, WARIO_WAVEFORM_MODE_A2),
+        UpdateMode::FastMono => (UPDATE_MODE_PARTIAL, WARIO_WAVEFORM_MODE_DU),
+    };
+    if monochrome && waveform_mode != WARIO_WAVEFORM_MODE_A2 {
+        waveform_mode = WARIO_WAVEFORM_MODE_DU;
+        update_mode = UPDATE_MODE_PARTIAL;
+    }
+    if inverted && waveform_mode == WARIO_WAVEFORM_MODE_REAGL {
+        waveform_mode = WARIO_WAVEFORM_MODE_GL16_INV;
+        update_mode = UPDATE_MODE_PARTIAL;
+    }
+    if waveform_mode == WARIO_WAVEFORM_MODE_DU {
+        flags |= EPDC_FLAG_FORCE_MONOCHROME;
+    }
+    (update_mode, waveform_mode, flags)
 }
 
 // Titos: fast paths for the common case (8 bpp, no inversion nor dithering): whole rows
@@ -723,18 +841,15 @@ impl Framebuffer for KindleFramebuffer {
     // Tell the driver that the screen needs to be redrawn.
     fn update(&mut self, rect: &Rectangle, mode: UpdateMode) -> Result<u32, Error> {
         // Someone else turned the framebuffer: the whole screen, flashed, once it's put back.
-        if self.restore_geometry() {
-            let full = self.visible();
-            return if self.mtk {
-                self.update_kindle_mtk(&full, UpdateMode::Full)
-            } else {
-                self.update_kindle_zelda(&full, UpdateMode::Full)
-            };
-        }
-        if self.mtk {
-            self.update_kindle_mtk(rect, mode)
+        let (rect, mode) = if self.restore_geometry() {
+            (self.visible(), UpdateMode::Full)
         } else {
-            self.update_kindle_zelda(rect, mode)
+            (*rect, mode)
+        };
+        match self.epdc {
+            Epdc::Zelda => self.update_kindle_zelda(&rect, mode),
+            Epdc::Mtk => self.update_kindle_mtk(&rect, mode),
+            Epdc::Wario => self.update_kindle_wario(&rect, mode),
         }
     }
 
@@ -751,7 +866,7 @@ impl Framebuffer for KindleFramebuffer {
         // A flash takes well under a second: longer is the driver struggling, logged (with the
         // time, to line it up with the kernel log) in case the Kindle freezes after it.
         let elapsed = started.elapsed();
-        if self.mtk && (result.is_err() || elapsed.as_millis() >= SLOW_WAIT_MS) {
+        if self.epdc != Epdc::Zelda && (result.is_err() || elapsed.as_millis() >= SLOW_WAIT_MS) {
             eprintln!("{} MXCFB_WAIT_FOR_UPDATE_COMPLETE for marker {}: {} after {} ms.",
                       epoch(), token,
                       result.as_ref().map_or_else(|e| format!("failed ({})", e), |_| "done".to_string()),
@@ -826,7 +941,8 @@ impl Framebuffer for KindleFramebuffer {
             return;
         }
 
-        // The Zelda EPDC dithers in hardware (see `update_kindle_zelda`).
+        // The Zelda and MediaTek EPDCs dither in hardware (see `update_kindle_zelda`); the Voyage's
+        // isn't asked to (`update_kindle_wario`).
         self.dithered = enable;
     }
 

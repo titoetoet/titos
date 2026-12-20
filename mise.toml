@@ -1,13 +1,14 @@
-# Titos (Kindle Oasis 3, Oasis 2, Paperwhite 12) – công cụ và task cho cả dự án.
+# Titos (Kindle Oasis 3, Oasis 2, Paperwhite 12, Voyage) – công cụ và task cho cả dự án.
 # Mặc định: Oasis 3 (host `kindle`, hard-float). Oasis 2: MISE_ENV=koa2 (mise.koa2.toml: host `koa2`,
-# soft-float), vd. `MISE_ENV=koa2 mise run titos:deploy`.
+# soft-float), vd. `MISE_ENV=koa2 mise run titos:deploy`. Voyage: MISE_ENV=kv (mise.kv.toml: host `kv`,
+# cùng bản soft-float với Oasis 2, docs/kv/PORT.md).
 #   mise install          # cài toolchain
 #   mise tasks            # xem danh sách task
 #   mise run titos:build   # build Titos cho Kindle
 
 [tools]
 # Rust + target soft-float (Oasis 2, FW 5.16.2.1.1) và armhf (Kindle FW >= 5.16.3 là hard-float).
-rust = { version = "1.92", targets = "armv7-unknown-linux-gnueabi,arm-unknown-linux-gnueabihf", components = "clippy,rustfmt" }
+rust = { version = "1.92", targets = "armv7-unknown-linux-gnueabi,arm-unknown-linux-gnueabihf", components = "clippy,rustfmt,llvm-tools" }
 # Zig làm linker/C compiler chéo, chọn được phiên bản glibc. Không cần toolchain Kobo/koxtoolchain.
 zig = "0.14"
 "github:rust-cross/cargo-zigbuild" = "0.20"
