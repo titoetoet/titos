@@ -234,6 +234,13 @@ fn svg_cover() {
 #[test]
 fn letter_spaced_words_stay_whole() {
     in_assets();
+    // Without patterns nothing is hyphenated and the test proves nothing: they're downloaded, not
+    // committed (`apps/home/dist.sh`, or `deploy/plato-download.sh ../assets 'hyphenation-patterns/*'`).
+    if !Path::new("hyphenation-patterns/en-us.standard.bincode").exists() {
+        eprintln!("skipped: assets/hyphenation-patterns/en-us.standard.bincode is missing \
+                   (deploy/plato-download.sh ../assets 'hyphenation-patterns/*')");
+        return;
+    }
     let mut book = book::from_html("<html lang=\"en\"><body><p style=\"letter-spacing: 0.3em\">Takeaways</p>\
                                     <p>Understanding</p></body></html>");
     // Narrower than either word: one with soft hyphens has to break at one.
