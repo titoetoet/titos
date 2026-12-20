@@ -1,5 +1,6 @@
 #! /bin/sh
-# Start Titos on a jailbroken Kindle Oasis 3 (FW 5.18.2) or Paperwhite 12 (MTK, FW 5.17+).
+# Start Titos on a jailbroken Kindle Oasis 3 (FW 5.18.2), Paperwhite 12 (MTK, FW 5.17+), Oasis 2
+# (FW 5.16.2.1.1) or Voyage (FW 5.13.6).
 # Installed in /var/local/titos (ext3): unlike /mnt/us, it stays mounted while the
 # books are exported to the PC over USB. Only the books live on /mnt/us.
 #
@@ -98,6 +99,21 @@ trap 'rm -rf "$LOCK"' EXIT
 
 if [ -e "$ESCAPE" ] ; then
 	echo "$ESCAPE exists: not starting Titos."
+	exit 0
+fi
+
+# Only on a Kindle Titos knows (scripts/kindle-model.sh, as the binary's own check): every model
+# has its own EPDC ioctls, battery and boot hooks, and a guess sends the wrong ones. Checked before
+# the Amazon UI is stopped, so it stays. TITOS_MODEL (in the environment or config.sh: koa2, koa3,
+# pw12, kv) says which it is when its code is missing from the lists.
+# shellcheck disable=SC1091
+[ -z "$TITOS_MODEL" ] && [ -e config.sh ] && TITOS_MODEL=$(. ./config.sh > /dev/null 2>&1; echo "$TITOS_MODEL")
+if [ -n "$TITOS_MODEL" ] ; then
+	# For the binary too (its own check reads the environment).
+	export TITOS_MODEL
+elif [ -f scripts/kindle-model.sh ] && . scripts/kindle-model.sh && ! kindle_model "${TITOS_USID:-/proc/usid}" > /dev/null ; then
+	echo "--- not starting: this Kindle ($(head -c 6 "${TITOS_USID:-/proc/usid}" 2> /dev/null)…) isn't one Titos runs on (Oasis 2, Oasis 3, Paperwhite 12, Voyage) $(date)" >> info.log
+	echo "This Kindle isn't one Titos runs on."
 	exit 0
 fi
 

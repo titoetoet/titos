@@ -353,9 +353,20 @@ const POWER_SUPPLIES: [(&str, &str); 2] = [
     ("/sys/class/power_supply/max77796-battery", "/sys/class/power_supply/max77796-charger"),
     ("/sys/class/power_supply/bd71827_bat", "/sys/class/power_supply/bd71827_ac"),
 ];
+// The Voyage's MAX77696 ("wario" driver, as platform's battery/kindle.rs): the level, maybe with a
+// "%" after it, and whether it charges, 0 or 1.
+const WARIO_CAPACITY: &str = "/sys/devices/system/wario_battery/wario_battery0/battery_capacity";
+const WARIO_CHARGING: &str = "/sys/devices/system/wario_charger/wario_charger0/charging";
 
 fn power_supply() -> (&'static str, &'static str) {
     POWER_SUPPLIES.iter().copied().find(|(b, _)| Path::new(b).exists()).unwrap_or(POWER_SUPPLIES[0])
+}
+
+// A battery level, "85" or "85%": its first number, at most 100 (a full battery still charging
+// says more).
+fn parse_level(value: &str) -> Option<f32> {
+    let digits: String = value.trim().chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<f32>().ok().map(|level| level.min(100.0))
 }
 const WIFI_DIR: &str = "/sys/class/net/wlan0";
 /// The clock's format the user chose (Settings → Date & time → 24-hour clock): Titos'
@@ -461,11 +472,13 @@ impl Status<'static> {
     pub fn now() -> Status<'static> {
         let read = |path: &str| std::fs::read_to_string(path).ok().map(|s| s.trim().to_string());
         let (battery, charger) = power_supply();
-        let capacity = read(&format!("{}/capacity", battery)).and_then(|s| s.parse::<f32>().ok())
+        let capacity = read(&format!("{}/capacity", battery)).as_deref().and_then(parse_level)
+            .or_else(|| read(WARIO_CAPACITY).as_deref().and_then(parse_level))
             // The PC has no Kindle battery: show the emulator a plausible one.
             .or(cfg!(feature = "emulator").then_some(80.0));
         let charging = [format!("{}/status", battery), format!("{}/status", charger)].iter()
-            .any(|p| read(p).is_some_and(|s| s == "Charging"));
+            .any(|p| read(p).is_some_and(|s| s == "Charging"))
+            || read(WARIO_CHARGING).is_some_and(|s| s == "1");
         let wifi = if read(&format!("{}/operstate", WIFI_DIR)).is_some_and(|s| s == "up") || cfg!(feature = "emulator") {
             Wifi::Online
         } else if Path::new(WIFI_DIR).exists() {

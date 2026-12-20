@@ -92,21 +92,37 @@ cleanup() {
 	rm -rf "$LOCK"
 }
 
-# The release for this Kindle: oasis2 (soft-float) or oasis3 (hard-float), as its firmware is:
-# the binaries must match the firmware's float ABI, whatever the model (an Oasis 3 on a firmware
-# older than 5.16.3 is soft-float; an Oasis 2 updated past 5.16.2 would be hard-float). Titos
-# tells the models apart at run time. The model, from the device codes (as
-# crates/graphics/src/device.rs), says whether Titos runs on this Kindle at all, and which
-# release it usually is when no loader is found (the tests, on a PC).
+# The release for this Kindle: oasis2 (soft-float, Cortex-A9 baseline: Oasis 2, Voyage) or oasis3
+# (hard-float: Oasis 3, Paperwhite 12).
+# The model first, from the device codes, with the same rules and codes as
+# crates/graphics/src/device.rs and system/scripts/kindle-model.sh (tools/test-installer.sh checks
+# they agree): a serial starting with B or 9 has its code in characters 3 and 4 (the Voyage), the
+# others in characters 4 to 6. Told apart first: characters 4 to 6 of a Voyage's serial can be a
+# Paperwhite 12's code. Unknown: refused.
+# Then the firmware's float ABI decides, whatever the model (an Oasis 3 on a firmware older than
+# 5.16.3 is soft-float; an Oasis 2 updated past 5.16.2 would be hard-float): its dynamic loader.
+# No loader found (the tests, on a PC): the model's usual one. The Voyage only ever takes oasis2
+# (the hard-float build isn't made for its Cortex-A9).
 platform() {
-	code=$(cut -c 4-6 "$USID" 2> /dev/null)
-	case $code in
-		0LM | 0LN | 0LP | 0LQ | 0P1 | 0P2 | 0P6 | 0P7 | 0P8 | 0S1 | 0S2 | 0S3 | 0S4 | 0S7 | 0SA) usual=oasis2 ;;
-		11L | 0WQ | 0WP | 0WN | 0WM | 0WL) usual=oasis3 ;;
-		33W | 33X | 346 | 349 | 3H3 | 3H5 | 3H8 | 3HA | 3J5 | 3JS) usual=oasis3 ;;
-		*) return 1 ;;
+	usid=$(head -c 16 "$USID" 2> /dev/null)
+	usual=
+	case $usid in
+		B* | 9*)
+			case $(printf %s "$usid" | cut -c 3-4 | tr a-f A-F) in
+				13 | 54 | 2A | 4F | 52 | 53) usual=voyage ;;
+			esac ;;
+		?????*)
+			case $(printf %s "$usid" | cut -c 4-6) in
+				0LM | 0LN | 0LP | 0LQ | 0P1 | 0P2 | 0P6 | 0P7 | 0P8 | 0S1 | 0S2 | 0S3 | 0S4 | 0S7 | 0SA) usual=oasis2 ;;
+				11L | 0WQ | 0WP | 0WN | 0WM | 0WL) usual=oasis3 ;;
+				33W | 33X | 346 | 349 | 3H3 | 3H5 | 3H8 | 3HA | 3J5 | 3JS) usual=oasis3 ;;
+			esac ;;
 	esac
-	if [ -e "$LIB/ld-linux-armhf.so.3" ]; then
+	[ -n "$usual" ] || return 1
+	if [ "$usual" = voyage ]; then
+		[ -e "$LIB/ld-linux-armhf.so.3" ] && [ ! -e "$LIB/ld-linux.so.3" ] && return 1
+		echo oasis2
+	elif [ -e "$LIB/ld-linux-armhf.so.3" ]; then
 		echo oasis3
 	elif [ -e "$LIB/ld-linux.so.3" ]; then
 		echo oasis2
@@ -177,7 +193,7 @@ install() {
 	say "Installing Titos"
 	log "--- install, $(cat "$USID" 2> /dev/null | cut -c 1-6)…"
 
-	PLATFORM=$(platform) || fail "This Kindle isn't one Titos runs on." "Titos runs on the Kindle Oasis 2, Oasis 3 and Paperwhite 12."
+	PLATFORM=$(platform) || fail "This Kindle isn't one Titos runs on." "Titos runs on the Kindle Oasis 2, Oasis 3, Paperwhite 12 and Voyage."
 
 	if installed; then
 		# Already there (the KPM package upgraded, the Library indexed Titos.sh again): newer

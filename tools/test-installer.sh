@@ -37,7 +37,7 @@ echo 'echo loop' > "$PKGSRC/titos/titos.sh"
 echo 'echo settings' > "$PKGSRC/titos/apps/settings.sh"
 printf '#! /bin/sh\n' > "$PKGSRC/settings/settings"
 cp "$ROOT/deploy/kindle-install.sh" "$ROOT/system/scripts/post-update.sh" "$ROOT/system/scripts/kindle-setup.sh" \
-	"$ROOT/system/scripts/autostart.sh" "$PKGSRC/titos/scripts/"
+	"$ROOT/system/scripts/autostart.sh" "$ROOT/system/scripts/kindle-model.sh" "$PKGSRC/titos/scripts/"
 mkdir -p "$PKGSRC/titos/scripts/kindle/progress"
 cp "$ROOT/system/custom-mode.sh" "$ROOT/system/kaf-holder.lua" "$ROOT/system/progress.sh" "$ROOT/system/kpm-app.sh" \
 	"$ROOT/system/upstart/titos.conf" "$PKGSRC/titos/scripts/kindle/"
@@ -128,6 +128,23 @@ kindle G000LP0000000000
 sh "$INSTALLER" install > /dev/null 2>&1 || true
 check "Oasis 2 on a hard-float firmware: the hard-float package" '[ -x "$K/local/titos/titos" ]'
 
+# A Voyage whose characters 4 to 6 are a Paperwhite 12's code (3H5): the soft-float package, as the
+# Oasis 2 (missing here too), never the Paperwhite's.
+kindle B0133H5000000000
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Voyage (B0133H5…): the oasis2 package (missing here), nothing installed" '! [ -e "$K/local/titos" ] && grep -q "stopped" "$K/us/documents/Titos install - error.txt" && grep -q "4242, oasis2" "$K/us/titos-install.log"'
+
+kindle B0D4000000000000
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Paperwhite 2 (old serial, B0D4…): refused" '! [ -e "$K/local/titos" ] && grep -q "isn.t one Titos runs on" "$K/us/documents/Titos install - error.txt"'
+
+# A Voyage never takes the hard-float package (not built for its Cortex-A9): refused on a
+# hard-float firmware (there is none for it).
+kindle B0133H5000000000
+: > "$K/lib/ld-linux-armhf.so.3"
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Voyage on a hard-float firmware: refused" '! [ -e "$K/local/titos" ] && grep -q "isn.t one Titos runs on" "$K/us/documents/Titos install - error.txt"'
+
 kindle B0000000000000000
 sh "$INSTALLER" install > /dev/null 2>&1 || true
 check "Another Kindle: refused, nothing installed" '! [ -e "$K/local/titos" ] && grep -q "isn.t one Titos runs on" "$K/us/documents/Titos install - error.txt"'
@@ -203,8 +220,52 @@ PATH=$WORK/bin:$PATH MNTROOT_STUCK=1 sh "$AS" on > /dev/null 2>&1 || status=$?
 check "Paperwhite 12, mntroot ro failing: exit status 1, said in info.log and rootfs-writable" '[ $status = 1 ] && [ -f "$K/local/titos/rootfs-writable" ] && grep -q "STILL WRITABLE" "$K/local/titos/info.log"'
 PATH=$WORK/bin:$PATH sh "$AS" purge > /dev/null 2>&1
 check "Paperwhite 12, mntroot working again: read-only, the warning gone" 'grep -q " ro," "$TITOS_MOUNTS" && ! [ -e "$K/local/titos/rootfs-writable" ]'
+
+# A Voyage whose serial reads as a Paperwhite 12's in characters 4 to 6 (B0133H5…, B0533W…): the
+# block in emergency.sh, as on the Oasis, never the upstart job (nor mntroot, which fails here).
+rm -f "$K/upstart-titos.conf" "$FLAG"
+for serial in B0133H5000000000 90533W0000000000; do
+	echo "$serial" > "$K/usid"
+	PATH=$WORK/bin:$PATH MNTROOT_STUCK=1 sh "$AS" on > /dev/null 2>&1
+	check "Voyage $serial: emergency.sh, no upstart job, / untouched" 'grep -q "titos-autostart.sh" "$K/us/emergency.sh" && ! [ -e "$K/upstart-titos.conf" ] && ! [ -e "$FLAG" ] && grep -q " ro," "$TITOS_MOUNTS"'
+	PATH=$WORK/bin:$PATH MNTROOT_STUCK=1 sh "$AS" purge > /dev/null 2>&1
+	check "Voyage $serial: purge, emergency.sh only" '! [ -e "$K/us/emergency.sh" ] && grep -q " ro," "$TITOS_MOUNTS"'
+done
 unset TITOS_MOUNTS
 echo G000WP0000000000 > "$K/usid"
+
+# ------------------------------------------------------------------ one list of Kindles
+
+# The device codes and the two kinds of serial numbers: the same in device.rs, kindle-model.sh and
+# installer.sh (a code in one list only would send that Kindle down another one's path).
+. "$ROOT/system/scripts/kindle-model.sh"
+# installer.sh's platform(), alone (the installer itself runs when sourced).
+awk '/^platform\(\) \{/ { on = 1 } on { print } on && /^}/ { exit }' "$INSTALLER" > "$WORK/platform.sh"
+python3 -I - "$ROOT/crates/graphics/src/device.rs" > "$WORK/serials" <<- 'EOF2'
+	import re, sys
+	src = open(sys.argv[1]).read()
+	for model in ("koa2", "koa3", "pw12", "kv"):
+	    body = re.search(r"const %s_CODES[^=]*= \[([^\]]*)\]" % model.upper(), src).group(1)
+	    for c in re.findall(r'"([0-9A-Z]+)"', body):
+	        if model == "kv":
+	            print(model, "B0%s000000000000" % c)
+	            print(model, "90%s000000000000" % c.lower())
+	            print("none", "G0%s0000000000" % c)
+	        else:
+	            print(model, "G00%s0000000000" % c)
+	            # The same characters 4 to 6 in an old serial: never this model.
+	            print("none", "B0D%s0000000000" % c)
+EOF2
+mismatch=""
+while read -r want serial; do
+	printf %s "$serial" > "$WORK/usid1"
+	got=$(kindle_model "$WORK/usid1" || echo none)
+	case $want in koa2 | kv) plat=oasis2 ;; koa3 | pw12) plat=oasis3 ;; *) plat=none ;; esac
+	gotplat=$(USID=$WORK/usid1 sh -c '. "$1"; platform' _ "$WORK/platform.sh" || echo none)
+	[ "$got" = "$want" ] && [ "$gotplat" = "$plat" ] || mismatch="$mismatch $serial($want: $got, $gotplat)"
+done < "$WORK/serials"
+[ -s "$WORK/serials" ] || mismatch="no codes read from device.rs"
+check "device.rs, kindle-model.sh and installer.sh agree on every serial" '[ -z "$mismatch" ] || { echo "  $mismatch"; false; }'
 
 # ------------------------------------------------------------------ remove (on_remove)
 

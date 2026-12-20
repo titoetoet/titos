@@ -41,10 +41,14 @@ PID_FILE=${POWER_PID:-/tmp/power-watch.pid}
 CONF=$DIR/power.conf
 LOG=$DIR/battery.log
 NET_DEV=${NET_DEV:-/proc/net/dev}
-# Oasis 3: MAX77796. Paperwhite 12: BD71827 (capacity and status in one folder).
+# Oasis 3: MAX77796. Paperwhite 12: BD71827 (capacity and status in one folder). Voyage: MAX77696,
+# its "wario" driver (the level, and 0/1 for charging; battery() asks powerd first anyway).
 if [ -d /sys/class/power_supply/bd71827_bat ] && [ ! -d /sys/class/power_supply/max77796-battery ] ; then
 	BATT_CAPACITY=${BATT_CAPACITY:-/sys/class/power_supply/bd71827_bat/capacity}
 	CHARGER_STATUS=${CHARGER_STATUS:-/sys/class/power_supply/bd71827_bat/status}
+elif [ -d /sys/devices/system/wario_battery ] && [ ! -d /sys/class/power_supply/max77796-battery ] ; then
+	BATT_CAPACITY=${BATT_CAPACITY:-/sys/devices/system/wario_battery/wario_battery0/battery_capacity}
+	CHARGER_STATUS=${CHARGER_STATUS:-/sys/devices/system/wario_charger/wario_charger0/charging}
 fi
 BATT_CAPACITY=${BATT_CAPACITY:-/sys/class/power_supply/max77796-battery/capacity}
 CHARGER_STATUS=${CHARGER_STATUS:-/sys/class/power_supply/max77796-charger/status}
@@ -101,7 +105,7 @@ conf() {
 battery() {
 	b=$(lipc-get-prop com.lab126.powerd battLevel 2> /dev/null)
 	case "$b" in
-		''|*[!0-9]*) b=$(cat "$BATT_CAPACITY" 2> /dev/null) ;;
+		''|*[!0-9]*) b=$(sed -n '1s/^[^0-9]*\([0-9]*\).*/\1/p' "$BATT_CAPACITY" 2> /dev/null) ;;
 	esac
 	# The fuel gauge says more than 100 when full and still charging.
 	[ -n "$b" ] && [ "$b" -gt 100 ] 2> /dev/null && b=100
@@ -110,7 +114,7 @@ battery() {
 
 charging() {
 	case "$(cat "$CHARGER_STATUS" 2> /dev/null)" in
-		Charging|Full|"Not charging") echo 1 ;;
+		Charging|Full|"Not charging"|1) echo 1 ;;
 		*) echo 0 ;;
 	esac
 }

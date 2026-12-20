@@ -1,10 +1,14 @@
 #!/bin/sh
-# build-softfloat-libs.sh – FreeType and HarfBuzz for the Kindle Oasis 2 (FW 5.16.2.1.1).
+# build-softfloat-libs.sh – FreeType and HarfBuzz for the Kindle Oasis 2 (FW 5.16.2.1.1) and
+# Voyage (FW 5.13.6).
 #
-# The Oasis 2 stays on soft-float firmware (< 5.16.3: /lib/ld-linux.so.3, armel ABI). Plato's
-# prebuilt libraries in libs/ are hard-float (Kobo) and can't load there. These are built from
-# source with Zig, soft-float ABI with the Cortex-A7's VFPv4/NEON ("softfp"), glibc $KINDLE_GLIBC,
-# into libs-softfloat/ (gitignored), next to the symlinks the linker wants.
+# Both stay on soft-float firmware (< 5.16.3: /lib/ld-linux.so.3, armel ABI). Plato's prebuilt
+# libraries in libs/ are hard-float (Kobo) and can't load there. These are built from source with
+# Zig, soft-float ABI with the FPU and NEON ("softfp"), glibc $KINDLE_GLIBC, into libs-softfloat/
+# (gitignored), next to the symlinks the linker wants. The CPU is the Cortex-A9 (the Voyage's: VFPv3,
+# no fused multiply-add), which the Oasis 2's Cortex-A7 runs too (.cargo/config.toml).
+# libs-softfloat/.cpu says which CPU they were built for: deploy/target.sh builds them again when
+# it isn't $CPU (libraries built for the Cortex-A7 before 2026-12-20 have VFPv4 instructions).
 #
 #   deploy/build-softfloat-libs.sh            (mise run koa2:libs)
 #
@@ -18,12 +22,14 @@ FT_VERSION=${FT_VERSION:-2.13.3}
 HB_VERSION=${HB_VERSION:-10.2.0}
 GLIBC=${KINDLE_GLIBC:-2.19}
 TARGET="arm-linux-gnueabi.$GLIBC"
-CFLAGS="-target $TARGET -mcpu=cortex_a7 -mfloat-abi=softfp -mfpu=neon-vfpv4 -O2 -fPIC -ffunction-sections -fdata-sections"
+CPU=cortex_a9
+CFLAGS="-target $TARGET -mcpu=$CPU -mfloat-abi=softfp -mfpu=neon -O2 -fPIC -ffunction-sections -fdata-sections"
 SRC="$ROOT/thirdparty/softfloat-src"
 OUT="$ROOT/libs-softfloat"
 BUILD="$SRC/build"
 
 mkdir -p "$SRC" "$OUT" "$BUILD"
+rm -f "$OUT/.cpu"
 cd "$SRC"
 
 fetch() { # url file
@@ -70,3 +76,4 @@ zig cc $CFLAGS -shared -s -Wl,--gc-sections -Wl,-z,lazy -Wl,-soname,libharfbuzz.
 	-L"$OUT" -lfreetype -lm
 ln -sf libharfbuzz.so.0 "$OUT/libharfbuzz.so"
 echo "Built $OUT/libharfbuzz.so.0"
+echo "$CPU" > "$OUT/.cpu"
