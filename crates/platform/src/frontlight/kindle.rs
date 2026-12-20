@@ -136,11 +136,19 @@ impl Frontlight for KindleFrontlight {
         }
     }
 
+    // powerd's automatic brightness follows the light sensor: none (the plain Paperwhite 12),
+    // no switch (Quick Panel, reader, Settings), not one that does nothing.
     fn auto(&self) -> Option<bool> {
+        if !CURRENT_DEVICE.has_lightsensor() {
+            return None;
+        }
         Some(lipc::get_int(lipc::POWERD, "flAuto").map_or(self.auto, |v| v != 0))
     }
 
     fn set_auto(&mut self, on: bool) {
+        if !CURRENT_DEVICE.has_lightsensor() {
+            return;
+        }
         set_powerd_int("flAuto", on as i64);
         self.auto = on;
         self.startup = false;

@@ -25,6 +25,8 @@ RELEASES=${TITOS_RELEASES:-https://github.com/titoetoet/titos/releases/latest/do
 LOCAL=${TITOS_LOCAL:-/var/local}
 US=${TITOS_USERSTORE:-/mnt/us}
 USID=${TITOS_USID:-/proc/usid}
+# Where the firmware's dynamic loader is (its float ABI).
+LIB=${TITOS_LIB:-/lib}
 STATE=${TITOS_STATE:-/var/tmp}
 TITOS=$LOCAL/titos
 DOWNLOADS=$US/.titos-install
@@ -90,16 +92,27 @@ cleanup() {
 	rm -rf "$LOCK"
 }
 
-# The release for this Kindle: oasis2 (soft-float) or oasis3 (hard-float: Oasis 3, Paperwhite 12).
-# Device codes as crates/graphics/src/device.rs.
+# The release for this Kindle: oasis2 (soft-float) or oasis3 (hard-float), as its firmware is:
+# the binaries must match the firmware's float ABI, whatever the model (an Oasis 3 on a firmware
+# older than 5.16.3 is soft-float; an Oasis 2 updated past 5.16.2 would be hard-float). Titos
+# tells the models apart at run time. The model, from the device codes (as
+# crates/graphics/src/device.rs), says whether Titos runs on this Kindle at all, and which
+# release it usually is when no loader is found (the tests, on a PC).
 platform() {
 	code=$(cut -c 4-6 "$USID" 2> /dev/null)
 	case $code in
-		0LM | 0LN | 0LP | 0LQ | 0P1 | 0P2 | 0P6 | 0P7 | 0P8 | 0S1 | 0S2 | 0S3 | 0S4 | 0S7 | 0SA) echo oasis2 ;;
-		11L | 0WQ | 0WP | 0WN | 0WM | 0WL) echo oasis3 ;;
-		33W | 33X | 346 | 349 | 3H3 | 3H5 | 3H8 | 3HA | 3J5 | 3JS) echo oasis3 ;;
+		0LM | 0LN | 0LP | 0LQ | 0P1 | 0P2 | 0P6 | 0P7 | 0P8 | 0S1 | 0S2 | 0S3 | 0S4 | 0S7 | 0SA) usual=oasis2 ;;
+		11L | 0WQ | 0WP | 0WN | 0WM | 0WL) usual=oasis3 ;;
+		33W | 33X | 346 | 349 | 3H3 | 3H5 | 3H8 | 3HA | 3J5 | 3JS) usual=oasis3 ;;
 		*) return 1 ;;
 	esac
+	if [ -e "$LIB/ld-linux-armhf.so.3" ]; then
+		echo oasis3
+	elif [ -e "$LIB/ld-linux.so.3" ]; then
+		echo oasis2
+	else
+		echo "$usual"
+	fi
 }
 
 installed() {

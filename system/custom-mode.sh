@@ -98,10 +98,17 @@ holder_start() {
     if [ -f "$HOLDER_PID" ] && kill -0 "$(cat "$HOLDER_PID")" 2>/dev/null; then
         log "holder đã chạy sẵn (pid $(cat "$HOLDER_PID"))"; return
     fi
-    if [ ! -f "$HOLDER" ] || ! command -v lua >/dev/null 2>&1; then
-        log "CẢNH BÁO: thiếu lua hoặc $HOLDER → nút nguồn sẽ không sleep được"; return
+    # Bản chép trên tmpfs (cmd_on chép trước khi dừng GUI): trên Paperwhite 12, /mnt/us (FUSE fsp)
+    # báo "Stale file handle" vài phút sau khi UI Amazon dừng, đúng lúc này (docs/pw12/PORT.md §7c).
+    holder=$HOLDER
+    [ -f "$STATE/kaf-holder.lua" ] && holder=$STATE/kaf-holder.lua
+    if [ ! -f "$holder" ] || ! command -v lua >/dev/null 2>&1; then
+        log "CẢNH BÁO: thiếu lua hoặc $holder → nút nguồn sẽ không sleep được"; return
     fi
-    lua "$HOLDER" >> "$LOG" 2>&1 &
+    # Log không ghi được (cũng vì /mnt/us): holder vẫn phải chạy (một redirect lỗi thì lệnh không chạy).
+    out=$LOG
+    { : >> "$LOG"; } 2>/dev/null || out=/dev/null
+    lua "$holder" >> "$out" 2>&1 &
     echo $! > "$HOLDER_PID"
     log "holder frameworkStarted chạy (pid $!)"
 }
@@ -206,6 +213,8 @@ cmd_on() {
     log "ON – trước: $(mem)"
     [ -s "$STOPPED" ] && log "còn từ lần off trước: $(tr '\n' ' ' < "$STOPPED")"
     touch "$STOPPED"
+    # Holder chép sang tmpfs khi /mnt/us còn đọc được (xem holder_start).
+    [ -f "$HOLDER" ] && cp -f "$HOLDER" "$STATE/kaf-holder.lua" 2>/dev/null
 
     # Dừng framework có thể gửi TERM cho process nó sinh ra (khi script được gọi từ thư viện).
     trap "" TERM

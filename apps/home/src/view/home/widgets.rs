@@ -654,9 +654,11 @@ impl QuickPanel {
             wifi: context.settings.wifi &&
                   (cfg!(feature = "emulator") || std::path::Path::new("/sys/class/net/wlan0").exists()),
             bluetooth: ::ui::quick_panel::bluetooth_state(),
-            auto_rotate: Some(context.settings.rotation_lock.is_none()),
+            // No accelerometer to follow (Paperwhite 12): no tile.
+            auto_rotate: CURRENT_DEVICE.has_gyroscope().then_some(context.settings.rotation_lock.is_none()),
             can_open_app: true,
-            touch_lock: Some(crate::input::touch_locked()),
+            // Unlocked by holding both page buttons: none, no lock (Paperwhite 12).
+            touch_lock: CURRENT_DEVICE.has_page_turn_buttons().then(crate::input::touch_locked),
             settings: true,
         };
         let panel = ::ui::quick_panel::QuickPanel::new(width, top, setup, context.frontlight.as_ref());

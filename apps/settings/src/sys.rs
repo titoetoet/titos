@@ -931,17 +931,23 @@ pub fn rootfs_writable() -> bool {
     if fake() {
         return std::env::var("SETTINGS_ROOTFS_RW").is_ok_and(|v| v == "1");
     }
-    if std::path::Path::new(ROOTFS_WARN).exists() {
-        return true;
-    }
     // The last line for `/` is the real root (over `rootfs`).
-    fs::read_to_string("/proc/mounts").ok()
+    let rw = fs::read_to_string("/proc/mounts").ok()
         .and_then(|text| text.lines().filter_map(|l| {
             let mut f = l.split_whitespace();
             let (_, mount, _, opts) = (f.next()?, f.next()?, f.next()?, f.next()?);
             (mount == "/").then(|| opts.split(',').next() == Some("rw"))
-        }).last())
-        .unwrap_or(false)
+        }).last());
+    if std::path::Path::new(ROOTFS_WARN).exists() {
+        // Read-only again (the restart asked for): the warning is over, and only autostart.sh's
+        // next rootfs write would have taken it away.
+        if rw == Some(false) {
+            fs::remove_file(ROOTFS_WARN).ok();
+            return false;
+        }
+        return true;
+    }
+    rw.unwrap_or(false)
 }
 
 /// Amazon's updates can't install themselves: their programs renamed away (Jobman's "Disable

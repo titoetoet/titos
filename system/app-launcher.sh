@@ -14,7 +14,23 @@
 # it isn't the caller.
 # `powerd` must keep running: it handles the power button, sleep and the frontlight.
 
+# `;kpm launch <app>` exports IFS, and BusyBox awk segfaults with IFS in its environment (as in
+# titos.sh): unset, for this shell and everything started from it.
+unset IFS
+
 CUSTOM_MODE=/mnt/us/custom/custom-mode.sh
+
+# custom-mode.sh is on /mnt/us, which on the Paperwhite 12 (FUSE fsp) answers "Stale file
+# handle" for minutes after the Amazon UI stops: waited for (up to 5 minutes) before the way
+# back to the Amazon UI, which would otherwise fail and leave the screen as it is.
+custom_mode_off() {
+	i=0
+	while [ ! -r "$CUSTOM_MODE" ] && [ $i -lt 150 ] ; do
+		sleep 2
+		i=$((i + 1))
+	done
+	sh "$CUSTOM_MODE" off
+}
 TITOS_SH=/var/local/titos/titos.sh
 USB_SSH=/var/local/titos/scripts/usb-ssh.sh
 ESCAPE=/mnt/us/DISABLE_LAUNCHER
@@ -160,5 +176,5 @@ elif [ -e "$HANDOFF" ] && [ -e "$TITOS_SH" ] ; then
 elif [ "$RETURN_TO" = titos ] && [ -e "$TITOS_SH" ] ; then
 	exec sh "$TITOS_SH"
 else
-	sh "$CUSTOM_MODE" off
+	custom_mode_off
 fi

@@ -1,6 +1,6 @@
 #! /bin/sh
-# Open Titos when the Kindle starts, or not (Settings → This Kindle → Open at startup, and the
-# question the installer's first start asks: docs/titos/INSTALL.md).
+# Open Titos when the Kindle starts, or not (Settings → This Kindle → Open at startup; the
+# installer turns it on, nothing asked: docs/titos/INSTALL.md).
 #
 #   sh autostart.sh on       Titos opens at boot, once a boot (~20 s after the Amazon UI is up)
 #   sh autostart.sh off      it doesn't: open it from the Library ("Titos") or ;kpm launch titos

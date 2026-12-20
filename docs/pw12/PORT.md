@@ -210,3 +210,31 @@ có `ro` thất bại).
 4. Lần đóng băng sau (nếu có): trước khi tắt cứng, nếu SSH còn vào được thì lấy `alive.log`, `info.log`
    và `/var/local/log/messages_*`. Nếu không, sau khi máy lên lại: dòng cuối của `alive.log` cho biết
    máy chạy tới lúc nào; đối chiếu uptime với kernel log.
+
+## 9. Rà soát lần cuối cả ba máy (2026-12-20)
+
+Rà lại toàn bộ (lớp platform, framebuffer MTK so với FBInk `mtk-kindle.h`/`refresh_kindle_mtk`, script hệ
+thống, build/phát hành/cập nhật). Ioctl, struct 96 byte, waveform, cờ và FAST_MODE của MTK **khớp** FBInk.
+Đã sửa:
+
+| Gì | Máy | Ở đâu |
+|---|---|---|
+| Thanh trạng thái của các app và Quick Panel chỉ đọc pin `max77796`: trên Paperwhite 12 luôn vẽ pin rỗng, không bao giờ "đang sạc". Giờ đọc `bd71827_bat` (cáp: `bd71827_ac`) | PW12 | `crates/ui/src/widgets.rs` |
+| Ô "Auto brightness" (Quick Panel, thanh Light của reader, vuốt mép) hiện cả khi không có cảm biến sáng: `KindleFrontlight::auto()` = `None`, `set_auto` không làm gì khi không có cảm biến | PW12 thường | `crates/platform/src/frontlight/kindle.rs` |
+| Ô tự xoay (Quick Panel của Titos và của app) hiện dù máy không có gia tốc kế: ẩn | PW12 | `home/widgets.rs`, `ui/quick_panel.rs` |
+| Khoá cảm ứng mở bằng "giữ hai nút lật trang": máy không có nút thì chỉ ngủ/thức mới mở được. Ẩn ô và mục "Lock screen", không bao giờ khoá | PW12 | `touch_lock.rs`, `reader/chrome.rs` |
+| Settings → Reading: ẩn các dòng nút lật trang và lựa chọn "Auto" của màn hình | PW12 | `apps/settings/src/app/pages.rs` |
+| "System partition: writable" không bao giờ mất sau khi khởi động lại: Settings xoá `rootfs-writable` khi `/proc/mounts` báo `ro` | PW12 | `apps/settings/src/sys.rs` |
+| `kaf-holder.lua` (giữ `frameworkStarted`, cần cho nút nguồn) chạy từ `/mnt/us` đúng lúc nó có thể stale: chép sang tmpfs trước khi dừng GUI; log không ghi được thì holder vẫn chạy | PW12 | `system/custom-mode.sh` |
+| Đường về UI Amazon (`custom-mode.sh off`) chờ `/mnt/us` đọc được (tối đa 5 phút) | PW12 | `titos.sh`, `app-launcher.sh` |
+| SSH Wi-Fi: không mở cổng khi dropbear key-only của Titos không chạy được (dropbear đang nghe có thể nhận mật khẩu); lúc boot chờ `/mnt/us` tới 5 phút thay vì 40 s | tất cả, nhất là PW12 | `system/scripts/usb-ssh.sh` |
+| Nút Eject của màn hình USB drive đọc `event8` (gia tốc kế trên Oasis 2): tìm `cyttsp5_mt` theo tên | KOA2 | `system/scripts/usb-ssh.sh` |
+| `unset IFS` trong launcher của các app (`;kpm launch <app>`; awk của BusyBox crash) | tất cả | `system/app-launcher.sh` |
+| Installer chọn gói theo ABI của firmware (`/lib/ld-linux-armhf.so.3` hay `ld-linux.so.3`), model chỉ để từ chối máy lạ | KOA3/KOA2 firmware khác thường | `system/install/installer.sh`, test |
+| Test `letter_spaced_words_stay_whole` cần file hyphenation tải về: bỏ qua phần đó khi không có | — | `crates/document/tests/book.rs` |
+
+**Chưa làm (ghi lại):** tự xoay qua IIO (`lis2du12`); `usb-ssh.sh` vẽ nút Eject theo panel 1264×1680
+(Paperwhite không có USB drive nên không dùng); lần đầu cài chỉ kiểm tra sha256 từ `latest.json` (chưa
+kiểm chữ ký minisign như bản cập nhật); rollback không chạy lại `kindle-setup.sh` của bản cũ; trên
+Oasis 2, `kpm-app.sh add` không ghi được `kpm.db` (STRICT) — vô hại. **Chưa kiểm chứng trên máy thật**:
+mọi thay đổi trên chỉ test trên PC (`cargo test --workspace`, `tools/test-installer.sh`, `tools/test-titos-sh.sh`).

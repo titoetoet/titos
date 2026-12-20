@@ -240,7 +240,9 @@ fn letter_spaced_words_stay_whole() {
     book.set_layout(&LayoutConfig { width: 120, height: 800, dpi: 167, margin_width: 0, ..Default::default() });
     let words: Vec<String> = book.page_words(0).into_iter().map(|w| w.text).collect();
     assert!(words.iter().any(|w| w == "Takeaways"), "{:?}", words);
-    assert!(words.iter().any(|w| w.starts_with("Under") && w.ends_with('\u{AD}')), "{:?}", words);
+    // Ordinary text breaks inside a word only with the patterns (downloaded, `apps/home/dist.sh`).
+    let patterns = std::path::Path::new("hyphenation-patterns/en-us.standard.bincode").exists();
+    assert!(!patterns || words.iter().any(|w| w.starts_with("Under") && w.ends_with('\u{AD}')), "{:?}", words);
 }
 
 #[test]

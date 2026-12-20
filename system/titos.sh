@@ -32,6 +32,18 @@
 CUSTOM_MODE=/mnt/us/custom/custom-mode.sh
 ESCAPE=/mnt/us/DISABLE_LAUNCHER
 
+# custom-mode.sh is on /mnt/us, which on the Paperwhite 12 (FUSE fsp) answers "Stale file
+# handle" for minutes after the Amazon UI stops: waited for (up to 5 minutes) before the way
+# back to the Amazon UI, which would otherwise fail and leave the screen as it is.
+custom_mode_off() {
+	i=0
+	while [ ! -r "$CUSTOM_MODE" ] && [ $i -lt 150 ] ; do
+		sleep 2
+		i=$((i + 1))
+	done
+	sh "$CUSTOM_MODE" off
+}
+
 # `;kpm launch titos` exports IFS, and BusyBox awk segfaults when IFS is in its environment
 # (any value): the hand-off parser then failed, so Settings and every app did nothing after
 # a trip to the Amazon UI (2026-12-11). Unset, it's the default for this shell and gone for
@@ -601,5 +613,5 @@ elif [ -e /tmp/power_off ] ; then
 elif [ -e /tmp/titos_deploy ] ; then
 	rm -f /tmp/titos_deploy
 else
-	sh "$CUSTOM_MODE" off
+	custom_mode_off
 fi

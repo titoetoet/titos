@@ -347,8 +347,16 @@ pub struct Status<'a> {
     pub essid: &'a str,
 }
 
-const BATTERY_DIR: &str = "/sys/class/power_supply/max77796-battery";
-const CHARGER_STATUS: &str = "/sys/class/power_supply/max77796-charger/status";
+// (battery, charger): the Oasis' MAX77796, else the Paperwhite 12's BD71827 (whose battery
+// says Charging itself, and whose `bd71827_ac` is the USB cable). The first battery that exists.
+const POWER_SUPPLIES: [(&str, &str); 2] = [
+    ("/sys/class/power_supply/max77796-battery", "/sys/class/power_supply/max77796-charger"),
+    ("/sys/class/power_supply/bd71827_bat", "/sys/class/power_supply/bd71827_ac"),
+];
+
+fn power_supply() -> (&'static str, &'static str) {
+    POWER_SUPPLIES.iter().copied().find(|(b, _)| Path::new(b).exists()).unwrap_or(POWER_SUPPLIES[0])
+}
 const WIFI_DIR: &str = "/sys/class/net/wlan0";
 /// The clock's format the user chose (Settings → Date & time → 24-hour clock): Titos'
 /// `home.time-format` in its `titos.toml`, read again only when the file changes (its time
@@ -452,10 +460,11 @@ impl Status<'static> {
     /// not connected when the interface exists (wifid powers it with Wi-Fi), off otherwise.
     pub fn now() -> Status<'static> {
         let read = |path: &str| std::fs::read_to_string(path).ok().map(|s| s.trim().to_string());
-        let capacity = read(&format!("{}/capacity", BATTERY_DIR)).and_then(|s| s.parse::<f32>().ok())
+        let (battery, charger) = power_supply();
+        let capacity = read(&format!("{}/capacity", battery)).and_then(|s| s.parse::<f32>().ok())
             // The PC has no Kindle battery: show the emulator a plausible one.
             .or(cfg!(feature = "emulator").then_some(80.0));
-        let charging = [format!("{}/status", BATTERY_DIR), CHARGER_STATUS.to_string()].iter()
+        let charging = [format!("{}/status", battery), format!("{}/status", charger)].iter()
             .any(|p| read(p).is_some_and(|s| s == "Charging"));
         let wifi = if read(&format!("{}/operstate", WIFI_DIR)).is_some_and(|s| s == "up") || cfg!(feature = "emulator") {
             Wifi::Online
@@ -488,7 +497,7 @@ pub fn ssh_connected() -> bool {
 /// The USB cable is in, as usb-ssh.sh's `cable` reads it (any of the charger's `pluggedin`,
 /// `present` or `online` at 1). Without the charger (the emulator): in.
 fn usb_cable_in() -> bool {
-    let dir = Path::new("/sys/class/power_supply/max77796-charger");
+    let dir = Path::new(power_supply().1);
     if !dir.exists() {
         return true;
     }

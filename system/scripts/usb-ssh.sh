@@ -264,7 +264,7 @@ ours_listening() {
 # SSH over Wi-Fi on or off (key-only or not: a new daemon) cut the SSH over USB and the deploy in
 # it. Jobman's, and ours without a pid file (started by an older script), still all go.
 start_ours() {
-	wait_mnt_us 40
+	wait_mnt_us "${USB_SSH_MNT_WAIT:-40}"
 	if [ ! -x "$JOBMAN/bin/dropbearmulti" ] ; then
 		echo "$(date) $JOBMAN/bin/dropbearmulti missing: /mnt/us not back?" >> "$LOG"
 		return 1
@@ -323,7 +323,10 @@ say() {
 # The touch screen. Its raw coordinates are the screen's when fb0's rotate is 0; the other
 # rotations mirror and swap them as Titos does (device.rs, should_mirror_axes: Titos writes its
 # rotation to fb0 as is).
-TOUCH_DEV=/dev/input/event8
+# cyttsp5_mt: event8 on the Oasis 3, event9 on the Oasis 2 (event8 is its accelerometer there).
+TOUCH_EVENT=$(awk '/^N: Name="cyttsp5_mt"/ { t = 1 } t && /^H: Handlers=/ { for (i = 2; i <= NF; i++) if ($i ~ /^event/) { print $i; exit } }' \
+	/proc/bus/input/devices 2> /dev/null)
+TOUCH_DEV=/dev/input/${TOUCH_EVENT:-event8}
 FB_ROTATE=/sys/class/graphics/fb0/rotate
 # The panel, in portrait.
 PANEL_W=1264
@@ -652,7 +655,9 @@ case "$1" in
 		rm -f "$CHOICE"
 		if [ -e "$WIFI" ] ; then
 			echo "$(date) boot: SSH over Wi-Fi was chosen" >> "$LOG"
-			sh "$0" wifi on
+			# In the background of Titos' start: time to wait out a stale /mnt/us (Paperwhite 12,
+			# minutes after the Amazon UI stops), where Jobman's dropbear is.
+			USB_SSH_MNT_WAIT=300 sh "$0" wifi on
 		fi
 		exec sh "$0" watch
 		;;
@@ -734,9 +739,15 @@ case "$1" in
 			on)
 				mkdir -p "$DB_DIR" && touch "$WIFI"
 				# Key-only before the port opens (a new daemon; the sessions stay).
-				{ ours_listening && key_only ; } || start_ours
-				wifi_rule -C || wifi_rule -I
-				echo "$(date) wifi on: listening $(listening)" >> "$LOG"
+				# Our daemon couldn't be started (/mnt/us stale too long, on the Paperwhite 12 at
+				# boot): the one listening may take passwords, so the port stays closed for now
+				# (the flag stays: the next start of Titos tries again).
+				if { ours_listening && key_only ; } || start_ours ; then
+					wifi_rule -C || wifi_rule -I
+					echo "$(date) wifi on: listening $(listening)" >> "$LOG"
+				else
+					echo "$(date) wifi on: our dropbear not started, Wi-Fi port left closed" >> "$LOG"
+				fi
 				;;
 			off)
 				rm -f "$WIFI"

@@ -1,8 +1,8 @@
 # Cài Titos ngay trên Kindle (KPM)
 
 Mục tiêu: người dùng đã jailbreak (có KPM, xem `docs/00-jailbreak.md`) cài Titos mà không cần PC hay
-SSH. Cài xong, Titos hỏi có tự mở khi khởi động máy không; dù trả lời thế nào, **Titos** luôn có trong
-Library để mở bằng tay. Trang hướng dẫn: **https://titoetoet.github.io/titos/**.
+SSH. Cài xong, Titos tự mở mỗi lần khởi động máy (tắt trong Settings → This Kindle → Open at
+startup); dù bật hay tắt, **Titos** luôn có trong Library để mở bằng tay. Trang hướng dẫn: **https://titoetoet.github.io/titos/**.
 
 Gõ vào ô tìm kiếm của màn hình chính Amazon, từng dòng:
 
@@ -32,17 +32,17 @@ Lệnh `;kpm` đi qua `kpp_app_cmds.json`, rồi `/var/local/kmc/sbin/kpm.sh`, r
     sh Titos.sh install → installer.sh chạy tách rời (setsid), install.sh trả về ngay
   kpm chạy doFullScan → Library index Titos.sh → on_install (cũng là installer; có khóa nên chỉ một bản chạy)
 installer.sh:
-  /proc/usid → oasis2 | oasis3 (Oasis 3 và Paperwhite 12 dùng chung gói hard-float)
+  /proc/usid → máy có được hỗ trợ không (Oasis 2, Oasis 3, Paperwhite 12)
+  /lib/ld-linux-armhf.so.3 → oasis3 (hard-float) | /lib/ld-linux.so.3 → oasis2 (soft-float):
+    gói theo ABI của firmware, không theo model (không có loader nào: theo model)
   GET releases/latest/download/latest.json (curl của Kindle, HTTPS)
   kiểm tra chỗ trống trên /mnt/us (gói) và /var/local (giải nén)
   tải gói → /mnt/us/.titos-install (tiếp tục được), kiểm tra size + sha256
   giải nén vào /var/local/.titos-install, kiểm tra build trong titos/VERSION
   cài từng thư mục bằng kindle-install.sh của chính gói (titos trước, rồi các app)
   post-update.sh → kindle-setup.sh: /mnt/us/custom
-  ghi titos/.welcome + hand-off {"app": "settings"}, mở titos.sh
-titos.sh: tắt UI Amazon, chạy Settings trước (hand-off)
-Settings: thấy .welcome → hỏi "Open Titos at startup?" → autostart.sh on (hoặc không)
-rồi Titos.
+  autostart.sh on (không hỏi; Paperwhite 12: job upstart lần đầu, rootfs ro lại có kiểm tra)
+  mở titos.sh
 ```
 
 Gói KPM (`system/install/kpm/`):
@@ -88,7 +88,7 @@ trong `documents/`.
 ## 2. Tự mở khi khởi động (`system/scripts/autostart.sh`)
 
 `sh /var/local/titos/scripts/autostart.sh on|off|status|purge`. Gọi từ Settings → This Kindle →
-**Open at startup**, và từ câu hỏi lần đầu.
+**Open at startup**, và từ installer (bật, không hỏi).
 
 - **Oasis 2 / Oasis 3**: `kmc.conf` của jailbreak chạy `/mnt/us/emergency.sh` ở `framework_ready`.
   File đó có thể là của người khác, nên Titos chỉ giữ **một khối có đánh dấu** gọi
@@ -118,7 +118,7 @@ trong `documents/`.
 | `system/scripts/autostart.sh` | bật/tắt tự mở khi khởi động |
 | `system/scripts/kindle-setup.sh` | những gì Titos cần trên `/mnt/us`, từ `scripts/kindle/` của bản phát hành |
 | `apps/home/dist.sh` | thêm `scripts/kindle/`: custom-mode.sh, kaf-holder.lua, progress, titos-autostart.sh, launcher, titos.conf |
-| `apps/settings`: `sys::autostart`, `set_autostart`, `take_welcome` | công tắc và câu hỏi lần đầu |
+| `apps/settings`: `sys::autostart`, `set_autostart`, `take_welcome` | công tắc; câu hỏi lần đầu chỉ khi có `titos/.welcome` (installer không còn ghi) |
 | `tools/test-installer.sh` | test trên host (`mise run installer:test`) |
 
 `kindle-setup.sh` chạy sau **mỗi** deploy và cập nhật (`post-update.sh`), nên `custom-mode.sh` và màn

@@ -790,8 +790,11 @@ pub struct ReadingState {
 fn more_actions(state: &ReadingState) -> Vec<(&'static str, &'static str, EntryId)> {
     let mut actions = vec![("Go to page", "page-turn", EntryId::GoToPage),
                            ("Full refresh", "refresh", EntryId::Refresh),
-                           ("Rotate", "rotate", EntryId::Rotate(state.rotate_to)),
-                           ("Lock screen", "lock", EntryId::LockTouch)];
+                           ("Rotate", "rotate", EntryId::Rotate(state.rotate_to))];
+    // Unlocked by holding both page buttons: none, no lock (Paperwhite 12).
+    if CURRENT_DEVICE.has_page_turn_buttons() {
+        actions.push(("Lock screen", "lock", EntryId::LockTouch));
+    }
     if state.can_save {
         actions.push(("Save", "download", EntryId::Save));
     }

@@ -324,12 +324,18 @@ impl SettingsApp {
         let c = &self.conf;
         let buttons = if c.buttons_inverted() { "Swapped buttons" } else { "Standard buttons" };
         let screen = match c.rotation_lock().as_deref() {
+            // No accelerometer (Paperwhite 12): nothing turns it.
+            None if !CURRENT_DEVICE.has_gyroscope() => "rotation locked",
             None => "auto rotation",
             Some("portrait") => "portrait",
             Some("landscape") => "landscape",
             _ => "rotation locked",
         };
-        format!("{} · {} · Explain with {}", buttons, screen, self.data.ai.current().name)
+        if CURRENT_DEVICE.has_page_turn_buttons() {
+            format!("{} · {} · Explain with {}", buttons, screen, self.data.ai.current().name)
+        } else {
+            format!("{} · Explain with {}", capitalized(screen), self.data.ai.current().name)
+        }
     }
 
     fn light_summary(&self) -> String {
@@ -413,12 +419,14 @@ impl SettingsApp {
         let c = &self.conf;
         let inv = c.buttons_inverted();
         let lock = c.rotation_lock();
-        let orientation = ORIENTATIONS.iter().position(|(l, _, _)| l.as_deref() == lock.as_deref())
-            .unwrap_or(ORIENTATIONS.len() - 1);
+        // No accelerometer (Paperwhite 12): no Auto, and the screen stays as it is without a lock.
+        let orientations: Vec<_> = ORIENTATIONS.iter().filter(|(l, _, _)| l.is_some() || CURRENT_DEVICE.has_gyroscope()).collect();
+        let orientation = orientations.iter().position(|(l, _, _)| l.as_deref() == lock.as_deref())
+            .unwrap_or(orientations.len() - 1);
         let closes = c.finished_closes();
         let kindle_taps = c.tap_zones_kindle();
         let adblock = if self.data.adblock.enabled { "Ads blocked" } else { "Ads not blocked" };
-        vec![
+        let mut rows = vec![
             section("Turning pages"),
             choice("page-turn", "Buttons",
                    Some(if inv { "Upper button: next page · lower: previous" } else { "Upper button: previous page · lower: next" }),
@@ -432,8 +440,8 @@ impl SettingsApp {
                         else { "Left fifth: back · right fifth: next · middle: the bars" }),
                    &[("Like a Kindle", Action::SetTapZones(true)), ("Three columns", Action::SetTapZones(false))],
                    (!kindle_taps) as usize),
-            choice("rotate", "Screen", Some(ORIENTATIONS[orientation].2),
-                   &ORIENTATIONS.map(|(l, label, _)| (label, Action::SetOrientation(l))), orientation),
+            choice("rotate", "Screen", Some(orientations[orientation].2),
+                   &orientations.iter().map(|&&(l, label, _)| (label, Action::SetOrientation(l))).collect::<Vec<_>>(), orientation),
             section("Books"),
             choice("book", "When a book ends",
                    Some(if closes { "Titos closes it and goes back home" } else { "Titos only says so: the book stays open" }),
@@ -441,7 +449,12 @@ impl SettingsApp {
             nav("sparkle", "Explain", Some(format!("Asks {} about words and passages", self.data.ai.current().name)), None,
                 Action::Open(Page::Ai)),
             nav("globe", "Web pages", Some(format!("{} in pages opened in Full page", adblock)), None, Action::Open(Page::Browser)),
-        ]
+        ];
+        // The page buttons' rows: none on the Paperwhite 12.
+        if !CURRENT_DEVICE.has_page_turn_buttons() {
+            rows.drain(1..4);
+        }
+        rows
     }
 
     fn light_rows(&self) -> Vec<Row> {

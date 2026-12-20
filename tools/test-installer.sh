@@ -87,9 +87,9 @@ done
 kindle() {
 	K=$WORK/kindle
 	rm -rf "$K"
-	mkdir -p "$K/local" "$K/us/documents" "$K/state"
+	mkdir -p "$K/local" "$K/us/documents" "$K/state" "$K/lib"
 	echo "$1" > "$K/usid"
-	export TITOS_RELEASES="http://127.0.0.1:$PORT/" TITOS_LOCAL=$K/local TITOS_USERSTORE=$K/us TITOS_USID=$K/usid \
+	export TITOS_RELEASES="http://127.0.0.1:$PORT/" TITOS_LOCAL=$K/local TITOS_USERSTORE=$K/us TITOS_USID=$K/usid TITOS_LIB=$K/lib \
 		TITOS_STATE=$K/state TITOS_HANDOFF_FILE=$K/handoff.json TITOS_QUIET=1 TITOS_NO_START=1 \
 		TITOS_EMERGENCY=$K/us/emergency.sh TITOS_AUTOSTART=$K/us/custom/titos-autostart.sh TITOS_UPSTART=$K/upstart-titos.conf
 }
@@ -115,6 +115,18 @@ check "Installed already: left as it is" '[ -f "$K/local/titos/mark" ] && ! [ -e
 kindle G000LP0000000000
 sh "$INSTALLER" install > /dev/null 2>&1 || true
 check "Oasis 2: its package (missing here) not found, nothing installed" '! [ -e "$K/local/titos" ] && grep -q "stopped" "$K/us/documents/Titos install - error.txt"'
+
+# The firmware's float ABI decides, not the model: an Oasis 3 on a soft-float firmware.
+kindle G000WP0000000000
+: > "$K/lib/ld-linux.so.3"
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Oasis 3 on a soft-float firmware: the soft-float package (missing here), nothing installed" '! [ -e "$K/local/titos" ] && grep -q "stopped" "$K/us/documents/Titos install - error.txt"'
+
+# …and a hard-float loader: the hard-float package, on an Oasis 2 too.
+kindle G000LP0000000000
+: > "$K/lib/ld-linux-armhf.so.3"
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Oasis 2 on a hard-float firmware: the hard-float package" '[ -x "$K/local/titos/titos" ]'
 
 kindle B0000000000000000
 sh "$INSTALLER" install > /dev/null 2>&1 || true
