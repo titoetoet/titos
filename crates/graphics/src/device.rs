@@ -213,6 +213,13 @@ impl Device {
         }
     }
 
+    /// The EPDC dithers pictures itself (Zelda, MediaTek: KOReader's `canHWDither`). The Voyage's
+    /// doesn't, and Titos has no software dithering on the fast drawing paths: no dithering there,
+    /// and no switch for it (reader's More sheet, the bottom right corner's swipe).
+    pub fn has_hw_dithering(&self) -> bool {
+        self.epdc() != Epdc::Wario
+    }
+
     /// A MediaTek EPDC (hwtcon) rather than an i.MX one.
     pub fn is_mtk(&self) -> bool {
         self.epdc() == Epdc::Mtk
@@ -379,6 +386,7 @@ mod tests {
         assert_eq!(kv.epdc(), Epdc::Wario);
         assert!(!kv.is_mtk() && !kv.has_natural_light() && !kv.has_gyroscope() && !kv.can_turn_frontlight_off());
         assert!(kv.has_page_turn_buttons() && kv.has_lightsensor());
+        assert!(!kv.has_hw_dithering() && koa3.has_hw_dithering() && Device::kindle_paperwhite_12().has_hw_dithering());
         assert_eq!((kv.page_forward_key(), koa3.page_forward_key()), (109, 104));
         assert_eq!((0..4).map(|r| kv.should_invert_buttons(r)).collect::<Vec<_>>(), [false, true, true, false]);
         assert_eq!((0..4).map(|r| koa3.should_invert_buttons(r)).collect::<Vec<_>>(), [false, false, true, true]);

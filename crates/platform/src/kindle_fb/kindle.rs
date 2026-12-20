@@ -937,12 +937,13 @@ impl Framebuffer for KindleFramebuffer {
     }
 
     fn set_dithered(&mut self, enable: bool) {
+        // The Zelda and MediaTek EPDCs dither in hardware (see `update_kindle_zelda`); the Voyage's
+        // can't (`Device::has_hw_dithering`): it stays off, so a book's saved setting doesn't claim
+        // a dithering that isn't there.
+        let enable = enable && CURRENT_DEVICE.has_hw_dithering();
         if enable == self.dithered {
             return;
         }
-
-        // The Zelda and MediaTek EPDCs dither in hardware (see `update_kindle_zelda`); the Voyage's
-        // isn't asked to (`update_kindle_wario`).
         self.dithered = enable;
     }
 

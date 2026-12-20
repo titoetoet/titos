@@ -80,7 +80,9 @@ và với máy lạ:
 1. Jailbreak (FW 5.13.6), chặn OTA, kiểm tra `ls /usr/bin/otaupd* /usr/bin/otav3*` chỉ còn `.bck`.
 2. Probe trước: `tools/probe-kindle.sh <host>` — cần xác nhận: serial (2 ký tự sau `B0`), framebuffer
    (1072×1448? 8 bpp? `grayscale`), tên input touch và PagePress (mã 104/109), `flMaxIntensity` (Titos giả định 24),
-   đường dẫn pin wario và định dạng `battery_capacity`, glibc (≥ 2.18 với build glibc 2.19), `/lib/ld-linux.so.3`.
+   đường dẫn pin wario và định dạng `battery_capacity`, glibc (≥ 2.18 với build glibc 2.19), `/lib/ld-linux.so.3`, **kernel** (`uname -r`: FW 5.13.x
+   có lẽ là Linux 3.0.35, dưới mức tối thiểu 3.2 mà Rust std chính thức hỗ trợ; std có đường lui cho các
+   syscall mới nên nhiều khả năng vẫn chạy, nhưng chưa ai thử — Titos chết ngay lúc mở thì xem `info.log` trước).
 3. Sao lưu: `tools/backup-emmc.sh <host>`.
 4. Cài, rồi kiểm tra: chạm 4 góc đúng vị trí (giả định touch theo framebuffer dọc như Oasis — **chưa kiểm**),
    PagePress hai bên (vạch = tới, chấm = lùi), lật trang không bóng mờ (REAGL), chế độ tối, đèn về 0 tắt hẳn,
@@ -122,3 +124,13 @@ và với máy lạ:
 **Vẫn phải kiểm trên máy thật** (mục 4): toạ độ cảm ứng (không đảo trục?), các cold spot có đúng chỗ PagePress
 không, PagePress tới/lùi, `custom-mode.sh` trên FW 5.13.6 (danh sách job đo trên Oasis 3 FW 5.18.2), glibc của
 FW 5.13.6 (build dùng glibc 2.19), định dạng `battery_capacity`, kmc/`emergency.sh` của jailbreak Voyage.
+
+## 7. Rà soát thêm (2026-12-20)
+
+- **Dithering ảnh**: EPDC của Voyage không dither phần cứng (KOReader: `canHWDither` chỉ có ở Zelda và MTK), và
+  Titos không có dither phần mềm trên các đường vẽ nhanh. Trước đây nút "Image dithering" và cú vuốt góc dưới
+  phải vẫn hiện trên Voyage nhưng không làm gì (chỉ nháy màn hình). Giờ: `Device::has_hw_dithering()` = false
+  trên Voyage, framebuffer giữ dithering tắt, nút bị ẩn, cú vuốt không làm gì.
+- **Kernel**: thêm vào danh sách kiểm ở mục 4.
+- **Oasis 2**: bản soft-float giờ build cho Cortex-A9 (mục 2), nên Oasis 2 cũng nhận binary mới: thử lại trên
+  Oasis 2 sau bản phát hành này.

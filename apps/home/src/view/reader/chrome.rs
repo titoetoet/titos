@@ -1143,8 +1143,11 @@ impl ReadingSettings {
             let ((l0, l1), (r0, r1)) = self.columns();
             Self::cell(&mut items, l0, l1, y, "Bilingual", "Vietnamese".to_string(), false, TRACK_SMALL,
                        (0..ON_OFF.len()).map(Control::Bilingual).collect());
-            Self::cell(&mut items, r0, r1, y, "Image dithering", String::new(), false, TRACK_SMALL,
-                       (0..ON_OFF.len()).map(Control::Dither).collect());
+            // The Voyage's EPDC doesn't dither (`has_hw_dithering`): no switch that does nothing.
+            if CURRENT_DEVICE.has_hw_dithering() {
+                Self::cell(&mut items, r0, r1, y, "Image dithering", String::new(), false, TRACK_SMALL,
+                           (0..ON_OFF.len()).map(Control::Dither).collect());
+            }
             return items;
         }
 
