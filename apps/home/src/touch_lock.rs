@@ -40,13 +40,15 @@ pub fn set(locked: bool) -> Option<&'static str> {
 }
 
 /// The lock's own events: what to set it to.
+/// Without page buttons (Paperwhite 12) only sleep could unlock it: it's never turned on there.
 pub fn requested(evt: &Event) -> Option<bool> {
-    match evt {
-        Event::ToggleTouchLock => Some(!locked()),
-        Event::SetTouchLock(on) => Some(*on),
-        Event::Select(crate::view::EntryId::LockTouch) => Some(true),
-        _ => None,
-    }
+    let on = match evt {
+        Event::ToggleTouchLock => !locked(),
+        Event::SetTouchLock(on) => *on,
+        Event::Select(crate::view::EntryId::LockTouch) => true,
+        _ => return None,
+    };
+    Some(on && crate::device::CURRENT_DEVICE.has_page_turn_buttons())
 }
 
 /// Whether the main loop drops `evt` with the lock `locked`: the fingers and every gesture

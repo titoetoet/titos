@@ -161,10 +161,11 @@ impl ButtonCode {
             KEY_LIGHT => ButtonCode::Light,
             KEY_BACKWARD => resolve_button_direction(LinearDir::Backward, rotation, button_scheme),
             KEY_FORWARD => resolve_button_direction(LinearDir::Forward, rotation, button_scheme),
-            crate::kindle::KEY_PAGE_FORWARD =>
-                resolve_button_direction(LinearDir::Forward, rotation, button_scheme),
-            crate::kindle::KEY_PAGE_BACKWARD =>
-                resolve_button_direction(LinearDir::Backward, rotation, button_scheme),
+            // 104 and 109: forward and back on the Oasis, the other way round on the Voyage.
+            crate::kindle::KEY_PAGE_FORWARD | crate::kindle::KEY_PAGE_BACKWARD => {
+                let dir = if code == CURRENT_DEVICE.page_forward_key() { LinearDir::Forward } else { LinearDir::Backward };
+                resolve_button_direction(dir, rotation, button_scheme)
+            },
             PEN_ERASE => ButtonCode::Erase,
             PEN_HIGHLIGHT => ButtonCode::Highlight,
             _ => ButtonCode::Raw(code)
@@ -508,6 +509,11 @@ struct TouchState {
     touch_major: i32,
     // Taken for a palm (protocol B): ignored until it's lifted.
     palm: bool,
+    // The position as the panel reports it (ABS_MT_POSITION_X/Y, whatever the rotation): where
+    // it landed is checked against the device's cold spots (`Device::touch_cold_spot`).
+    raw: Point,
+    // A finger already (its Down sent), or not yet.
+    landed: bool,
 }
 
 // Palm rejection (protocol B). A finger on the KOA3 presses 105 to 140 (ABS_MT_PRESSURE,
@@ -556,6 +562,8 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
     // The last position of each slot: the kernel doesn't send a coordinate that didn't change,
     // even for a new contact (a second tap on the same column only sends Y).
     let mut slot_positions: FxHashMap<i32, Point> = FxHashMap::default();
+    // The same for the panel's own coordinates (`TouchState::raw`).
+    let mut slot_raw: FxHashMap<i32, Point> = FxHashMap::default();
 
     // Something from a finger or a button since the last report. The accelerometer may share
     // its device with the page buttons (KOA3): its reports alone (the device moved, in a bag)
@@ -581,12 +589,21 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
                         if let Some(&position) = slot_positions.get(&slot) {
                             state.position = position;
                         }
+                        if let Some(&raw) = slot_raw.get(&slot) {
+                            state.raw = raw;
+                        }
                         slots.insert(slot, (evt.value, state));
                     } else if let Some(contact) = slots.get_mut(&slot) {
                         contact.0 = -1;
                     }
                 },
                 code => if let Some((_, state)) = slots.get_mut(&slot) {
+                    if code == ABS_MT_POSITION_X {
+                        state.raw.x = evt.value;
+                    } else if code == ABS_MT_POSITION_Y {
+                        state.raw.y = evt.value;
+                    }
+                    slot_raw.insert(slot, state.raw);
                     if code == tc.x {
                         state.position.x = if mirror_x { dims.0 as i32 - 1 - evt.value } else { evt.value };
                     } else if code == tc.y {
@@ -611,6 +628,15 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
             for (&slot, (tracking_id, state)) in slots.iter_mut() {
                 let position = state.position;
                 // A palm: never a finger, or no longer one (cancelled, then lifted).
+                // Landing on a cold spot (the Voyage's PagePress sensors, which the touch panel feels
+                // too): ignored until it's lifted, as KOReader does, or a squeeze on the frame
+                // would turn the page twice (the key and a tap at the screen's edge).
+                if *tracking_id >= 0 && !state.landed && !state.palm && CURRENT_DEVICE.touch_cold_spot(state.raw.x, state.raw.y) {
+                    state.palm = true;
+                }
+                if *tracking_id >= 0 && !state.palm {
+                    state.landed = true;
+                }
                 if *tracking_id >= 0 && !state.palm && is_palm(state) {
                     state.palm = true;
                     if let Some(last) = fingers.remove(&slot) {

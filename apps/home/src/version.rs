@@ -12,8 +12,9 @@ pub const GIT: Option<&str> = option_env!("TITOS_GIT");
 
 /// The package the build takes, as named in latest.json's `packages` and the signature's trusted
 /// comment: `oasis3` for the hard-float build (Oasis 3 and Paperwhite 12, FW >= 5.16.3), `oasis2`
-/// for the Oasis 2's soft-float one (FW 5.16.2.1.1). The name follows the ABI, not the model: a
-/// Kindle never installs a package its libc can't run.
+/// for the soft-float one (Oasis 2 on FW 5.16.2.1.1, Voyage on FW 5.13.6: one build, a Cortex-A9
+/// baseline). The name follows the ABI, not the model: a Kindle never installs a package its libc
+/// can't run.
 #[cfg(not(all(target_arch = "arm", target_abi = "eabi")))]
 pub const PLATFORM: &str = "oasis3";
 #[cfg(all(target_arch = "arm", target_abi = "eabi"))]

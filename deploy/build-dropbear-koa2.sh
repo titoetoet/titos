@@ -22,7 +22,8 @@ DROPBEAR_COMMIT=${DROPBEAR_COMMIT:-90c18ccd1fa922d199934067d6cd0f87756f4c11} # i
 OPENSSH_VERSION=${OPENSSH_VERSION:-9.9p2}
 SRC="$ROOT/thirdparty/koa2-ssh"
 OUT="$SRC/dropbearmulti"
-CC="zig cc -target arm-linux-musleabi -mcpu=cortex_a7 -mfloat-abi=softfp -mfpu=neon-vfpv4"
+# Cortex-A9 baseline (VFPv3, no integer divide): runs on the Oasis 2 and the Voyage alike.
+CC="zig cc -target arm-linux-musleabi -mcpu=cortex_a9 -mfloat-abi=softfp -mfpu=neon"
 
 mkdir -p "$SRC"
 cd "$SRC"

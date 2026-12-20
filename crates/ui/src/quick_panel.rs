@@ -945,7 +945,8 @@ impl QuickPanelView {
             wifi: wifi_on(),
             bluetooth: bluetooth_state(),
             // The apps turn upside down on the Kindle (`app::run_kindle`).
-            auto_rotate: context.kindle.then(crate::app::auto_rotation),
+            // Only where an accelerometer turns them (not the Paperwhite 12).
+            auto_rotate: (context.kindle && CURRENT_DEVICE.has_gyroscope()).then(crate::app::auto_rotation),
             can_open_app: false, settings: false,
             touch_lock: None,
         };

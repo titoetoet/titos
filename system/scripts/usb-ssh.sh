@@ -264,7 +264,7 @@ ours_listening() {
 # SSH over Wi-Fi on or off (key-only or not: a new daemon) cut the SSH over USB and the deploy in
 # it. Jobman's, and ours without a pid file (started by an older script), still all go.
 start_ours() {
-	wait_mnt_us 40
+	wait_mnt_us "${USB_SSH_MNT_WAIT:-40}"
 	if [ ! -x "$JOBMAN/bin/dropbearmulti" ] ; then
 		echo "$(date) $JOBMAN/bin/dropbearmulti missing: /mnt/us not back?" >> "$LOG"
 		return 1
@@ -323,11 +323,24 @@ say() {
 # The touch screen. Its raw coordinates are the screen's when fb0's rotate is 0; the other
 # rotations mirror and swap them as Titos does (device.rs, should_mirror_axes: Titos writes its
 # rotation to fb0 as is).
-TOUCH_DEV=/dev/input/event8
+# cyttsp5_mt: event8 on the Oasis 3, event9 on the Oasis 2 (event8 is its accelerometer there).
+TOUCH_EVENT=$(awk '/^N: Name="cyttsp5_mt"/ { t = 1 } t && /^H: Handlers=/ { for (i = 2; i <= NF; i++) if ($i ~ /^event/) { print $i; exit } }' \
+	/proc/bus/input/devices 2> /dev/null)
+TOUCH_DEV=/dev/input/${TOUCH_EVENT:-event8}
 FB_ROTATE=/sys/class/graphics/fb0/rotate
-# The panel, in portrait.
+# The panel, in portrait: the Oasis'. The Voyage's is smaller (1072×1448, its touch screen event1 as
+# KOReader has it): no pictures there (tools/drive-mode-screens.py draws them for the Oasis), the
+# words and the button, placed for its screen.
 PANEL_W=1264
 PANEL_H=1680
+VOYAGE=
+# shellcheck disable=SC1091
+if [ -f "$(dirname "$0")/kindle-model.sh" ] && . "$(dirname "$0")/kindle-model.sh" && [ "$(kindle_model)" = kv ] ; then
+	VOYAGE=1
+	PANEL_W=1072
+	PANEL_H=1448
+	[ -n "$TOUCH_EVENT" ] || TOUCH_DEV=/dev/input/event1
+fi
 
 # The drive mode screens and the button's place on them: tools/drive-mode-screens.py.
 SCREENS=$(dirname "$0")/usb-drive
@@ -342,8 +355,13 @@ layout() {
 	esac
 	BTN_EJECT_PORTRAIT='222 1250 820 170'
 	BTN_EJECT_LANDSCAPE='800 790 700 160'
-	# shellcheck disable=SC1091
-	[ -f "$SCREENS/layout.sh" ] && . "$SCREENS/layout.sh"
+	if [ -n "$VOYAGE" ] ; then
+		BTN_EJECT_PORTRAIT='126 1150 820 170'
+		BTN_EJECT_LANDSCAPE='374 790 700 160'
+	else
+		# shellcheck disable=SC1091
+		[ -f "$SCREENS/layout.sh" ] && . "$SCREENS/layout.sh"
+	fi
 	if [ "$ORIENT" = landscape ] ; then EJECT=$BTN_EJECT_LANDSCAPE ; else EJECT=$BTN_EJECT_PORTRAIT ; fi
 }
 
@@ -361,7 +379,7 @@ drive_screen() {
 	command -v eips > /dev/null 2>&1 || return
 	layout
 	IMAGE=$SCREENS/$ORIENT${1:+-$1}.png
-	if [ -f "$IMAGE" ] ; then
+	if [ -z "$VOYAGE" ] && [ -f "$IMAGE" ] ; then
 		eips -g "$IMAGE" -f > /dev/null 2>&1
 		return
 	fi
@@ -652,7 +670,9 @@ case "$1" in
 		rm -f "$CHOICE"
 		if [ -e "$WIFI" ] ; then
 			echo "$(date) boot: SSH over Wi-Fi was chosen" >> "$LOG"
-			sh "$0" wifi on
+			# In the background of Titos' start: time to wait out a stale /mnt/us (Paperwhite 12,
+			# minutes after the Amazon UI stops), where Jobman's dropbear is.
+			USB_SSH_MNT_WAIT=300 sh "$0" wifi on
 		fi
 		exec sh "$0" watch
 		;;
@@ -734,9 +754,15 @@ case "$1" in
 			on)
 				mkdir -p "$DB_DIR" && touch "$WIFI"
 				# Key-only before the port opens (a new daemon; the sessions stay).
-				{ ours_listening && key_only ; } || start_ours
-				wifi_rule -C || wifi_rule -I
-				echo "$(date) wifi on: listening $(listening)" >> "$LOG"
+				# Our daemon couldn't be started (/mnt/us stale too long, on the Paperwhite 12 at
+				# boot): the one listening may take passwords, so the port stays closed for now
+				# (the flag stays: the next start of Titos tries again).
+				if { ours_listening && key_only ; } || start_ours ; then
+					wifi_rule -C || wifi_rule -I
+					echo "$(date) wifi on: listening $(listening)" >> "$LOG"
+				else
+					echo "$(date) wifi on: our dropbear not started, Wi-Fi port left closed" >> "$LOG"
+				fi
 				;;
 			off)
 				rm -f "$WIFI"

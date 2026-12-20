@@ -1,13 +1,13 @@
 #! /bin/sh
-# Open Titos when the Kindle starts, or not (Settings → This Kindle → Open at startup, and the
-# question the installer's first start asks: docs/titos/INSTALL.md).
+# Open Titos when the Kindle starts, or not (Settings → This Kindle → Open at startup; the
+# installer turns it on, nothing asked: docs/titos/INSTALL.md).
 #
 #   sh autostart.sh on       Titos opens at boot, once a boot (~20 s after the Amazon UI is up)
 #   sh autostart.sh off      it doesn't: open it from the Library ("Titos") or ;kpm launch titos
 #   sh autostart.sh status   prints on or off (exit status 0 when on)
 #   sh autostart.sh purge    Paperwhite 12: off, and the upstart job taken off the root file system
 #
-# Oasis 2 / Oasis 3: the jailbreak's kmc.conf runs /mnt/us/emergency.sh at framework_ready. That
+# Oasis 2 / Oasis 3 / Voyage: the jailbreak's kmc.conf runs /mnt/us/emergency.sh at framework_ready. That
 # file may hold someone else's lines too, so Titos only owns a marked block in it, which calls
 # /mnt/us/custom/titos-autostart.sh (system/emergency.sh). An emergency.sh that is Titos' own older
 # version (the whole file, from `mise run kindle:install`) counts as on and is replaced.
@@ -42,12 +42,13 @@ END='# <<< titos autostart'
 # What Titos' own older emergency.sh (the whole file) has and nothing else does.
 LEGACY='titos-autostarted'
 
-# Paperwhite 12: device codes as crates/graphics/src/device.rs (PW12_CODES).
+# Paperwhite 12, by its serial number (scripts/kindle-model.sh: told apart from a Voyage's serial,
+# whose characters 4 to 6 can look like a Paperwhite's code). Only the Paperwhite gets the job on
+# the root file system; every other Kindle, emergency.sh on /mnt/us.
+# shellcheck disable=SC1091
+. "$DIR/scripts/kindle-model.sh"
 pw12() {
-	case $(cut -c 4-6 "$USID" 2> /dev/null) in
-		33W | 33X | 346 | 349 | 3H3 | 3H5 | 3H8 | 3HA | 3J5 | 3JS) return 0 ;;
-	esac
-	return 1
+	[ "$(kindle_model "$USID")" = pw12 ]
 }
 
 has_block() {

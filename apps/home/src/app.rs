@@ -959,7 +959,8 @@ pub fn run() -> Result<(), Error> {
                 }
                 context.settings.inverted = !context.settings.inverted;
             },
-            Event::Select(EntryId::ToggleDithered) => {
+            // No dithering on the Voyage (`has_hw_dithering`): nothing to flash the screen for.
+            Event::Select(EntryId::ToggleDithered) if CURRENT_DEVICE.has_hw_dithering() => {
                 context.fb.toggle_dithered();
                 rq.add(RenderData::new(view.id(), context.fb.rect(), UpdateMode::Full));
             },

@@ -37,8 +37,10 @@ pub fn device_path(path: impl AsRef<Path>) -> PathBuf {
 const POWERD: &str = "com.lab126.powerd";
 const WIFID: &str = "com.lab126.wifid";
 const VOLUMD: &str = "com.lab126.volumd";
-// The fuel gauge: MAX77796 on the Oasis 3, BD71827 on the Paperwhite 12.
-const BATTERIES: [&str; 2] = ["/sys/class/power_supply/max77796-battery", "/sys/class/power_supply/bd71827_bat"];
+// The fuel gauge: MAX77796 on the Oasis 3, BD71827 on the Paperwhite 12, MAX77696 on the Voyage
+// (whose firmware may have no power_supply folder for it: then powerd's battLevel and isCharging).
+const BATTERIES: [&str; 3] = ["/sys/class/power_supply/max77796-battery", "/sys/class/power_supply/bd71827_bat",
+                              "/sys/class/power_supply/max77696-battery"];
 
 fn battery_dir() -> &'static Path {
     let dir = BATTERIES.iter().find(|d| Path::new(d).exists()).unwrap_or(&BATTERIES[0]);
@@ -335,8 +337,10 @@ pub fn battery() -> Battery {
     let usb = get_str(POWERD, "battStateInfo").is_some_and(|s| s.contains("\"usb\":true"));
     // `capacity` is in mAh, `charge_full_design` in µAh; `temp` in tenths of a °F.
     Battery {
-        level: sysfs_num("capacity").map(|l| l.clamp(0, 100) as u32),
-        status: sysfs("status").unwrap_or_default(),
+        level: sysfs_num("capacity").or_else(|| get_int(POWERD, "battLevel")).map(|l| l.clamp(0, 100) as u32),
+        status: sysfs("status").or_else(|| get_int(POWERD, "isCharging")
+                                   .map(|c| if c != 0 { "Charging" } else { "Discharging" }.to_string()))
+                               .unwrap_or_default(),
         health: sysfs("health").unwrap_or_default(),
         temp_c: sysfs_num("temp").map(|t| (t as f32 / 10.0 - 32.0) * 5.0 / 9.0),
         cycles: sysfs_num("cycle_count").map(|c| c as u32),
@@ -931,17 +935,23 @@ pub fn rootfs_writable() -> bool {
     if fake() {
         return std::env::var("SETTINGS_ROOTFS_RW").is_ok_and(|v| v == "1");
     }
-    if std::path::Path::new(ROOTFS_WARN).exists() {
-        return true;
-    }
     // The last line for `/` is the real root (over `rootfs`).
-    fs::read_to_string("/proc/mounts").ok()
+    let rw = fs::read_to_string("/proc/mounts").ok()
         .and_then(|text| text.lines().filter_map(|l| {
             let mut f = l.split_whitespace();
             let (_, mount, _, opts) = (f.next()?, f.next()?, f.next()?, f.next()?);
             (mount == "/").then(|| opts.split(',').next() == Some("rw"))
-        }).last())
-        .unwrap_or(false)
+        }).last());
+    if std::path::Path::new(ROOTFS_WARN).exists() {
+        // Read-only again (the restart asked for): the warning is over, and only autostart.sh's
+        // next rootfs write would have taken it away.
+        if rw == Some(false) {
+            fs::remove_file(ROOTFS_WARN).ok();
+            return false;
+        }
+        return true;
+    }
+    rw.unwrap_or(false)
 }
 
 /// Amazon's updates can't install themselves: their programs renamed away (Jobman's "Disable
