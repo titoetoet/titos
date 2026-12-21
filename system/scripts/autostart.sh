@@ -7,7 +7,7 @@
 #   sh autostart.sh status   prints on or off (exit status 0 when on)
 #   sh autostart.sh purge    Paperwhite 12: off, and the upstart job taken off the root file system
 #
-# Oasis 2 / Oasis 3 / Voyage: the jailbreak's kmc.conf runs /mnt/us/emergency.sh at framework_ready. That
+# Oasis 2 / Oasis 3: the jailbreak's kmc.conf runs /mnt/us/emergency.sh at framework_ready. That
 # file may hold someone else's lines too, so Titos only owns a marked block in it, which calls
 # /mnt/us/custom/titos-autostart.sh (system/emergency.sh). An emergency.sh that is Titos' own older
 # version (the whole file, from `mise run kindle:install`) counts as on and is replaced.
@@ -42,7 +42,7 @@ END='# <<< titos autostart'
 # What Titos' own older emergency.sh (the whole file) has and nothing else does.
 LEGACY='titos-autostarted'
 
-# Paperwhite 12, by its serial number (scripts/kindle-model.sh: told apart from a Voyage's serial,
+# Paperwhite 12, by its serial number (scripts/kindle-model.sh: told apart from an old serial,
 # whose characters 4 to 6 can look like a Paperwhite's code). Only the Paperwhite gets the job on
 # the root file system; every other Kindle, emergency.sh on /mnt/us.
 # shellcheck disable=SC1091

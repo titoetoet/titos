@@ -498,12 +498,8 @@ impl Home {
     fn place_classic(&mut self, area: Rectangle, books: Vec<Info>, hub: &Hub, context: &mut Context) {
         const GREETING_HEIGHT: f32 = 150.0;
         const CARD_HEIGHT: f32 = 340.0;
-        // The panel below the card keeps at least this much, or the card is left out. Upright,
-        // less: one shelf (the books added lately) is enough beside the book being read, and the
-        // Voyage's shorter screen (1448 pixels) has ~510 left there; on its side (landscape) the
-        // panel keeps its room.
+        // The panel below the card keeps at least this much, or the card is left out.
         const PANEL_MIN_HEIGHT: f32 = 640.0;
-        const PANEL_MIN_HEIGHT_UPRIGHT: f32 = 440.0;
         let mut panel_rect = area;
         if self.mode != Mode::Files {
             let side_w = px(widgets::RAIL_WIDTH).min(area.width() as i32 / 4);
@@ -524,10 +520,8 @@ impl Home {
         }
 
         let header_h = px(24.0) + px(GREETING_HEIGHT) + px(CARD_HEIGHT) + px(20.0);
-        let upright = area.height() > area.width();
-        let panel_min = px(if upright { PANEL_MIN_HEIGHT_UPRIGHT } else { PANEL_MIN_HEIGHT });
         let show_header = self.mode == Mode::Home && !self.search_visible &&
-                          panel_rect.height() as i32 - header_h >= panel_min;
+                          panel_rect.height() as i32 - header_h >= px(PANEL_MIN_HEIGHT);
         if show_header {
             let mut y = panel_rect.min.y;
             // Behind the greeting, the card's rounded corners, and on both sides: the picture.

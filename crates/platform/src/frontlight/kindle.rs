@@ -8,11 +8,8 @@
 // (`flMaxIntensity`). For reference, in sysfs, /sys/class/backlight/lm3697-bl1
 // is white and lm3697-bl0 is amber.
 //
-// Kindle Oasis 2 and Voyage: white LEDs only (no `currentAmberLevel`): the warmth is kept in Titos
+// Kindle Oasis 2: white LEDs only (no `currentAmberLevel`): the warmth is kept in Tito
 // and never sent to powerd (`Device::has_natural_light`).
-//
-// Kindle Voyage: powerd's level 0 isn't off (KOReader's `canTurnFrontlightOff = no`), so at 0 the
-// LEDs are also turned off in sysfs (max77696-bl), after powerd, as KOReader does.
 //
 // `powerd` also has its own automatic brightness (`flAuto`), driven by the
 // ambient light sensor, turned on and off in the Settings app (Display → Auto
@@ -30,8 +27,6 @@ use crate::kindle::lipc;
 use super::{Frontlight, LightLevels};
 
 const LEVEL_MAX: f32 = 24.0;
-// The Voyage's white LEDs (KOReader's `fl_intensity_files`).
-const VOYAGE_BACKLIGHT: &str = "/sys/class/backlight/max77696-bl/brightness";
 
 pub struct KindleFrontlight {
     intensity: f32,
@@ -59,11 +54,6 @@ fn spawn_worker() -> Sender<(&'static str, i64)> {
             for (i, property) in ["flIntensity", "currentAmberLevel"].iter().enumerate() {
                 if let Some(v) = pending[i] {
                     set_powerd_int(property, v);
-                    if i == 0 && v == 0 && !CURRENT_DEVICE.can_turn_frontlight_off() {
-                        std::fs::write(VOYAGE_BACKLIGHT, "0")
-                            .map_err(|e| eprintln!("Can't turn the frontlight off ({}): {}.", VOYAGE_BACKLIGHT, e))
-                            .ok();
-                    }
                 }
             }
         }

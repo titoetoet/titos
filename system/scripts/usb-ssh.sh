@@ -328,19 +328,9 @@ TOUCH_EVENT=$(awk '/^N: Name="cyttsp5_mt"/ { t = 1 } t && /^H: Handlers=/ { for 
 	/proc/bus/input/devices 2> /dev/null)
 TOUCH_DEV=/dev/input/${TOUCH_EVENT:-event8}
 FB_ROTATE=/sys/class/graphics/fb0/rotate
-# The panel, in portrait: the Oasis'. The Voyage's is smaller (1072×1448, its touch screen event1 as
-# KOReader has it): no pictures there (tools/drive-mode-screens.py draws them for the Oasis), the
-# words and the button, placed for its screen.
+# The panel, in portrait.
 PANEL_W=1264
 PANEL_H=1680
-VOYAGE=
-# shellcheck disable=SC1091
-if [ -f "$(dirname "$0")/kindle-model.sh" ] && . "$(dirname "$0")/kindle-model.sh" && [ "$(kindle_model)" = kv ] ; then
-	VOYAGE=1
-	PANEL_W=1072
-	PANEL_H=1448
-	[ -n "$TOUCH_EVENT" ] || TOUCH_DEV=/dev/input/event1
-fi
 
 # The drive mode screens and the button's place on them: tools/drive-mode-screens.py.
 SCREENS=$(dirname "$0")/usb-drive
@@ -355,13 +345,8 @@ layout() {
 	esac
 	BTN_EJECT_PORTRAIT='222 1250 820 170'
 	BTN_EJECT_LANDSCAPE='800 790 700 160'
-	if [ -n "$VOYAGE" ] ; then
-		BTN_EJECT_PORTRAIT='126 1150 820 170'
-		BTN_EJECT_LANDSCAPE='374 790 700 160'
-	else
-		# shellcheck disable=SC1091
-		[ -f "$SCREENS/layout.sh" ] && . "$SCREENS/layout.sh"
-	fi
+	# shellcheck disable=SC1091
+	[ -f "$SCREENS/layout.sh" ] && . "$SCREENS/layout.sh"
 	if [ "$ORIENT" = landscape ] ; then EJECT=$BTN_EJECT_LANDSCAPE ; else EJECT=$BTN_EJECT_PORTRAIT ; fi
 }
 
@@ -379,7 +364,7 @@ drive_screen() {
 	command -v eips > /dev/null 2>&1 || return
 	layout
 	IMAGE=$SCREENS/$ORIENT${1:+-$1}.png
-	if [ -z "$VOYAGE" ] && [ -f "$IMAGE" ] ; then
+	if [ -f "$IMAGE" ] ; then
 		eips -g "$IMAGE" -f > /dev/null 2>&1
 		return
 	fi

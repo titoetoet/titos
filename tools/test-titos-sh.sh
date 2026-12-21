@@ -135,7 +135,7 @@ done
 
 # --- Only on a Kindle Titos knows: another one keeps the Amazon UI, Titos isn't started
 
-for serial in B0133H5000000000 G0033W0000000000 G000SA0000000000 ; do
+for serial in G0033W0000000000 G000SA0000000000 G000WP0000000000 ; do
 	setup
 	echo "$serial" > "$WORK/usid"
 	run
@@ -143,7 +143,7 @@ for serial in B0133H5000000000 G0033W0000000000 G000SA0000000000 ; do
 custom-mode off"
 done
 
-for serial in B0D4000000000000 G001VD0000000000 "" ; do
+for serial in B0133H5000000000 B0D4000000000000 G001VD0000000000 "" ; do
 	setup
 	printf '%s' "$serial" > "$WORK/usid"
 	printf '#! /bin/sh\necho "lab126_gui start/running"\n' > "$WORK/bin/initctl"
@@ -160,13 +160,13 @@ done
 # TITOS_MODEL in config.sh: a Kindle whose code is missing from the lists.
 setup
 echo B0D4000000000000 > "$WORK/usid"
-echo 'TITOS_MODEL=kv' > "$WORK/t/config.sh"
+echo 'TITOS_MODEL=koa2' > "$WORK/t/config.sh"
 step titos.1 <<- 'EOF'
 	echo "model $TITOS_MODEL" >> "$LOG"
 EOF
 run
-expect "unknown code, TITOS_MODEL=kv in config.sh: Titos starts, told the model" "titos
-model kv
+expect "unknown code, TITOS_MODEL=koa2 in config.sh: Titos starts, told the model" "titos
+model koa2
 custom-mode off"
 
 # --- Hand-offs
