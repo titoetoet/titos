@@ -435,6 +435,9 @@ impl Library {
                     fs::remove_file(tpp).ok();
                 }
                 fs::remove_file(self.cover_path(fp2)).ok();
+                for extra in self.cover_extras(fp2) {
+                    fs::remove_file(extra).ok();
+                }
                 self.has_db_changed = true;
             } else {
                 if let Some(nfp) = self.drifted(&md, fp) {
@@ -449,6 +452,9 @@ impl Library {
                     let tp2 = self.thumbnail_preview_path(fp);
                     fs::rename(tp1, tp2).ok();
                     fs::rename(self.cover_path(nfp), self.cover_path(fp)).ok();
+                    for (from, to) in self.cover_extras(nfp).iter().zip(self.cover_extras(fp)) {
+                        fs::rename(from, to).ok();
+                    }
                     if relat != self.db[&fp].file.path {
                         println!("Update path for {}: {} → {}.",
                                  fp, self.db[&fp].file.path.display(), relat.display());
@@ -683,6 +689,9 @@ impl Library {
         if cover.exists() {
             fs::remove_file(cover)?;
         }
+        for extra in self.cover_extras(fp) {
+            fs::remove_file(extra).ok();
+        }
 
         self.edits += 1;
         if self.mode == LibraryMode::Database {
@@ -827,6 +836,9 @@ impl Library {
             }
         }
         fs::rename(self.cover_path(fp), other.cover_path(fp)).ok();
+        for (from, to) in self.cover_extras(fp).iter().zip(other.cover_extras(fp)) {
+            fs::rename(from, to).ok();
+        }
 
         if other.mode == LibraryMode::Database {
             let info = self.db.shift_remove(&fp)
@@ -1154,6 +1166,13 @@ impl Library {
             .join(THUMBNAIL_PREVIEWS_DIRNAME)
             .join(format!("{}-cover.png", fp))
     }
+
+    /// What the home view keeps beside a book's cover: the marker of a book that has no
+    /// cover, and its chapter and first words where it was left.
+    fn cover_extras(&self, fp: Fp) -> [PathBuf; 2] {
+        let dir = self.home.join(THUMBNAIL_PREVIEWS_DIRNAME);
+        [dir.join(format!("{}-cover.none", fp)), dir.join(format!("{}-chapter.json", fp))]
+    }
 }
 
 /// What to tell the reader when the book `info` (in the library at `home`, or anywhere with an
@@ -1185,12 +1204,13 @@ pub fn progress_stub(reader: &ReaderInfo) -> ReaderInfo {
 }
 
 /// The book a file of the reading states or thumbnail previews folders belongs to:
-/// `<fp>.json`, `<fp>.png`, Titos' cover `<fp>-cover.png`, or one being written
-/// (`<fp>-cover.png.part`).
+/// `<fp>.json`, `<fp>.png`, Titos' cover `<fp>-cover.png`, one being written
+/// (`<fp>-cover.png.part`), the marker of a book without one (`<fp>-cover.none`), or its
+/// chapter where it was left (`<fp>-chapter.json`).
 fn owner_fp(path: &Path) -> Option<Fp> {
     let name = path.file_name()?.to_str()?;
     let stem = name.split('.').next()?;
-    let stem = stem.strip_suffix("-cover").unwrap_or(stem);
+    let stem = stem.strip_suffix("-cover").or_else(|| stem.strip_suffix("-chapter")).unwrap_or(stem);
     Fp::from_str(stem).ok()
 }
 
@@ -1412,7 +1432,8 @@ mod tests {
     fn owners() {
         let fp = "0123456789ABCDEF".parse().ok();
         for name in ["0123456789ABCDEF.json", "0123456789ABCDEF.png", "0123456789ABCDEF-cover.png",
-                     "0123456789ABCDEF-cover.png.part"] {
+                     "0123456789ABCDEF-cover.png.part", "0123456789ABCDEF-cover.none",
+                     "0123456789ABCDEF-chapter.json"] {
             assert_eq!(owner_fp(Path::new("/x/.thumbnail-previews").join(name).as_path()), fp, "{}", name);
         }
         assert_eq!(owner_fp(Path::new("notes.txt")), None);

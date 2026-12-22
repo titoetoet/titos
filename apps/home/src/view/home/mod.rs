@@ -12,7 +12,7 @@ mod cards;
 mod art;
 mod greetings;
 
-use crate::document::prepared::layout_settings;
+use crate::document::prepared::{layout_settings, Inspect};
 use std::fs;
 use std::thread;
 use std::sync::{Arc, Condvar, Mutex};
@@ -684,14 +684,18 @@ impl Home {
     /// that "Read" is instant.
     fn continue_card(&mut self, rect: Rectangle, books: &[Info], hub: &Hub, context: &mut Context) -> ContinueCard {
         let info = continue_reading(books);
+        let mut chapter = None;
         if let Some(info) = info.as_ref() {
             let path = context.library.home.join(&info.file.path);
             let settings = layout_settings(info.reader.as_ref(), &context.settings, context.display.dims);
             let page = info.reader.as_ref().map_or(0, |r| r.current_page);
-            context.prepared.prepare_in_background(path, settings, page);
+            // The chapter and the first words of the page, when they aren't known yet, are
+            // read from the document that's laid out for "Read": the book is opened once.
+            let (known, look) = self.chapter(info, hub, context);
+            chapter = known;
+            context.prepared.prepare_in_background(path, settings, page, look);
         }
         let cover = info.as_ref().map(|info| self.cover(info, hub, context));
-        let chapter = info.as_ref().and_then(|info| self.chapter(info, hub, context));
         ContinueCard::new(rect, info, cover, chapter)
     }
 
@@ -1278,38 +1282,44 @@ impl Home {
     }
 
     /// Title of the chapter at the reading position of `info` and the first words of the
-    /// page there, when known. Otherwise, starts looking for them.
-    fn chapter(&mut self, info: &Info, hub: &Hub, context: &Context) -> Option<(String, String)> {
+    /// page there, when known: from this session, or from the note kept beside the book's
+    /// cover (Titos starts again after every app). Otherwise, once per position, how to read
+    /// them from the book's document (`PreparedSlot::prepare_in_background`).
+    fn chapter(&mut self, info: &Info, hub: &Hub, context: &Context) -> (Option<(String, String)>, Option<Inspect>) {
         let path = &info.file.path;
-        let offset = info.reader.as_ref()?.current_page;
+        let Some(offset) = info.reader.as_ref().map(|r| r.current_page) else { return (None, None) };
         let key = (path.clone(), offset);
-        if let Some(title) = self.chapters.get(&key) {
-            return Some(title.clone());
+        if let Some(chapter) = self.chapters.get(&key) {
+            return (Some(chapter.clone()), None);
         }
         // Only ask once: some books have no table of contents.
-        if !self.chapter_requests.insert(key) {
-            return None;
+        if !self.chapter_requests.insert(key.clone()) {
+            return (None, None);
+        }
+        let note_path = chapter_note_path(context, path);
+        if let Some(note) = ChapterNote::load(&note_path, offset) {
+            if note.is_empty() {
+                return (None, None);
+            }
+            let chapter = (note.title, note.excerpt);
+            self.chapters.insert(key, chapter.clone());
+            return (Some(chapter), None);
         }
         let hub = hub.clone();
         let path = path.clone();
-        let full_path = context.library.home.join(&path);
-        // The page as the reader will show it.
-        let layout = layout_settings(info.reader.as_ref(), &context.settings, context.display.dims);
-        thread::spawn(move || {
-            let _guard = EXCLUSIVE_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(mut doc) = book::open(&full_path) {
-                doc.set_layout(&layout);
-                let toc = doc.toc();
-                let title = doc.chapter(offset, &toc)
-                    .map(|(entry, _)| entry.title.trim().to_string())
-                    .unwrap_or_default();
-                let excerpt = page_excerpt(doc.as_mut(), offset);
-                if !title.is_empty() || !excerpt.is_empty() {
-                    hub.send(Event::Home(Action::Chapter(path, offset, title, excerpt))).ok();
-                }
+        (None, Some(Box::new(move |doc: &mut dyn Book| {
+            let toc = doc.toc();
+            let title = doc.chapter(offset, &toc)
+                .map(|(entry, _)| entry.title.trim().to_string())
+                .unwrap_or_default();
+            let excerpt = page_excerpt(doc, offset);
+            let note = ChapterNote { offset, title, excerpt };
+            // Kept even when there's nothing to show: the book isn't looked at again.
+            note.save(&note_path);
+            if !note.is_empty() {
+                hub.send(Event::Home(Action::Chapter(path, offset, note.title, note.excerpt))).ok();
             }
-        });
-        None
+        })))
     }
 
     // ---------------------------------------------------------------- Navigation
@@ -2437,7 +2447,9 @@ pub(crate) fn book_cover(info: &Info, hub: &Hub, context: &Context) -> PathBuf {
     let cover = cover_path(context, &info.file.path);
     if !cover.exists() {
         let mut pending = PENDING_COVERS.lock().unwrap_or_else(|e| e.into_inner());
-        if pending.insert(cover.clone()) {
+        // Once per session and book: the marker of a book that has no cover (the books
+        // without one were opened again after every restart).
+        if pending.insert(cover.clone()) && !no_cover_marker(&cover).exists() {
             let job = CoverJob { hub: hub.clone(), path: info.file.path.clone(),
                                  full_path: context.library.home.join(&info.file.path), cover: cover.clone() };
             COVER_JOBS.lock().unwrap_or_else(|e| e.into_inner()).send(job).ok();
@@ -2470,14 +2482,21 @@ lazy_static! {
 // Written next to the cover, then renamed: a cover is whole or isn't there.
 fn make_cover(job: &CoverJob) {
     let _guard = EXCLUSIVE_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(pixmap) = book::open(&job.full_path).and_then(|mut doc| {
+    let pixmap = book::open(&job.full_path).and_then(|mut doc| {
         doc.thumbnail(COVER_WIDTH as u32, COVER_HEIGHT as u32, CURRENT_DEVICE.color_samples())
-    }) else {
-        return;
-    };
+    });
     if let Some(parent) = job.cover.parent() {
         fs::create_dir_all(parent).ok();
     }
+    let Some(pixmap) = pixmap else {
+        // No cover, or a damaged book: not tried at every start. The marker is the
+        // fingerprint's, as the cover: a book that's replaced is tried again. A book that
+        // isn't there (the drive is away) is left for later.
+        if job.full_path.is_file() {
+            fs::write(no_cover_marker(&job.cover), b"").ok();
+        }
+        return;
+    };
     let part = job.cover.with_extension("png.part");
     if pixmap.save(&part.to_string_lossy()).is_ok() && fs::rename(&part, &job.cover).is_ok() {
         job.hub.send(Event::RefreshBookPreview(job.path.clone(), Some(job.cover.clone()))).ok();
@@ -2498,6 +2517,52 @@ fn cover_path(context: &Context, path: &Path) -> PathBuf {
     let thumb = context.library.thumbnail_preview(path);
     let stem = thumb.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     thumb.with_file_name(format!("{}-cover.png", stem))
+}
+
+/// Beside a book's cover: the marker of a book that has none (`Library::cover_extras`).
+fn no_cover_marker(cover: &Path) -> PathBuf {
+    cover.with_extension("none")
+}
+
+/// Where the chapter and first words of a book are kept, beside its cover.
+fn chapter_note_path(context: &Context, path: &Path) -> PathBuf {
+    let thumb = context.library.thumbnail_preview(path);
+    let stem = thumb.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    thumb.with_file_name(format!("{}-chapter.json", stem))
+}
+
+/// What the "continue reading" card says of a book where it was left (`offset`): the
+/// chapter's title and the first words of the page. One per book, named by its fingerprint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ChapterNote {
+    offset: usize,
+    title: String,
+    excerpt: String,
+}
+
+impl ChapterNote {
+    /// The note at `path`, when it's about `offset` (the book wasn't read further since).
+    fn load(path: &Path, offset: usize) -> Option<ChapterNote> {
+        let note: ChapterNote = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        (note.offset == offset).then_some(note)
+    }
+
+    // Written next to the note, then renamed: a note is whole or isn't there.
+    fn save(&self, path: &Path) {
+        let Ok(text) = serde_json::to_vec(self) else { return };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).ok();
+        }
+        let part = path.with_extension("json.part");
+        if fs::write(&part, text).is_err() || fs::rename(&part, path).is_err() {
+            fs::remove_file(&part).ok();
+        }
+    }
+
+    /// Nothing to show: a book without a table of contents, on a page without words.
+    fn is_empty(&self) -> bool {
+        self.title.is_empty() && self.excerpt.is_empty()
+    }
 }
 
 /// Whether a list of the side navigation has the book (those that aren't lists have
@@ -3113,6 +3178,28 @@ fn remember_feeds_fetch(_now: i64, _articles_due: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chapter_note_is_for_one_position() {
+        let dir = std::env::temp_dir().join(format!("titos-chapter-note-{}", std::process::id()));
+        let path = dir.join("previews").join("0123456789ABCDEF-chapter.json");
+        assert_eq!(ChapterNote::load(&path, 42), None);
+        let note = ChapterNote { offset: 42, title: "II. The Road".to_string(), excerpt: "It rained\u{2026}".to_string() };
+        note.save(&path);
+        assert_eq!(ChapterNote::load(&path, 42), Some(note));
+        // Read further since: the note is about another page.
+        assert_eq!(ChapterNote::load(&path, 43), None);
+        assert!(!path.with_extension("json.part").exists());
+        // A book with nothing to show is remembered too, and a damaged note is no note.
+        let empty = ChapterNote { offset: 7, title: String::new(), excerpt: String::new() };
+        empty.save(&path);
+        assert!(ChapterNote::load(&path, 7).is_some_and(|n| n.is_empty()));
+        fs::write(&path, b"{\"offset\": 7, \"ti").unwrap();
+        assert_eq!(ChapterNote::load(&path, 7), None);
+        assert_eq!(no_cover_marker(Path::new("/x/0123456789ABCDEF-cover.png")),
+                   Path::new("/x/0123456789ABCDEF-cover.none"));
+        fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn unattended_fetches_are_hours_apart() {
