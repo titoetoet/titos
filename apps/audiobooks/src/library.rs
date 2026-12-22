@@ -1,13 +1,18 @@
 //! The library (`library.json`): books, their chapters and where each one was left.
 //! Ported from shellbooks' `library.rs`: a book is a single `.m4b` (chapters inside) or
 //! a folder's audio files (a chapter per file). Times are in seconds.
+//!
+//! A `library.json` that isn't one any more is set aside (`library.json.bad-<time>`) and the
+//! library starts empty; one that can't be read now is left alone, never saved over.
 
 use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use ui::anyhow::{bail, Context as ResultExt, Error};
+use ui::chrono::Local;
 use ui::serde_json;
+use ui::titos_file::write_atomic;
 use crate::media::{self, RawChapter, Tags};
 
 /// Playback speeds offered, in order.
@@ -129,6 +134,10 @@ pub struct Library {
     pub data: LibraryData,
     path: PathBuf,
     covers: PathBuf,
+    /// What went wrong when loading, for the user.
+    pub trouble: Option<String>,
+    /// The file is there but couldn't be read nor set aside: `save` never replaces it.
+    locked: bool,
 }
 
 /// FNV-1a: a stable id, the same from one build to the next.
@@ -143,29 +152,48 @@ fn hash_id(text: &str) -> String {
 
 impl Library {
     /// The library in `dir/library.json`, covers in `dir/covers`.
-    pub fn load(dir: &Path) -> Result<Library, Error> {
+    pub fn load(dir: &Path) -> Library {
         let path = dir.join("library.json");
-        let mut data = if path.exists() {
-            let text = fs::read_to_string(&path).with_context(|| format!("can't read {}", path.display()))?;
-            serde_json::from_str(&text).with_context(|| format!("can't parse {}", path.display()))?
-        } else {
-            LibraryData { speed: 1.0, ..Default::default() }
+        let empty = || LibraryData { speed: 1.0, ..Default::default() };
+        let (mut trouble, mut locked) = (None, false);
+        let mut data = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+                eprintln!("Can't parse {}: {}.", path.display(), e);
+                let aside = format!("library.json.bad-{}", Local::now().timestamp());
+                trouble = Some(match fs::rename(&path, dir.join(&aside)) {
+                    Ok(()) => format!("The library was damaged: it starts empty. The old one is kept as {}.", aside),
+                    Err(e) => {
+                        eprintln!("Can't set it aside: {}.", e);
+                        locked = true;
+                        "The library is damaged and can't be set aside: nothing will be saved.".to_string()
+                    },
+                });
+                empty()
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => empty(),
+            Err(e) => {
+                eprintln!("Can't read {}: {}.", path.display(), e);
+                trouble = Some("The library can't be read now: nothing will be saved.".to_string());
+                locked = true;
+                empty()
+            },
         };
         if !SPEEDS.contains(&data.speed) {
             data.speed = 1.0;
         }
-        Ok(Library { data, path, covers: dir.join("covers") })
+        Library { data, path, covers: dir.join("covers"), trouble, locked }
     }
 
-    /// Written to a temporary file first: a crash mid-write doesn't lose the library.
+    /// In one piece: a crash or a full disk leaves the library as it was.
     pub fn save(&self) -> Result<(), Error> {
+        if self.locked {
+            bail!("the library on disk is unreadable, not saving over it");
+        }
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent).ok();
         }
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(&self.data)?)?;
-        fs::rename(&tmp, &self.path)?;
-        Ok(())
+        write_atomic(&self.path, serde_json::to_string_pretty(&self.data)?.as_bytes())
+            .with_context(|| format!("can't write {}", self.path.display()))
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
@@ -565,7 +593,7 @@ mod tests {
         for name in ["01 - One.mp3", "02 - Two.mp3", "Solo.m4b", "notes.txt"] {
             fs::write(folder.join(name), b"").unwrap();
         }
-        let mut lib = Library::load(&dir).unwrap();
+        let mut lib = Library::load(&dir);
         let selection: Vec<PathBuf> = ["01 - One.mp3", "02 - Two.mp3", "Solo.m4b", "notes.txt"]
             .iter().map(|n| folder.join(n)).collect();
         assert_eq!(lib.import(&selection).unwrap(), 2);
@@ -574,7 +602,7 @@ mod tests {
         assert_eq!(multi.title, "Some Book");
         assert_eq!(multi.chapters.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
         assert_eq!(lib.import(&selection).unwrap(), 0);
-        let again = Library::load(&dir).unwrap();
+        let again = Library::load(&dir);
         assert_eq!(again.data.books.len(), 2);
         fs::remove_dir_all(&dir).ok();
     }
@@ -607,7 +635,7 @@ mod tests {
         touch(&us.join("Sach B/CD1"), &["01.mp3", "02.mp3"]);
         touch(&us.join("Sach B/CD 2"), &["01.mp3"]);
         touch(&us.join("Sach B"), &["folder.jpg"]);
-        let mut lib = Library::load(&dir).unwrap();
+        let mut lib = Library::load(&dir);
         // Whole folders selected.
         assert_eq!(lib.import(&[us.join("Sach A"), us.join("Downloads"), us.join("Sach B")]).unwrap(), 5);
         let numbers: Vec<String> = (1..=11).map(|i| i.to_string()).collect();
@@ -642,5 +670,30 @@ mod tests {
         for name in ["CD", "Cdrom", "Discworld 1", "Sach B"] {
             assert!(!is_disc_dir(Path::new(name)), "{}", name);
         }
+    }
+
+    #[test]
+    fn a_damaged_library_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("audiobooks-damaged-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(Library::load(&dir).trouble.is_none(), "none yet");
+        fs::write(dir.join("library.json"), b"{\"books\": [").unwrap();
+        let lib = Library::load(&dir);
+        assert!(lib.trouble.is_some() && lib.data.books.is_empty());
+        lib.save().unwrap();
+        assert!(Library::load(&dir).trouble.is_none());
+        let bad = fs::read_dir(&dir).unwrap().flatten()
+            .find(|e| e.file_name().to_string_lossy().starts_with("library.json.bad-")).unwrap();
+        assert_eq!(fs::read(bad.path()).unwrap(), b"{\"books\": [");
+        fs::remove_dir_all(&dir).unwrap();
+
+        // Something there that can't be read at all: left alone.
+        fs::create_dir_all(dir.join("library.json/x")).unwrap();
+        let lib = Library::load(&dir);
+        assert!(lib.trouble.is_some());
+        assert!(lib.save().is_err());
+        assert!(dir.join("library.json/x").exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

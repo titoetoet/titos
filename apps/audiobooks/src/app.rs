@@ -170,6 +170,10 @@ pub struct AudiobooksApp {
     sleep: Option<(Sleep, Instant, usize)>,
     shown: Shown,
     last_save: Instant,
+    /// Whether the user knows the library can't be saved: said once, not at every save while
+    /// it keeps failing.
+    save_failure_said: bool,
+    hub: Hub,
     /// `None`: due now (playback just started).
     last_awake: Option<Instant>,
     covers: RefCell<FxHashMap<(PathBuf, i32, i32), Option<Pixmap>>>,
@@ -278,6 +282,8 @@ impl AudiobooksApp {
             sleep: None,
             shown: Shown::default(),
             last_save: Instant::now(),
+            save_failure_said: false,
+            hub: hub.clone(),
             last_awake: Some(Instant::now()),
             covers: RefCell::new(FxHashMap::default()),
             background_allowed: false,
@@ -292,6 +298,9 @@ impl AudiobooksApp {
         if let Err(e) = widgets::listen_now_playing_commands(move |line| { tx.send(Event::Command(line)).ok(); }) {
             eprintln!("Can't open the control channel: {:#}.", e);
         }
+        if let Some(trouble) = app.library.trouble.take() {
+            hub.send(Event::Notify(trouble)).ok();
+        }
         // Ready to resume where it was left, paused.
         if let Some(i) = app.library.current() {
             app.load_book(i, false);
@@ -301,8 +310,16 @@ impl AudiobooksApp {
 
     pub fn save(&mut self) {
         self.sync_position();
-        if let Err(e) = self.library.save() {
-            eprintln!("Can't save the library: {:#}.", e);
+        match self.library.save() {
+            Ok(()) => self.save_failure_said = false,
+            Err(e) => {
+                eprintln!("Can't save the library: {:#}.", e);
+                // In the background nobody would see it: said back in front, if it still fails.
+                if !self.save_failure_said && !self.in_background {
+                    self.save_failure_said = true;
+                    self.hub.send(Event::Notify(format!("Can't save where you are in your books: {:#}.", e))).ok();
+                }
+            },
         }
         self.last_save = Instant::now();
     }
@@ -1936,6 +1953,54 @@ mod tests {
         assert!(due(None, AWAKE_EVERY));
         assert!(!due(Some(Instant::now()), AWAKE_EVERY));
         assert!(due(Some(Instant::now()), Duration::ZERO));
+    }
+
+    /// The app on a folder of its own, headless.
+    fn bench(name: &str) -> (PathBuf, AudiobooksApp, Context, Hub, std::sync::mpsc::Receiver<Event>) {
+        static SETUP: std::sync::Once = std::sync::Once::new();
+        SETUP.call_once(|| {
+            std::env::set_var("AUDIOBOOKS_SINK", "null");
+            std::env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")).unwrap();
+        });
+        let dir = std::env::temp_dir().join(format!("titos-audiobooks-app-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("us")).unwrap();
+        let (w, h) = ui::device::CURRENT_DEVICE.dims;
+        let mut context = ui::app::build_context(Box::new(Pixmap::new(w, h, 1)), Box::new(ui::battery::FakeBattery::new())).unwrap();
+        let (hub, rx) = std::sync::mpsc::channel();
+        let app = AudiobooksApp::new(Library::load(&dir), &dir.join("us"), &hub, &mut context);
+        (dir, app, context, hub, rx)
+    }
+
+    fn messages(rx: &std::sync::mpsc::Receiver<Event>) -> Vec<String> {
+        rx.try_iter().filter_map(|e| match e { Event::Notify(msg) => Some(msg), _ => None }).collect()
+    }
+
+    /// The library's folder takes no new file (as when the partition is full), or does again.
+    fn full(dir: &Path, full: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(if full { 0o555 } else { 0o755 })).unwrap();
+    }
+
+    #[test]
+    fn a_failing_save_is_said_once() {
+        let (dir, mut app, _context, _hub, rx) = bench("full");
+        full(&dir, true);
+        app.set_background(true);
+        app.save();
+        assert!(messages(&rx).is_empty(), "nobody would see it");
+        app.set_background(false);
+        app.save();
+        app.save();
+        assert_eq!(messages(&rx).len(), 1);
+        full(&dir, false);
+        app.save();
+        assert!(messages(&rx).is_empty());
+        full(&dir, true);
+        app.save();
+        assert_eq!(messages(&rx).len(), 1);
+        full(&dir, false);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
