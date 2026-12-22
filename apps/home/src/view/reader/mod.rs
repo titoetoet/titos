@@ -1269,7 +1269,7 @@ impl Reader {
             return;
         }
         context.settings.reader.ignore_document_css = !enabled;
-        self.relayout(hub, context);
+        self.relayout(hub, rq, context);
         self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
@@ -1303,7 +1303,7 @@ impl Reader {
             r.text_weight = None;
             r.contrast_theme = None;
         }
-        self.relayout(hub, context);
+        self.relayout(hub, rq, context);
         self.update_tone();
         self.clear_cache();
         self.text.clear();
@@ -1680,6 +1680,27 @@ impl Reader {
                 rect.absorb(&sp_rect);
                 rq.add(RenderData::new(self.id, rect, UpdateMode::Gui));
             }
+        }
+    }
+
+    /// Takes the search bar and the results bar away, and nothing else: the top bar, the
+    /// toolbar and an open sheet (Display, where the font was just changed) stay.
+    fn drop_search_bars(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
+        if let Some(ViewId::ReaderSearchInput) = self.focus {
+            self.toggle_keyboard(false, None, hub, rq, context);
+            hub.send(Event::Focus(None)).ok();
+        }
+        self.toggle_results_bar(false, rq, context);
+        if let Some(index) = locate::<SearchBar>(self) {
+            // Alone, the search bar has a line under it too; with the bars, that line is
+            // the toolbar's.
+            let last = if locate::<TopBar>(self).is_some() { index } else { index + 1 };
+            let mut rect = *self.child(index).rect();
+            for i in index - 1 ..= last {
+                rect.absorb(self.child(i).rect());
+            }
+            self.children.drain(index - 1 ..= last);
+            rq.add(RenderData::expose(rect, UpdateMode::Gui));
         }
     }
 
@@ -2253,12 +2274,14 @@ impl Reader {
     /// The book's layout as its reading settings say, at the reader's size.
     // Lays the book out again with the settings in force, on the page holding where the
     // reader was.
-    fn relayout(&mut self, hub: &Hub, context: &Context) {
+    fn relayout(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         // Titos: a search's matches are boxes on the pages as they were, and its pages may be
-        // no page's start any more: the search goes (its bars too, as its close button does).
+        // no page's start any more: the search goes, its bars too. Here and now: a
+        // `Close(SearchBar)` sent through the hub stops at the app's loop, and the bars
+        // stayed, with the results of a search that was no more.
         if let Some(s) = self.search.take() {
             s.running.store(false, AtomicOrdering::Relaxed);
-            hub.send(Event::Close(ViewId::SearchBar)).ok();
+            self.drop_search_bars(hub, rq, context);
             hub.send(Event::Notify("Search closed: the pages changed.".to_string())).ok();
         }
         if let Some(bl) = self.bilingual.as_mut() {
@@ -2324,7 +2347,7 @@ impl Reader {
                 return;
             }
         }
-        self.relayout(hub, context);
+        self.relayout(hub, rq, context);
         self.text.clear();
         self.clear_cache();
         self.update(Some(UpdateMode::Full), hub, rq, context);
@@ -2420,7 +2443,7 @@ impl Reader {
             r.font_size = Some(font_size);
         }
 
-        self.relayout(hub, context);
+        self.relayout(hub, rq, context);
 
         self.clear_cache();
         self.text.clear();
@@ -2438,7 +2461,7 @@ impl Reader {
             r.text_align = Some(text_align);
         }
 
-        self.relayout(hub, context);
+        self.relayout(hub, rq, context);
 
         self.clear_cache();
         self.text.clear();
@@ -2456,7 +2479,7 @@ impl Reader {
             r.font_family = Some(font_family.to_string());
         }
 
-        self.relayout(hub, context);
+        self.relayout(hub, rq, context);
 
         self.clear_cache();
         self.text.clear();
@@ -2474,7 +2497,7 @@ impl Reader {
             r.line_height = Some(line_height);
         }
 
-        self.relayout(hub, context);
+        self.relayout(hub, rq, context);
 
         self.clear_cache();
         self.text.clear();
@@ -2491,7 +2514,7 @@ impl Reader {
         if let Some(ref mut r) = self.info.reader {
             r.margin_width = Some(width);
         }
-        self.relayout(hub, context);
+        self.relayout(hub, rq, context);
 
         self.text.clear();
         self.clear_cache();
@@ -4644,7 +4667,7 @@ impl View for Reader {
 
         self.rect = rect;
 
-        self.relayout(hub, context);
+        self.relayout(hub, rq, context);
         self.text.clear();
 
         self.clear_cache();

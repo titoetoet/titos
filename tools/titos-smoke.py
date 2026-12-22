@@ -21,6 +21,7 @@ its own in a temporary folder (a test book, a test dictionary, no network needed
       its end keeps it, a hold starts a new one, a tap after a short line's last word stretches
       it to that word, a tap in the margin drops it, a swipe keeps it for a tap on the next page;
   6. a tap between paragraphs shows the reader's bars, and the search bar is above the toolbar;
+     another font size (Display) closes a search showing its results, and its bars;
      the toolbar's More opens its sheet (a card as Display's and Light's), whose auto refresh
      choice is taken;
   7. a swipe turns the page and hides the bars;
@@ -71,6 +72,17 @@ LAST_LINE_BOX = (330, 1500, 490, 1540)
 GAP = (632, 722)           # between the second and the third paragraph
 SEARCH_ICON = (1078, 130)
 MORE = (1094, 1620)        # the toolbar's More
+DISPLAY = (478, 1620)      # the toolbar's Display
+SHEET_CLOSE = (1156, 844)  # the Display sheet's close button
+FONT_SMALLER = (212, 1254)  # its A−
+FONT_LARGER = (475, 1254)   # its A+
+TYPEFACE_ROW = (100, 1010, 700, 1040)   # its typeface row, left of the name
+RESULTS_LINE = (0, 1217, 1264, 1219)    # the line above the search's results bar, with the bars up
+SEARCH_FIELD_SIDE = (10, 1350, 30, 1450)  # left of the search bar's magnifier, with the bars up
+FOX_BOX = (440, 335, 492, 380)          # the first "fox" of the first page
+REFRESH_TRACK = (80, 1220, 140, 1300)    # the More sheet's auto refresh track, left of "4"
+REFRESH_16 = (908, 1260)   # its "16"
+REFRESH_16_BOX = (840, 1230, 870, 1290)  # inside it, left of the label
 SEARCH_ICON_BOX = (30, 925, 90, 975)  # the search bar's magnifier, above the keyboard (the page's margin else)
 SEARCH_BUTTON = (1160, 1575)  # Home's search button
 # Global Search's keyboard: the keys of "viet", the strip's first word, where words are drawn
@@ -320,6 +332,18 @@ def main():
                                   "tap %d %d" % SEARCH_ICON, "wait 1", "type fox", "wait 1", "shot b2.png"]))
     check(dark_share(read_png(shot("b1.png")), (0, 0, 1264, 60)) > 0.01, "a tap between paragraphs shows the bars")
     check(dark_share(read_png(shot("b2.png")), SEARCH_ICON_BOX) > 0.02, "the search field is seen above the keyboard")
+    display = "tap %d %d; wait 1; tap %d %d; wait 1" % (GAP + DISPLAY)
+    run(run_dir, "; ".join([open_book, "tap %d %d" % GAP, "wait 1", "tap %d %d" % SEARCH_ICON, "wait 1", "type fox",
+                            "key return", "wait 3", display, "tap %d %d" % SHEET_CLOSE, "wait 1", "shot f1.png",
+                            "tap %d %d" % DISPLAY, "wait 1", "tap %d %d" % FONT_LARGER, "wait 2", "shot f2.png",
+                            "tap %d %d" % SHEET_CLOSE, "wait 1", "shot f3.png",
+                            "tap %d %d" % DISPLAY, "wait 1", "tap %d %d" % FONT_SMALLER, "wait 2"]))
+    f1, f2, f3 = read_png(shot("f1.png")), read_png(shot("f2.png")), read_png(shot("f3.png"))
+    check(dark_share(f1, RESULTS_LINE) > 0.9 and dark_share(f1, FOX_BOX) > 0.5,
+          "a search shows its matches, and its results above the search bar")
+    check(gray_share(f2, TYPEFACE_ROW) > 0.5 and dark_share(f3, RESULTS_LINE) < 0.3 and
+          gray_share(f3, SEARCH_FIELD_SIDE, 0xEA, 0xF2) < 0.1,
+          "another font size closes the search, its two bars too, and leaves the Display sheet open")
     run(run_dir, "; ".join([open_book, "tap %d %d" % GAP, "wait 1", "tap %d %d" % MORE, "wait 1", "shot m1.png",
                             "tap %d %d" % REFRESH_16, "wait 1", "shot m2.png", "tap %d %d" % MORE, "wait 1", "shot m3.png"]))
     m1, m2, m3 = read_png(shot("m1.png")), read_png(shot("m2.png")), read_png(shot("m3.png"))
