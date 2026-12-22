@@ -841,6 +841,9 @@ fn picture_extension(bytes: &[u8]) -> Option<&'static str> {
 /// Downloads `url` into `path` with curl, following redirects. Returns the URL it came from
 /// in the end and its content type.
 fn curl(url: &str, path: &Path, max_time: u32, max_size: u64) -> Result<(String, String), Error> {
+    // Wi-Fi may have been turned off to save the battery (`ui::net`). Tried all the same when it
+    // doesn't come back: the error is then that there's no connection.
+    let online = ui::net::ensure_online(ui::net::WAIT);
     let output = Command::new("curl")
         .args(["-fsSL", "--compressed", "--max-redirs", "8"])
         .args(["-m", &max_time.to_string(), "--connect-timeout", "10"])
@@ -850,6 +853,9 @@ fn curl(url: &str, path: &Path, max_time: u32, max_size: u64) -> Result<(String,
         .arg("--").arg(url)
         .output().context("can't run curl")?;
     if !output.status.success() {
+        if !online {
+            return Err(format_err!("no connection"));
+        }
         let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let message = message.strip_prefix("curl: ").unwrap_or(&message).to_string();
         return Err(format_err!("{}", if message.is_empty() { format!("curl failed ({})", output.status) } else { message }));
@@ -866,6 +872,7 @@ fn curl(url: &str, path: &Path, max_time: u32, max_size: u64) -> Result<(String,
 /// by their index in `jobs`.
 fn curl_all(jobs: &[(String, PathBuf)], max_time: u32, max_size: u64) -> Result<HashMap<usize, String>, Error> {
     use std::io::Write;
+    ui::net::ensure_online(ui::net::WAIT);
     // The URLs and paths as a config read from stdin: no limit on the command line's length,
     // no quoting of what's in them.
     let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));

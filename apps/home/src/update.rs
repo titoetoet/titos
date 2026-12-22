@@ -250,6 +250,16 @@ fn fetch(url: &Url, max: u64) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
+/// `error`, of a request that failed; or that there's no Wi-Fi, which is why (`online`: what
+/// `ensure_online` said before the request, tried all the same: a server on the USB cable).
+fn no_connection(online: bool, error: String) -> String {
+    if online {
+        error
+    } else {
+        "No connection: turn on Wi-Fi to update Titos.".to_string()
+    }
+}
+
 fn curl_error(stderr: &[u8], code: Option<i32>) -> String {
     let text = String::from_utf8_lossy(stderr);
     let line = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
@@ -289,7 +299,10 @@ fn available_in(text: &[u8], from: &Url, platform: &str, current: u32) -> Result
 /// passes over a build that was put back (rolled back) before.
 pub fn check(settings: &UpdateSettings, auto: bool) -> Result<Option<Available>, String> {
     let url = manifest_url(settings)?;
-    let text = fetch(&url, 64 * 1024)?;
+    // Asked for: Wi-Fi may have been turned off to save the battery (`ui::net`). The automatic
+    // check comes with Wi-Fi, and doesn't turn it on.
+    let online = auto || ui::net::ensure_online(ui::net::WAIT);
+    let text = fetch(&url, 64 * 1024).map_err(|e| no_connection(online, e))?;
     let found = available_in(&text, &url, version::PLATFORM, version::build());
     if auto {
         change_state(|s| s.last_check = chrono::Utc::now().timestamp());
@@ -375,7 +388,8 @@ pub fn download(a: &Available, cancel: &AtomicBool, mut progress: impl FnMut(u64
             }
         }
     }
-    let signature = fetch(&a.minisig, 4096)?;
+    let online = ui::net::ensure_online(ui::net::WAIT);
+    let signature = fetch(&a.minisig, 4096).map_err(|e| no_connection(online, e))?;
     let signature = String::from_utf8_lossy(&signature).into_owned();
 
     if path.exists() {
@@ -686,8 +700,6 @@ impl Updater {
                     self.confirm(q, EntryId::InstallUpdate, view, rq, context);
                 } else if let Err(e) = manifest_url(&context.settings.update) {
                     notify(e);
-                } else if !context.online {
-                    notify(format!("{}. Connect to Wi-Fi to look for updates.", version::describe()));
                 } else {
                     notify("Looking for updates…".to_string());
                     self.spawn_check(false, hub, context);
