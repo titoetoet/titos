@@ -470,7 +470,10 @@ END {
 # the app that just quit handed over to it. 1: none, Titos next (a hand-off for Titos stays for it).
 next_app() {
 	NEXT_APP=
-	: > "$HANDOFF_LINES"
+	# Emptied with `true`, not `:`: a redirection that fails on a special builtin (/tmp full)
+	# ends this script, here with the Amazon UI stopped and nothing on the way back to it.
+	rm -f "$HANDOFF_LINES"
+	{ true > "$HANDOFF_LINES" ; } 2> /dev/null
 	if [ -e /tmp/titos_app ] ; then
 		NEXT_APP=$(cat /tmp/titos_app)
 		rm -f /tmp/titos_app

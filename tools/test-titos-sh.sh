@@ -282,6 +282,18 @@ expect "a hand-off waiting when titos.sh starts (app started outside Titos)" "no
 titos
 custom-mode off"
 
+# The hand-off's lines can't be written (/tmp full; here a folder in the file's place): no app,
+# and the loop goes on to the Amazon UI, not ended with the screen as it is.
+setup
+step titos.1 <<- 'EOF'
+	mkdir -p /tmp/titos_handoff.lines/x
+	echo '{"app": "notes", "args": []}' > /tmp/titos_handoff.json
+EOF
+run
+expect "hand-off, its lines can't be written: the loop goes on, the Amazon UI comes back" "titos
+titos
+custom-mode off"
+
 # --- Crashes and the rescue screen (exit codes: 10 retry, 11 settings, 12 USB drive, 13 Amazon UI)
 
 if grep -q titos-rescue "$ROOT/system/titos.sh" ; then
@@ -1334,6 +1346,20 @@ find /mnt/us/custom -delete
 grep '^lua' "$LOG" | sed "s|$WORK|WORK|" > "$WORK/got"
 STOPS="1 1"
 expect "custom-mode.sh from Titos' folder, /mnt/us/custom deleted: the holder beside it" "lua WORK/cm/state/kaf-holder.lua"
+# Its log can't be written (here a folder in its place; on the Paperwhite 12, /mnt/us stale):
+# the holder is started all the same, the script goes on to its end.
+setup
+system_fakes
+mkdir -p "$WORK/t/scripts/kindle" /mnt/us/custom/custom-mode.log
+cp "$ROOT/system/custom-mode.sh" "$ROOT/system/kaf-holder.lua" "$WORK/t/scripts/kindle/"
+CM_STATUS=0
+(cd / && PATH="$WORK/cm/bin:$WORK/bin:$PATH" CUSTOM_STATE=$WORK/cm/state timeout 60 sh "$WORK/t/scripts/kindle/custom-mode.sh" on > /dev/null 2>&1) || CM_STATUS=$?
+grep '^lua' "$LOG" | sed "s|$WORK|WORK|" > "$WORK/got"
+echo "exit status $CM_STATUS" >> "$WORK/got"
+STOPS="1 1"
+expect "custom-mode.sh on, its log not writable: the holder started, the script not ended there" "lua WORK/cm/state/kaf-holder.lua
+exit status 0"
+
 # From /mnt/us/custom, as ever: that folder's holder.
 setup
 system_fakes
