@@ -263,7 +263,10 @@ fn queue_pop(queue: &(Mutex<ThumbQueue>, Condvar)) -> Option<Item> {
 /// or a library database that was damaged (`settings::load_settings`, `Library::new`).
 pub fn startup_notices(context: &Context) -> Vec<String> {
     let mut notices: Vec<String> = crate::settings::take_load_notice().into_iter().collect();
-    if context.library.db_set_aside {
+    if context.library.db_keep {
+        // An error reading it, or no way to set it aside: it isn't written over.
+        notices.push("The library's index can't be read: the books are listed again for now.".to_string());
+    } else if context.library.db_set_aside {
         notices.push("The library's index was damaged: the books are listed again.".to_string());
     }
     notices

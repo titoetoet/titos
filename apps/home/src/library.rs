@@ -36,9 +36,12 @@ pub struct Library {
     pub sort_method: SortMethod,
     pub reverse_order: bool,
     pub show_hidden: bool,
-    /// The database couldn't be read when the library was loaded: it was set aside
-    /// (`.metadata.json.bad`) and the library starts empty, for an import to fill again.
+    /// The library starts empty and an import is to list its books again: the database was
+    /// damaged (set aside as `.metadata.json.bad-<seconds>`) or couldn't be read.
     pub db_set_aside: bool,
+    /// The database file is never written over: it couldn't be read (an I/O error: it may be
+    /// whole) or couldn't be set aside. What it holds is still there for the next start.
+    pub db_keep: bool,
     /// Counts the changes to which books the library has and where (a book added, renamed,
     /// removed, another import): an import started before one of them has an outdated list
     /// (`finish_import`).
@@ -125,12 +128,58 @@ impl ImportJob {
     }
 }
 
-/// Moves a database that can't be read out of the way, as `.metadata.json.bad` (the one
-/// before it, if any, is replaced): what it held can still be looked at by hand.
-fn set_db_aside(path: &Path) {
-    let aside = path.with_file_name(format!("{}.bad", METADATA_FILENAME));
+/// How many damaged databases are kept aside.
+const BAD_DB_KEPT: usize = 3;
+
+/// Moves a damaged database out of the way, as `.metadata.json.bad-<seconds>` (as a damaged
+/// `titos.toml`): what it held can still be looked at by hand. The few last ones are kept.
+/// Whether it's out of the way: if not, the file isn't to be written over.
+fn set_db_aside(path: &Path) -> bool {
+    let prefix = format!("{}.bad-", METADATA_FILENAME);
+    let secs = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let aside = path.with_file_name(format!("{}{}", prefix, secs));
     if let Err(e) = fs::rename(path, &aside) {
         eprintln!("Can't set {} aside: {:#}.", path.display(), e);
+        return false;
+    }
+    let mut older: Vec<(u64, PathBuf)> = path.parent().into_iter().flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
+        .filter_map(|entry| {
+            let secs = entry.file_name().to_str()?.strip_prefix(&prefix)?.parse::<u64>().ok()?;
+            Some((secs, entry.path()))
+        }).collect();
+    older.sort();
+    for (_, old) in older.iter().rev().skip(BAD_DB_KEPT) {
+        fs::remove_file(old).ok();
+    }
+    true
+}
+
+/// What the database file turned out to be.
+enum DbFile {
+    Read(IndexMap<Fp, Info, FxBuildHasher>),
+    /// A library that has none yet.
+    Missing,
+    /// Read whole, and not a database: cut short by a power loss, or otherwise damaged.
+    Damaged,
+    /// Couldn't be read (EIO, the mount going away…): it may well be whole.
+    Unreadable,
+}
+
+fn read_db(path: &Path) -> DbFile {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return DbFile::Missing,
+        Err(e) => {
+            eprintln!("Can't read the library's database {}: {:#}. It's left as it is.", path.display(), e);
+            return DbFile::Unreadable;
+        },
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(db) => DbFile::Read(db),
+        Err(e) => {
+            eprintln!("Can't load the library's database {}: {:#}. Starting an empty one.", path.display(), e);
+            DbFile::Damaged
+        },
     }
 }
 
@@ -143,25 +192,29 @@ impl Library {
         }
 
         let path = home.as_ref().join(METADATA_FILENAME);
-        let mut db;
+        let mut db = IndexMap::with_capacity_and_hasher(0, FxBuildHasher::default());
         let mut db_set_aside = false;
+        let mut db_keep = false;
         if mode == LibraryMode::Database {
-            match load_json::<IndexMap<Fp, Info, FxBuildHasher>, _>(&path) {
-                Err(e) => {
-                    // A database cut short by a power loss, or otherwise damaged, mustn't keep
-                    // Titos from starting: the books are still there, an import lists them again
-                    // (their reading states are files of their own, found again by fingerprint).
-                    if e.downcast_ref::<IoError>().map(|e| e.kind()) != Some(ErrorKind::NotFound) {
-                        eprintln!("Can't load the library's database: {:#}. Starting an empty one.", e);
-                        set_db_aside(&path);
-                        db_set_aside = true;
-                    }
-                    db = IndexMap::with_capacity_and_hasher(0, FxBuildHasher::default());
+            match read_db(&path) {
+                DbFile::Read(v) => db = v,
+                DbFile::Missing => (),
+                // A database cut short by a power loss, or otherwise damaged, mustn't keep
+                // Titos from starting: the books are still there, an import lists them again
+                // (their reading states are files of their own, found again by fingerprint).
+                // Only a file that was read whole and isn't a database is damaged; and if it
+                // can't be moved out of the way, nothing is written in its place.
+                DbFile::Damaged => {
+                    db_set_aside = true;
+                    db_keep = !set_db_aside(&path);
                 },
-                Ok(v) => db = v,
+                // An error while reading it says nothing of what it holds: the books are
+                // listed for this session, the file stays.
+                DbFile::Unreadable => {
+                    db_set_aside = true;
+                    db_keep = true;
+                },
             }
-        } else {
-            db = IndexMap::with_capacity_and_hasher(0, FxBuildHasher::default());
         }
 
         let mut reading_states = FxHashMap::default();
@@ -226,6 +279,7 @@ impl Library {
             modified_reading_states: FxHashSet::default(),
             // An empty database in place of the one set aside: written even if nothing is found.
             has_db_changed: db_set_aside,
+            db_keep,
             fat32_epoch,
             sort_method,
             reverse_order: sort_method.reverse_order(),
@@ -369,6 +423,7 @@ impl Library {
                 reverse_order: self.reverse_order,
                 show_hidden: self.show_hidden,
                 db_set_aside: false,
+                db_keep: true,
                 edits: self.edits,
                 refingerprinted: Vec::new(),
                 blank_opens: FxHashSet::default(),
@@ -1327,7 +1382,8 @@ impl Library {
 
         self.modified_reading_states = failed;
 
-        if self.has_db_changed {
+        // Never over a database that couldn't be read or set aside (`db_keep`).
+        if self.has_db_changed && !self.db_keep {
             match save_json(&self.db, self.home.join(METADATA_FILENAME)) {
                 Ok(()) => self.has_db_changed = false,
                 Err(e) => eprintln!("Can't save database: {:#}.", e),
@@ -1489,6 +1545,76 @@ mod tests {
         let (found, dirs) = library.list_ref(&home, None, false);
         assert_eq!((found.len(), dirs.len()), (1, 1));
         assert!(matches!(found[0], Cow::Owned(_)));
+        fs::remove_dir_all(&home).ok();
+    }
+
+    /// The damaged databases set aside in `home`.
+    fn bad_dbs(home: &Path) -> Vec<std::path::PathBuf> {
+        let mut found: Vec<_> = fs::read_dir(home).unwrap().flatten().map(|e| e.path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(".metadata.json.bad")).collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn a_database_that_cant_be_read_is_left_alone() {
+        let home = fresh_home("db-unreadable");
+        fs::write(home.join("a.epub"), "AAAA").unwrap();
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        library.import(&import_settings());
+        library.flush();
+        // An error reading it (here: a folder in its place; on the Kindle, EIO or the
+        // userstore going away) isn't damage: nothing is set aside, nothing written over.
+        let db = home.join(super::METADATA_FILENAME);
+        let kept = home.join("kept.json");
+        fs::rename(&db, &kept).unwrap();
+        fs::create_dir(&db).unwrap();
+        fs::write(db.join("inside"), "x").unwrap();
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        assert!(library.db_keep && library.db_set_aside && library.db.is_empty());
+        // The books are listed for the session all the same.
+        library.import(&import_settings());
+        assert_eq!(library.db.len(), 1);
+        library.flush();
+        assert!(db.is_dir() && db.join("inside").exists());
+        assert!(bad_dbs(&home).is_empty());
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn a_damaged_database_that_cant_be_set_aside_isnt_written_over() {
+        let home = fresh_home("db-aside-fails");
+        fs::write(home.join("a.epub"), "AAAA").unwrap();
+        let db = home.join(super::METADATA_FILENAME);
+        fs::write(&db, "{ \"cut").unwrap();
+        // The names it could be set aside under are taken, by folders that aren't empty.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        for secs in now..now + 30 {
+            let taken = home.join(format!(".metadata.json.bad-{}", secs));
+            fs::create_dir(&taken).unwrap();
+            fs::write(taken.join("inside"), "x").unwrap();
+        }
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        assert!(library.db_keep && library.db_set_aside);
+        library.import(&import_settings());
+        library.flush();
+        assert_eq!(fs::read_to_string(&db).unwrap(), "{ \"cut");
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn damaged_databases_are_kept_a_few_generations() {
+        let home = fresh_home("db-generations");
+        let db = home.join(super::METADATA_FILENAME);
+        for secs in [100, 200, 300, 400] {
+            fs::write(home.join(format!(".metadata.json.bad-{}", secs)), secs.to_string()).unwrap();
+        }
+        fs::write(&db, "damaged now").unwrap();
+        assert!(Library::new(&home, LibraryMode::Database).unwrap().db_set_aside);
+        let kept = bad_dbs(&home);
+        assert_eq!(kept.len(), 3);
+        assert!(kept.iter().any(|p| fs::read_to_string(p).unwrap() == "damaged now"));
+        assert!(kept.iter().all(|p| !p.ends_with(".metadata.json.bad-100") && !p.ends_with(".metadata.json.bad-200")));
         fs::remove_dir_all(&home).ok();
     }
 
@@ -1705,7 +1831,8 @@ mod tests {
         let mut library = Library::new(&home, LibraryMode::Database).unwrap();
         assert!(library.db_set_aside && library.db.is_empty());
         assert!(!db.exists());
-        assert_eq!(fs::read_to_string(home.join(".metadata.json.bad")).unwrap(), &text[..text.len() / 2]);
+        assert_eq!(bad_dbs(&home).len(), 1);
+        assert_eq!(fs::read_to_string(&bad_dbs(&home)[0]).unwrap(), &text[..text.len() / 2]);
         // The import finds the book again, with what was read and marked in it.
         library.import(&import_settings());
         let (books, _) = library.list("", None, false);
