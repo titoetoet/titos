@@ -72,6 +72,13 @@ const BACK_CHIP_TURNS: u8 = 3;
 /// only when the reader goes away: a crash or a kill in between loses a few pages at most.
 const SAVE_EVERY_PAGES: usize = 8;
 const SAVE_EVERY: Duration = Duration::from_secs(120);
+/// Titos: that save waits for the reader to have been left alone this long: it writes the
+/// book's whole reading state (every highlight) and syncs it, on the thread that draws the
+/// pages. Done in the page turn that made it due, that page waited for the storage.
+const SAVE_QUIET: Duration = Duration::from_millis(1500);
+/// Titos: pages leafed through without such a moment: saved all the same once this many
+/// have gone by.
+const SAVE_AT_LATEST_PAGES: usize = 4 * SAVE_EVERY_PAGES;
 /// Titos: a search stops at this many matches ("First N results"): a common word matched on
 /// every page, each match an event for the main loop and boxes kept for good.
 const MAX_SEARCH_RESULTS: usize = 500;
@@ -200,6 +207,10 @@ pub struct Reader {
     // Titos: the page the reading position was last saved at (or seen: `position_seen`), the
     // pages gone to since, and when the first of them was.
     saved_position: (usize, usize, Option<Instant>),
+    // Titos: when the last of those pages was gone to, and when the `SavePosition` that is
+    // on its way is due (`position_seen`).
+    last_turn: Instant,
+    save_asked: Option<Instant>,
     page_end: Option<usize>,                         // Titos: where the page shown ends (`update`).
     // Where to hand the document back when the reader goes away, with its path and
     // layout settings (set by `quit`).
@@ -465,6 +476,8 @@ impl Reader {
                 marks_changed: false,
                 finished: false,
                 saved_position: (current_page, 0, None),
+                last_turn: Instant::now(),
+                save_asked: None,
                 page_end: None,
                 prepared: None,
                 article: None,
@@ -584,6 +597,8 @@ impl Reader {
             marks_changed: false,
             finished: false,
             saved_position: (current_page, 0, None),
+            last_turn: Instant::now(),
+            save_asked: None,
             page_end: None,
             prepared: None,
             article,
@@ -1184,6 +1199,8 @@ impl Reader {
         match action {
             ReadingAction::Settings(tab) => self.toggle_reading_settings(tab, hub, rq, context),
             ReadingAction::FontSize(size) => self.ask_font_size(size, hub, rq, context),
+            // Taken before this (`View::handle_event`).
+            ReadingAction::SavePosition => (),
             ReadingAction::ApplyFontSize(change) => {
                 if change == self.font_changes {
                     if let Some(size) = self.info.reader.as_ref().and_then(|r| r.font_size) {
@@ -3181,17 +3198,49 @@ impl Reader {
         self.save_position(context);
     }
 
-    // Titos: after each event: the page gone to counts, and the position is saved when enough
-    // of them have, or the first is old enough (`position_save_due`).
-    fn position_seen(&mut self, context: &mut Context) {
+    // Titos: after each event: the page gone to counts, and a save of the position is asked
+    // for when enough of them have, or the first is old enough (`position_save_due`). Asked
+    // for, not done: the page of this very event isn't drawn yet (the render queue runs when
+    // the event is handled), and the save writes and syncs a file. `SavePosition` comes back
+    // through the main loop `SAVE_QUIET` later, with the page long on the screen.
+    fn position_seen(&mut self, hub: &Hub) {
         let (page, turns, since) = &mut self.saved_position;
         if *page != self.current_page {
             *page = self.current_page;
             *turns += 1;
             since.get_or_insert_with(Instant::now);
+            self.last_turn = Instant::now();
         }
-        if position_save_due(*turns, since.map(|t| t.elapsed())) {
-            self.save_position(context);
+        // One on its way is enough; one that never came (another view had the events, the
+        // sleep screen) is asked for again.
+        let waiting = self.save_asked.is_some_and(|due| due.elapsed() < SAVE_QUIET);
+        if !waiting && position_save_due(*turns, since.map(|t| t.elapsed())) {
+            self.ask_save(SAVE_QUIET, hub);
+        }
+    }
+
+    fn ask_save(&mut self, after: Duration, hub: &Hub) {
+        self.save_asked = Some(Instant::now() + after);
+        let hub = hub.clone();
+        thread::spawn(move || {
+            thread::sleep(after);
+            hub.send(Event::Reading(ReadingAction::SavePosition)).ok();
+        });
+    }
+
+    // Titos: `SavePosition` is here. Pages still being turned: it waits for the reader to be
+    // left alone (the save would hold the next page back). Already saved meanwhile (a
+    // bookmark, the book closed and this is another one): nothing to do. One thread writes
+    // the reading state, this one, so this save and the one on the way out can't cross.
+    fn save_position_when_quiet(&mut self, hub: &Hub, context: &mut Context) {
+        self.save_asked = None;
+        let (_, turns, since) = self.saved_position;
+        if !position_save_due(turns, since.map(|t| t.elapsed())) {
+            return;
+        }
+        match save_wait(self.last_turn.elapsed(), turns) {
+            Some(wait) => self.ask_save(wait, hub),
+            None => self.save_position(context),
         }
     }
 
@@ -4354,11 +4403,15 @@ impl Reader {
 
 impl View for Reader {
     fn handle_event(&mut self, evt: &Event, hub: &Hub, bus: &mut Bus, rq: &mut RenderQueue, context: &mut Context) -> bool {
+        if let Event::Reading(ReadingAction::SavePosition) = *evt {
+            self.save_position_when_quiet(hub, context);
+            return true;
+        }
         let handled = self.handle_event_inner(evt, hub, bus, rq, context);
         if self.marks_changed {
             self.save_marks(context);
         } else {
-            self.position_seen(context);
+            self.position_seen(hub);
         }
         handled
     }
@@ -4742,6 +4795,16 @@ fn match_rect(chunk: &RenderChunk, rects: &[Boundary]) -> Option<Rectangle> {
 
 /// Whether the reading position is to be saved: `turns` pages gone to since it was, the first
 /// of them `elapsed` ago.
+/// How much longer a due save waits: the last page was gone to `since_turn` ago, and the
+/// reader is to have been left alone for `SAVE_QUIET`. `None`: now, which it also is when
+/// `turns` pages have gone by unsaved and that's too many to wait any longer.
+fn save_wait(since_turn: Duration, turns: usize) -> Option<Duration> {
+    if turns >= SAVE_AT_LATEST_PAGES {
+        return None;
+    }
+    SAVE_QUIET.checked_sub(since_turn).filter(|d| !d.is_zero())
+}
+
 fn position_save_due(turns: usize, elapsed: Option<Duration>) -> bool {
     turns >= SAVE_EVERY_PAGES || (turns > 0 && elapsed.is_some_and(|e| e >= SAVE_EVERY))
 }
@@ -4853,6 +4916,13 @@ mod tests {
         assert!(position_save_due(1, Some(SAVE_EVERY)));
         // Nothing read since: nothing to write, however long ago.
         assert!(!position_save_due(0, Some(SAVE_EVERY * 10)));
+        // A due save waits for the reader to be left alone, by what's missing of the quiet.
+        assert_eq!(save_wait(Duration::ZERO, 8), Some(SAVE_QUIET));
+        assert_eq!(save_wait(Duration::from_millis(500), 8), Some(SAVE_QUIET - Duration::from_millis(500)));
+        assert_eq!(save_wait(SAVE_QUIET, 8), None);
+        assert_eq!(save_wait(SAVE_QUIET * 3, 8), None);
+        // Leafing through the book without a pause: not for ever.
+        assert_eq!(save_wait(Duration::ZERO, SAVE_AT_LATEST_PAGES), None);
     }
 
     #[test]
