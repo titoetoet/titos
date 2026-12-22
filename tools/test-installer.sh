@@ -285,11 +285,19 @@ EOF2
 chmod +x "$WORK/bin/mntroot"
 export TITOS_MOUNTS=$K/mounts
 # The battery and the charger: $1 %, $2 the charger (1: plugged in).
+# As on the Paperwhite 12: the battery's own `online` is 1 (it is there), whatever the charger.
 power() {
-	mkdir -p "$K/power/bd71827_bat" "$K/power/bd71827_ac"
+	mkdir -p "$K/power/bd71827_bat" "$K/power/bd71827_ac" "$K/power/Wireless" "$K/power/unknown"
 	echo "$1" > "$K/power/bd71827_bat/capacity"
 	echo Discharging > "$K/power/bd71827_bat/status"
+	echo 1 > "$K/power/bd71827_bat/online"
+	echo Battery > "$K/power/bd71827_bat/type"
 	echo "$2" > "$K/power/bd71827_ac/online"
+	echo Mains > "$K/power/bd71827_ac/type"
+	echo 0 > "$K/power/Wireless/online"
+	echo Wireless > "$K/power/Wireless/type"
+	# A node that doesn't say what it is: not a charger.
+	echo 1 > "$K/power/unknown/online"
 }
 export TITOS_POWER=$K/power
 echo "/dev/root / ext3 ro,relatime 0 0" > "$TITOS_MOUNTS"
@@ -297,7 +305,20 @@ echo "/dev/root / ext3 ro,relatime 0 0" > "$TITOS_MOUNTS"
 power 29 0
 status=0
 PATH=$WORK/bin:$PATH sh "$AS" on > /dev/null 2>&1 || status=$?
-check "Paperwhite 12, battery 29 %, no charger: exit status 3, nothing written, no flag" '[ $status = 3 ] && ! [ -e "$K/upstart-titos.conf" ] && ! [ -e "$FLAG" ] && grep -q " ro," "$TITOS_MOUNTS" && ! sh "$AS" status > /dev/null'
+check "Paperwhite 12, battery 29 % (its own online 1), no charger: exit status 3, nothing written, no flag" '[ $status = 3 ] && ! [ -e "$K/upstart-titos.conf" ] && ! [ -e "$FLAG" ] && grep -q " ro," "$TITOS_MOUNTS" && ! sh "$AS" status > /dev/null'
+# A battery node that says neither its name nor its type right, online 1: still no charger.
+mkdir -p "$K/power/main-battery"
+echo 1 > "$K/power/main-battery/online"
+echo Battery > "$K/power/main-battery/type"
+echo 12 > "$K/power/main-battery/capacity"
+status=0
+PATH=$WORK/bin:$PATH sh "$AS" on > /dev/null 2>&1 || status=$?
+check "Paperwhite 12, a battery node online, 12 %: exit status 3, nothing written" '[ $status = 3 ] && ! [ -e "$K/upstart-titos.conf" ] && grep -q " ro," "$TITOS_MOUNTS"'
+power 5 0
+echo 1 > "$K/power/Wireless/online"
+PATH=$WORK/bin:$PATH sh "$AS" on > /dev/null 2>&1
+check "Paperwhite 12, battery 5 % on a wireless charger: job installed" '[ -f "$K/upstart-titos.conf" ]'
+PATH=$WORK/bin:$PATH sh "$AS" purge > /dev/null 2>&1
 rm -rf "$K/power"
 status=0
 PATH=$WORK/bin:$PATH sh "$AS" on > /dev/null 2>&1 || status=$?

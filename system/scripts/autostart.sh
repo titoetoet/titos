@@ -146,19 +146,29 @@ root_mode() {
 }
 
 # On the charger, or the battery at $POWER_MIN % or more. A battery that can't be read counts as
-# empty: no write.
+# empty: no write. The charger: a node that isn't a battery (its `type` Mains, USB… or Wireless;
+# Paperwhite 12: bd71827_ac, Wireless) with `online` 1. A battery's own `online` only says the
+# battery is there (bd71827_bat/online), so a battery (type Battery, or "bat" in its name)
+# counts by `status` Charging or Full, or by its `capacity`.
 power_ok() {
-	for f in "$POWER"/*/online ; do
-		[ "$(cat "$f" 2> /dev/null)" = 1 ] && return 0
-	done
-	for d in "$POWER"/*bat* ; do
-		case "$(cat "$d/status" 2> /dev/null)" in
-			Charging | Full) return 0 ;;
+	for d in "$POWER"/* ; do
+		[ -d "$d" ] || continue
+		type=$(cat "$d/type" 2> /dev/null)
+		case "${d##*/}" in
+			*bat* | *Bat* | *BAT*) type=Battery ;;
 		esac
-		b=$(cat "$d/capacity" 2> /dev/null)
-		case "$b" in
-			'' | *[!0-9]*) ;;
-			*) [ "$b" -ge "$POWER_MIN" ] && return 0 ;;
+		case "$type" in
+			Battery)
+				case "$(cat "$d/status" 2> /dev/null)" in
+					Charging | Full) return 0 ;;
+				esac
+				b=$(cat "$d/capacity" 2> /dev/null)
+				case "$b" in
+					'' | *[!0-9]*) ;;
+					*) [ "$b" -ge "$POWER_MIN" ] && return 0 ;;
+				esac ;;
+			Mains | USB* | Wireless)
+				[ "$(cat "$d/online" 2> /dev/null)" = 1 ] && return 0 ;;
 		esac
 	done
 	return 1
