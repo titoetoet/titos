@@ -182,7 +182,28 @@ impl Library {
         if !SPEEDS.contains(&data.speed) {
             data.speed = 1.0;
         }
-        Library { data, path, covers: dir.join("covers"), trouble, locked }
+        let library = Library { data, path, covers: dir.join("covers"), trouble, locked };
+        library.clean_covers(dir);
+        library
+    }
+
+    /// Removes the covers without a book: an import writes them as it reads the files, and may
+    /// have been left before its books were added. Not while a damaged library is there, whose
+    /// covers they may be.
+    fn clean_covers(&self, dir: &Path) {
+        let names = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        if self.trouble.is_some() || names(dir).iter().any(|n| n.starts_with("library.json.bad-")) {
+            return;
+        }
+        let used: HashSet<String> = self.data.books.iter().filter_map(|b| b.cover.as_deref()).map(file_name).collect();
+        for name in names(&self.covers) {
+            // `<id>.jpg`, `<id>.png` (and `write_atomic`'s `.tmp`), nothing else.
+            let ours = name.split_once('.').is_some_and(|(id, _)| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+            if ours && !used.contains(&name) {
+                fs::remove_file(self.covers.join(name)).ok();
+            }
+        }
     }
 
     /// In one piece: a crash or a full disk leaves the library as it was.
@@ -337,7 +358,7 @@ impl Importer {
         let ext = media::sniff_image_ext(bytes)?;
         fs::create_dir_all(&self.covers).ok()?;
         let path = self.covers.join(format!("{}.{}", id, ext));
-        fs::write(&path, bytes).ok()?;
+        write_atomic(&path, bytes).ok()?;
         Some(path)
     }
 }
@@ -724,6 +745,37 @@ mod tests {
         assert!(lib.trouble.is_some());
         assert!(lib.save().is_err());
         assert!(dir.join("library.json/x").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn covers_without_a_book_go_at_the_next_start() {
+        let dir = std::env::temp_dir().join(format!("audiobooks-covers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let covers = dir.join("covers");
+        let left = || {
+            let mut v: Vec<String> = fs::read_dir(&covers).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            v.sort();
+            v
+        };
+        let mut lib = Library::load(&dir);
+        let mut kept = book(vec![ch(0, 0.0, 1.0)], vec![1.0]);
+        let jpg: &[u8] = &[0xff, 0xd8, 0xff, 0];
+        kept.cover = lib.importer().cache_cover(&hash_id("kept"), Some(jpg));
+        lib.add(vec![kept]);
+        lib.save().unwrap();
+        // An import left before its books were added.
+        lib.importer().cache_cover(&hash_id("left"), Some(jpg)).unwrap();
+        fs::write(covers.join(format!("{}.jpg.42.tmp", hash_id("cut"))), b"").unwrap();
+        fs::write(covers.join("mine.jpg"), b"").unwrap();
+        assert_eq!(left().len(), 4);
+        // Not while a damaged library is kept.
+        fs::write(dir.join("library.json.bad-1"), b"").unwrap();
+        Library::load(&dir);
+        assert_eq!(left().len(), 4);
+        fs::remove_file(dir.join("library.json.bad-1")).unwrap();
+        Library::load(&dir);
+        assert_eq!(left(), [format!("{}.jpg", hash_id("kept")), "mine.jpg".to_string()]);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
