@@ -98,6 +98,8 @@ mục) tên `TITOS_AUTOSTART_ON` ở gốc ổ Kindle (cạnh `documents`), rồ
 `TITOS_AUTOSTART_OFF` (có cả hai: tắt). Xong thì file bị xoá, kết quả ghi vào `info.log` và
 `documents/Titos - open at startup.txt` (installer cũng ghi hướng dẫn vào file đó trên Paperwhite 12).
 File chỉ được giữ lại khi `autostart.sh` thoát với mã 3 (chưa cắm sạc, xem dưới) để lần mở sau thử lại.
+File không xoá được (thư mục có nội dung, ổ chỉ đọc) chỉ được trả lời **một lần**: `titos.sh` ghi
+`.autostart-asked` (bật/tắt + ngày của file) và bỏ qua nó ở các lần mở sau.
 Settings hiện **chưa có công tắc** "Open at startup" trong giao diện (chỉ có hàm `sys::set_autostart`).
 
 - **Oasis 2 / Oasis 3**: `kmc.conf` của jailbreak chạy `/mnt/us/emergency.sh` ở `framework_ready`.
@@ -109,7 +111,9 @@ Settings hiện **chưa có công tắc** "Open at startup" trong giao diện (c
   dùng job upstart `/etc/upstart/titos.conf`. Job được ghi lên rootfs **một lần** (lần `on` đầu
   tiên, hoặc khi job đang có là bản cũ không đọc file cờ); sau đó `on`/`off` chỉ tạo/xoá file cờ
   `/var/local/titos/autostart`, không đụng rootfs. Chỉ ghi rootfs khi **đang cắm sạc hoặc pin ≥ 30 %**
-  (`power_supply/*/online` = 1, pin `Charging`/`Full`, hoặc `capacity`; không đọc được pin thì coi như
+  (theo `type` của từng nút `power_supply`: `Mains`/`USB…`/`Wireless` có `online` = 1 là sạc; nút pin —
+  `type` `Battery` hoặc tên có "bat" — tính theo `status` `Charging`/`Full` hoặc `capacity`, **không** theo
+  `online` của nó, vốn chỉ nói có pin; nút không có `type` không tính; không đọc được pin thì coi như
   không đủ): không đủ thì không làm gì, mã thoát 3. Mỗi lần ghi rootfs đều kiểm tra: `sync`, `mntroot ro`,
   rồi xem `/proc/mounts` đã `ro` chưa, thử lại 5 lần; vẫn `rw` thì ghi `info.log`, để file
   `/var/local/titos/rootfs-writable` (Settings → This Kindle → About báo "System partition: Writable")
@@ -132,7 +136,8 @@ Thứ tự, dừng ở bước nào thì chưa có gì bị xoá (trừ bước 
 2. Lưu dữ liệu của người dùng trong `/var/local` vào `/mnt/us/titos-uninstall-<ngày-giờ>.tar.gz` (đường
    dẫn tính từ `/`, như bản sao lưu của Settings): đúng danh sách `SOURCES` của
    `apps/settings/src/backup.rs` (test kiểm tra hai danh sách khớp) và mọi `<app>/<app>.prefs`; không
-   có `ai.toml` (khoá API). Kiểm chỗ trống, ghi `.part`, đọc lại (`tar -tzf`: đủ từng mục, đủ số file)
+   có `ai.toml` (khoá API; trang trong Library nói rõ). Kiểm chỗ trống, ghi `.part` bằng
+   `tar -cf - | gzip`, đọc lại (`gzip -dc | tar -tf -`: đủ từng mục, đủ số file)
    rồi mới đổi tên. Chưa có gì tự phục hồi file này (Settings chưa có "Restore").
 3. `autostart.sh purge`. Paperwhite 12 có job upstart: phải cắm sạc hoặc pin ≥ 30 % (mã 3: dừng, giữ
    file `TITOS_UNINSTALL` để thử lại); `mntroot ro` thất bại: dừng, bảo khởi động lại.
@@ -145,6 +150,10 @@ Thứ tự, dừng ở bước nào thì chưa có gì bị xoá (trừ bước 
 Không đụng: sách, `.metadata.json`, `.reading-states`, `flashcards/`, các bản `titos-backup-*`,
 `/var/local/usb-ssh` (dropbear và cờ SSH Wi-Fi của Titos), `titos-install.log`. Kết quả ghi vào
 `documents/Titos - uninstall.txt`.
+
+Purge bị từ chối sau khi đã lưu dữ liệu thì file `titos-uninstall-*` vừa tạo bị xoá (dữ liệu vẫn còn
+trong `/var/local`). `;kpm uninstall titos` mà purge bị từ chối: kpm vẫn gỡ gói của nó, nên script làm
+phần việc cũ (bỏ mục Library, tắt Open at startup) và báo Titos cùng dữ liệu vẫn còn.
 
 ## 3. Các file
 
