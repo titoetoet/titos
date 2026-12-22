@@ -543,6 +543,11 @@ pub fn download(url: &str, max_time: u32, max_size: u64) -> Result<Vec<u8>, Erro
 fn curl(url: &str, body: Option<&str>, max_time: u32, max_size: u64) -> Result<Vec<u8>, Error> {
     // Wi-Fi may have been turned off to save the battery (`ui::net`).
     let online = ui::net::ensure_online(ui::net::WAIT);
+    // Tried all the same when it doesn't come back (`prefetch_articles` knows this error).
+    request(url, body, max_time, max_size).map_err(|e| if online || e.is::<Useless>() { e } else { format_err!("no connection") })
+}
+
+fn request(url: &str, body: Option<&str>, max_time: u32, max_size: u64) -> Result<Vec<u8>, Error> {
     let mut command = Command::new("curl");
     command.args(["-fsSL", "--compressed", "--max-redirs", "5", "--proto", "=https,http"])
            .args(["--max-filesize", &max_size.to_string()])
@@ -558,10 +563,6 @@ fn curl(url: &str, body: Option<&str>, max_time: u32, max_size: u64) -> Result<V
         // `--max-filesize`, from the size the server says.
         if output.status.code() == Some(63) {
             return Err(too_large(max_size));
-        }
-        // What a prefetch and the user are told; `prefetch_articles` knows it.
-        if !online {
-            return Err(format_err!("no connection"));
         }
         let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let message = message.strip_prefix("curl: ").unwrap_or(&message).to_string();
@@ -1606,12 +1607,12 @@ mod tests {
                 stream.write_all(&vec![b'a'; body]).ok();
             }
         });
-        assert_eq!(download(&url, 5, 2000).unwrap().len(), 1000);
+        assert_eq!(request(&url, None, 5, 2000).unwrap().len(), 1000);
         for _ in 0..2 {
-            assert!(download(&url, 5, 2000).unwrap_err().to_string().starts_with("over"));
+            assert!(request(&url, None, 5, 2000).unwrap_err().to_string().starts_with("over"));
         }
         // Other protocols aren't followed.
-        assert!(download("file:///etc/hostname", 5, 2000).is_err());
+        assert!(request("file:///etc/hostname", None, 5, 2000).is_err());
     }
 
     #[test]
