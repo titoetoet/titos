@@ -500,3 +500,30 @@ fn a_page_ends_without_the_next_chapter() {
     assert_eq!(book.page_end(page), Some(start_2));
     assert!(!book.failed());
 }
+
+#[test]
+fn a_chapter_that_cannot_be_read_is_stepped_over() {
+    let (mut book, chapters) = open_damaged_book("damaged");
+    let start_2 = chapters[0].len();
+    let start_3 = start_2 + chapters[1].len();
+    let pages = all_pages(book.as_mut());
+    assert!(!book.failed());
+    // One page stands for the chapter, between its neighbors' pages.
+    let i = pages.iter().position(|p| *p == start_2).expect("no page for the damaged chapter");
+    assert!(pages[i - 1] < start_2);
+    assert_eq!(pages[i + 1], start_3);
+    assert_eq!(book.previous_page(start_3), Some(start_2));
+    assert_eq!(book.previous_page(start_2), Some(pages[i - 1]));
+    // A jump into it (the contents, a link, the scrubber) lands on that page, which says so.
+    assert_eq!(book.page_at(start_2 + chapters[1].len() / 2), Some(start_2));
+    assert_eq!(book.page_end(start_2), Some(start_3));
+    assert_eq!(book.resolve(&Target::Uri("OEBPS/text/ch2.xhtml#target".to_string())), Some(start_2));
+    let text = book.page_words(start_2).iter().map(|w| w.text.clone()).collect::<Vec<_>>().join(" ");
+    assert_eq!(text, "This chapter can't be shown.");
+    let pixmap = book.render_page(start_2, 1).expect("no pixmap");
+    assert!(pixmap.data.iter().any(|&v| v < 128), "nothing drawn");
+    assert!(!book.failed());
+    // The chapter after it is read as usual.
+    let text = book.page_words(start_3).iter().map(|w| w.text.clone()).collect::<Vec<_>>().join(" ");
+    assert!(text.contains("After the damage."), "{}", text);
+}

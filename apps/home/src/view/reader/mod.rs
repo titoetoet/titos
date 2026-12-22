@@ -139,6 +139,7 @@ pub struct Reader {
     doc: Arc<Mutex<Box<dyn Book>>>,
     cache: BTreeMap<usize, Resource>,                // Cached page pixmaps.
     unrendered: FxHashSet<usize>,                    // Titos: the blank ones of `cache`, failed.
+    blank_notified: Option<usize>,                   // Titos: the blank page last said to be so.
     prefetch: Arc<AtomicUsize>,                      // Bumped on each update: older prefetches stop.
     epoch: usize,                                    // Titos: the layout's, new when the cache is cleared.
     chunks: Vec<RenderChunk>,                        // Chunks of pages being rendered.
@@ -403,6 +404,7 @@ impl Reader {
                 doc: Arc::new(Mutex::new(doc)),
                 cache: BTreeMap::new(),
                 unrendered: FxHashSet::default(),
+            blank_notified: None,
                 prefetch: Arc::new(AtomicUsize::new(0)),
                 epoch: next_id(),
                 chunks: Vec::new(),
@@ -517,6 +519,7 @@ impl Reader {
             doc: Arc::new(Mutex::new(doc)),
             cache: BTreeMap::new(),
             unrendered: FxHashSet::default(),
+            blank_notified: None,
             prefetch: Arc::new(AtomicUsize::new(0)),
             epoch: next_id(),
             chunks: Vec::new(),
@@ -560,7 +563,7 @@ impl Reader {
         }
     }
 
-    fn load_pixmap(&mut self, location: usize) {
+    fn load_pixmap(&mut self, location: usize, hub: &Hub) {
         self.drop_unrendered(location);
         if self.cache.contains_key(&location) {
             return;
@@ -570,6 +573,13 @@ impl Reader {
             let mut doc = self.doc.lock().unwrap();
             (doc.render_page(location, CURRENT_DEVICE.color_samples()), doc.page_size())
         };
+        // Titos: shown blank (`store_pixmap`): said once, not at each redraw of the page.
+        if pixmap.is_some() {
+            self.blank_notified = None;
+        } else if self.blank_notified.replace(location) != Some(location) {
+            eprintln!("Reader: the page at {} couldn't be drawn.", location);
+            hub.send(Event::Notify("This page can't be shown.".to_string())).ok();
+        }
         self.store_pixmap(location, pixmap, dims);
     }
 
@@ -616,10 +626,17 @@ impl Reader {
     }
 
     fn go_to_page(&mut self, location: usize, record: bool, hub: &Hub, rq: &mut RenderQueue, context: &Context) {
-        let (loc, bytes_per_page) = {
+        let (loc, failed, bytes_per_page) = {
             let mut doc = self.doc.lock().unwrap();
-            (doc.page_at(location), doc.bytes_per_page())
+            let loc = doc.page_at(location);
+            (loc, doc.failed(), doc.bytes_per_page())
         };
+        // Titos: the contents, the scrubber or a link led where the book can't be read: said,
+        // where nothing happened at all.
+        if loc.is_none() && failed {
+            eprintln!("Reader: no page at {}, the book couldn't be read.", location);
+            hub.send(Event::Notify("Can't open this part of the book.".to_string())).ok();
+        }
 
         if let Some(location) = loc {
             if record {
@@ -1407,7 +1424,7 @@ impl Reader {
         // Where the page ends, for its bookmarks: from its own chapter (`Book::page_end`).
         // `next_page` laid out the next chapter here, before a chapter's last page was shown.
         self.page_end = self.doc.lock().unwrap().page_end(location);
-        self.load_pixmap(location);
+        self.load_pixmap(location, hub);
         self.load_text(location);
         let Resource { frame, scale, .. } = self.cache[&location];
         // Bilingual mode: the page on the left.

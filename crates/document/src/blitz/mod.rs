@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use anyhow::{Error, format_err};
 use blitz_dom::FontContext;
-use fxhash::FxHashMap;
+use fxhash::{FxHashMap, FxHashSet};
 use rbook::Epub;
 use crate::book::{Book, BookInfo, Chapter as TocEntry, Link, Pos, Target, Word};
 use crate::config::LayoutConfig;
@@ -41,6 +41,11 @@ const CHAPTERS_KEPT: usize = 3;
 /// The next chapter is laid out, while the book has nothing else to do, from this many pages
 /// before the end of the one read (a chapter takes up to 1.5 s on the Kindle).
 const PAGES_AHEAD: usize = 3;
+/// Shown in place of a chapter that can't be read or laid out, as a chapter of one page: the
+/// pages before and after it are still reached by turning pages, and a jump into it lands
+/// on something that says why there's nothing to read.
+const UNSHOWN_CHAPTER: &str = "<html><body><p style=\"text-align: center; margin-top: 30%\">\
+                               This chapter can't be shown.</p></body></html>";
 /// Stylo can recurse deeply on nested markup.
 const STACK_SIZE: usize = 8 << 20;
 
@@ -387,6 +392,9 @@ struct Engine {
     fonts: Option<FontContext>,
     /// Least recently used first.
     chapters: Vec<Chapter>,
+    /// The items that couldn't be read or laid out with this layout: `UNSHOWN_CHAPTER` stands
+    /// for them, without another try at each page turn (a layout takes seconds on the Kindle).
+    unshown: FxHashSet<usize>,
     ids: FxHashMap<usize, Arc<FxHashMap<String, usize>>>,
     toc: Option<Vec<TocEntry>>,
     /// The glyphs drawn so far, kept from page to page.
@@ -405,6 +413,7 @@ impl Engine {
             cfg: LayoutConfig::default(),
             fonts: None,
             chapters: Vec::new(),
+            unshown: FxHashSet::default(),
             ids: FxHashMap::default(),
             toc: None,
             glyphs: Glyphs::default(),
@@ -428,6 +437,8 @@ impl Engine {
         }
         self.cfg = cfg;
         self.chapters.clear();
+        // Another layout, another try.
+        self.unshown.clear();
     }
 
     fn source_text(&self, index: usize) -> Option<Arc<String>> {
@@ -457,11 +468,6 @@ impl Engine {
         if self.cfg.width == 0 || self.cfg.height == 0 || index >= self.contents.items.len() {
             return None;
         }
-        let Some(text) = self.source_text(index) else {
-            eprintln!("Can't read the book's item {}.", index);
-            self.failed.store(true, Ordering::Relaxed);
-            return None;
-        };
         let cfg = self.cfg.clone();
         let fonts = self.fonts.get_or_insert_with(|| style::font_context(&cfg)).clone();
         let item = self.contents.items[index].clone();
@@ -470,9 +476,39 @@ impl Engine {
         } else {
             Some(item.path.as_str())
         };
-        let chapter = Chapter::lay_out(ChapterSource { index, start: item.start, text: &text, path, xml: item.xml,
-                                                      language: &self.language },
-                                       &cfg, &fonts, &self.contents.files);
+        let lay_out = |text: &str, path: Option<&str>, xml: bool| {
+            let source = ChapterSource { index, start: item.start, text, path, xml, language: &self.language };
+            // A panic is this chapter's alone: the others are kept.
+            catch_unwind(AssertUnwindSafe(|| Chapter::lay_out(source, &cfg, &fonts, &self.contents.files))).ok()
+        };
+        let chapter = if self.unshown.contains(&index) {
+            None
+        } else {
+            let chapter = match self.source_text(index) {
+                Some(text) => {
+                    let chapter = lay_out(&text, path, item.xml);
+                    if chapter.is_none() {
+                        eprintln!("The book's item {} ({}) can't be laid out.", index, item.path);
+                    }
+                    chapter
+                },
+                None => {
+                    eprintln!("Can't read the book's item {} ({}).", index, item.path);
+                    None
+                },
+            };
+            if chapter.is_none() {
+                self.unshown.insert(index);
+            }
+            chapter
+        };
+        let chapter = match chapter.or_else(|| lay_out(UNSHOWN_CHAPTER, None, false)) {
+            Some(chapter) => chapter,
+            None => {
+                self.failed.store(true, Ordering::Relaxed);
+                return None;
+            },
+        };
         if self.chapters.len() >= CHAPTERS_KEPT {
             self.chapters.remove(0);
         }
@@ -525,7 +561,8 @@ impl Engine {
     /// Positions per page over the chapters laid out with the current layout.
     fn bytes_per_page(&self) -> Option<f64> {
         let (mut bytes, mut pages) = (0usize, 0usize);
-        for c in self.chapters.iter().filter(|c| !c.pages.is_empty()) {
+        // Not the stand-ins of the chapters that can't be shown: one page, whatever their size.
+        for c in self.chapters.iter().filter(|c| !c.pages.is_empty() && !self.unshown.contains(&c.index)) {
             let end = self.contents.items.get(c.index + 1).map_or(self.contents.end(), |it| it.start);
             bytes += end.saturating_sub(c.start);
             pages += c.pages.len();
@@ -592,9 +629,10 @@ impl Engine {
         let index = self.item_of(path)?;
         let start = self.contents.items[index].start;
         match fragment.filter(|f| !f.is_empty()) {
+            // A chapter that can't be read: its start (where its stand-in page is).
             Some(fragment) => {
-                let ids = self.ids(index)?;
-                Some(start + ids.get(&percent_decode(fragment)).copied().unwrap_or(0))
+                let offset = self.ids(index).and_then(|ids| ids.get(&percent_decode(fragment)).copied());
+                Some(start + offset.unwrap_or(0))
             },
             None => Some(start),
         }
