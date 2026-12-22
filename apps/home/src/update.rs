@@ -11,7 +11,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -42,7 +42,8 @@ pub const RESULT: &str = "/tmp/titos_update_result";
 pub const PENDING: &str = ".update-pending";
 /// What the last update kept of the version before it (in Titos' folder).
 pub const PREVIOUS: &str = ".prev/.items";
-/// When Titos last looked, and the build it was told to skip (in Titos' folder).
+/// When Titos last looked, the build it was told to skip, and the release being downloaded or
+/// ready to install (in Titos' folder): starting an app quits Titos.
 const STATE: &str = "update-state.json";
 /// Downloads go to the user's storage: /var/local is small.
 const DOWNLOADS: &str = "/mnt/us/.titos-update";
@@ -100,7 +101,7 @@ struct Package {
 }
 
 /// A release newer than this Titos, for this Kindle.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Available {
     pub version: String,
     pub build: u32,
@@ -125,6 +126,11 @@ impl Available {
     fn file_name(&self) -> String {
         format!("titos-{}-b{}.tar.gz", self.version, self.build)
     }
+
+    /// Its download, until it's whole and checked.
+    fn part_name(&self) -> String {
+        format!("{}.part", self.file_name())
+    }
 }
 
 /// A downloaded and checked release, ready for titos.sh.
@@ -132,6 +138,8 @@ impl Available {
 pub struct Ready {
     pub available: Available,
     pub path: PathBuf,
+    /// The text of its minisign signature: checked again before the install, without the network.
+    pub signature: String,
 }
 
 /// What titos.sh did with the last request, read once when Titos starts.
@@ -150,15 +158,67 @@ pub enum Outcome {
 struct State {
     last_check: i64,
     skip_build: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending: Option<Pending>,
 }
+
+/// The release the user asked for: what's left of it when Titos starts again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Pending {
+    release: Available,
+    /// Its signature, once it's downloaded and checked; still downloading otherwise.
+    #[serde(default)]
+    signature: Option<String>,
+    /// When the user was last told that it's ready to install.
+    #[serde(default)]
+    told: i64,
+}
+
+/// What `Pending` comes to when Titos starts.
+#[derive(Debug, PartialEq)]
+enum Left {
+    Ready(Ready),
+    /// Cut off by Titos quitting: it goes on where it stopped.
+    Unfinished(Available),
+}
+
+impl Pending {
+    /// `None`: this Titos (`current`) is as new, or the download is gone (or isn't whole).
+    /// The rest is checked before the install.
+    fn left(self, dir: &Path, current: u32) -> Option<Left> {
+        if self.release.build <= current {
+            return None;
+        }
+        let Some(signature) = self.signature else { return Some(Left::Unfinished(self.release)) };
+        let path = dir.join(self.release.file_name());
+        fs::metadata(&path).is_ok_and(|m| m.len() == self.release.size)
+            .then_some(Left::Ready(Ready { available: self.release, path, signature }))
+    }
+}
+
+/// The checks (in their threads) and the main loop both change it.
+static STATE_LOCK: Mutex<()> = Mutex::new(());
 
 fn read_state() -> State {
-    fs::read_to_string(STATE).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    read_state_in(Path::new("."))
 }
 
-fn write_state(state: &State) {
-    if let Ok(text) = serde_json::to_string(state) {
-        fs::write(STATE, text).ok();
+fn read_state_in(dir: &Path) -> State {
+    fs::read_to_string(dir.join(STATE)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn change_state(change: impl FnOnce(&mut State)) {
+    change_state_in(Path::new("."), change)
+}
+
+fn change_state_in(dir: &Path, change: impl FnOnce(&mut State)) {
+    let _lock = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = read_state_in(dir);
+    change(&mut state);
+    let written = serde_json::to_vec(&state).map_err(anyhow::Error::from)
+        .and_then(|buf| crate::feeds::write_atomically(&dir.join(STATE), &buf));
+    if let Err(e) = written {
+        eprintln!("Can't save {}: {:#}.", STATE, e);
     }
 }
 
@@ -178,12 +238,12 @@ pub fn manifest_url(settings: &UpdateSettings) -> Result<Url, String> {
 
 /// Small files (the manifest, a signature) through curl, as the rest of Titos does.
 fn fetch(url: &Url, max: u64) -> Result<Vec<u8>, String> {
-    let output = Command::new("curl")
-        .args(["-fsSL", "--max-time", "30", "--proto", "=https,http", "--max-filesize", &max.to_string()])
-        .arg(url.as_str())
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("Can't run curl: {}.", e))?;
+    let mut command = Command::new("curl");
+    command.args(["-fsSL", "--max-time", "30", "--proto", "=https,http", "--max-filesize", &max.to_string()])
+           .arg(url.as_str());
+    let output = ui::net::output_within(&mut command, max)
+        .map_err(|e| format!("Can't run curl: {}.", e))?
+        .ok_or_else(|| "Bad answer from the update server: too large.".to_string())?;
     if !output.status.success() {
         return Err(format!("Can't reach the update server ({}).", curl_error(&output.stderr, output.status.code())));
     }
@@ -231,13 +291,11 @@ pub fn check(settings: &UpdateSettings, auto: bool) -> Result<Option<Available>,
     let url = manifest_url(settings)?;
     let text = fetch(&url, 64 * 1024)?;
     let found = available_in(&text, &url, version::PLATFORM, version::build());
-    let mut state = read_state();
     if auto {
-        state.last_check = chrono::Utc::now().timestamp();
-        write_state(&state);
+        change_state(|s| s.last_check = chrono::Utc::now().timestamp());
     }
     match found {
-        Ok(Some(a)) if auto && a.build == state.skip_build => Ok(None),
+        Ok(Some(a)) if auto && a.build == read_state().skip_build => Ok(None),
         other => other,
     }
 }
@@ -307,7 +365,7 @@ pub fn download(a: &Available, cancel: &AtomicBool, mut progress: impl FnMut(u64
     let dir = downloads();
     fs::create_dir_all(&dir).map_err(|e| format!("Can't create {}: {}.", dir.display(), e))?;
     let path = dir.join(a.file_name());
-    let part = dir.join(format!("{}.part", a.file_name()));
+    let part = dir.join(a.part_name());
     // Older downloads.
     if let Ok(entries) = fs::read_dir(&dir) {
         for e in entries.filter_map(Result::ok) {
@@ -322,7 +380,7 @@ pub fn download(a: &Available, cancel: &AtomicBool, mut progress: impl FnMut(u64
 
     if path.exists() {
         if verify(&path, a, &signature, PUBLIC_KEYS).is_ok() {
-            return Ok(Ready { available: a.clone(), path });
+            return Ok(Ready { available: a.clone(), path, signature });
         }
         fs::remove_file(&path).ok();
     }
@@ -330,7 +388,9 @@ pub fn download(a: &Available, cancel: &AtomicBool, mut progress: impl FnMut(u64
         fs::remove_file(&part).ok();
     }
     if !fs::metadata(&part).is_ok_and(|m| m.len() == a.size) {
-        let mut child = Command::new("curl")
+        // Titos may quit meanwhile (an app is started): curl goes with it, and the download goes
+        // on when Titos is back (`Updater::started`).
+        let mut child = ui::net::die_with_us(&mut Command::new("curl"))
             .args(["-fsSL", "-C", "-", "--retry", "3", "--connect-timeout", "30",
                    "--speed-limit", "1024", "--speed-time", "60", "--proto", "=https,http",
                    "--max-filesize", &a.size.to_string(), "-o"])
@@ -373,7 +433,7 @@ pub fn download(a: &Available, cancel: &AtomicBool, mut progress: impl FnMut(u64
         return Err(e);
     }
     fs::rename(&part, &path).map_err(|e| format!("Can't keep the download: {}.", e))?;
-    Ok(Ready { available: a.clone(), path })
+    Ok(Ready { available: a.clone(), path, signature })
 }
 
 /// The tarball is the one the manifest names (size, sha256) and was signed, for this platform
@@ -457,9 +517,10 @@ pub fn take_outcome() -> Option<Outcome> {
     let outcome = parse_outcome(&text)?;
     if let Outcome::RolledBack { build, .. } = outcome {
         if build > 0 {
-            let mut state = read_state();
-            state.skip_build = build;
-            write_state(&state);
+            change_state(|s| {
+                s.skip_build = build;
+                s.pending = s.pending.take().filter(|p| p.release.build != build);
+            });
         }
     }
     Some(outcome)
@@ -482,6 +543,8 @@ pub fn outcome_message(o: &Outcome) -> String {
 pub enum UpdateEvent {
     Checked { auto: bool, result: Result<Option<Available>, String> },
     Downloaded(Result<Ready, String>),
+    /// Checked again, right before the install.
+    Verified(Result<Ready, String>),
 }
 
 /// The menu's Software Update and Previous Version, and the daily check, for the main loop
@@ -491,6 +554,10 @@ pub enum UpdateEvent {
 pub struct Updater {
     available: Option<Available>,
     ready: Option<Ready>,
+    /// A download cut off by Titos quitting: it goes on as soon as there's Wi-Fi.
+    unfinished: Option<Available>,
+    /// The download going on is such a one: nobody waits for it, a failure isn't said.
+    resumed: bool,
     busy: bool,
     cancel: Arc<AtomicBool>,
     /// Started or woken from sleep, and not checked since: the next Wi-Fi checks sooner.
@@ -509,12 +576,33 @@ impl Updater {
             fs::remove_file(MENU_REQUEST).ok();
         }
         self.woke = true;
+        self.restore(hub, asked.is_some());
         match asked.as_deref().map(str::trim) {
             Some("check") => { hub.send(Event::Select(EntryId::SoftwareUpdate)).ok(); },
             Some("previous") => { hub.send(Event::Select(EntryId::PreviousVersion)).ok(); },
             _ => if context.online {
                 self.net_up(hub, context);
             },
+        }
+    }
+
+    /// The download of before Titos quit: ready to install (said once a day, unless Settings
+    /// `asked`: the question comes then), or to go on with.
+    fn restore(&mut self, hub: &Hub, asked: bool) {
+        let Some(pending) = read_state().pending else { return };
+        let told = pending.told;
+        match pending.left(&downloads(), version::build()) {
+            Some(Left::Ready(r)) => {
+                let now = chrono::Utc::now().timestamp();
+                if !asked && now - told >= CHECK_EVERY {
+                    hub.send(Event::Notify(format!("Titos {} is ready to install: Settings → This Kindle → Software update.",
+                                                   r.available.name()))).ok();
+                    change_state(|s| if let Some(p) = s.pending.as_mut() { p.told = now });
+                }
+                self.ready = Some(r);
+            },
+            Some(Left::Unfinished(a)) => self.unfinished = Some(a),
+            None => change_state(|s| s.pending = None),
         }
     }
 
@@ -525,7 +613,13 @@ impl Updater {
 
     /// Wi-Fi came on: the automatic check, if it's time.
     pub fn net_up(&mut self, hub: &Hub, context: &Context) {
-        if !self.busy && self.ready.is_none() && due(&context.settings.update, self.woke) {
+        if self.busy {
+            return;
+        }
+        if let Some(a) = self.unfinished.take() {
+            println!("Going on with the download of Titos {}.", a.name());
+            self.spawn_download(a, true, hub);
+        } else if due(&context.settings.update, self.woke) {
             self.spawn_check(true, hub, context);
         }
     }
@@ -544,6 +638,26 @@ impl Updater {
             let result = check(&settings, auto);
             hub.send(Event::SoftwareUpdate(UpdateEvent::Checked { auto, result })).ok();
         });
+    }
+
+    fn spawn_download(&mut self, a: Available, resumed: bool, hub: &Hub) {
+        self.busy = true;
+        self.resumed = resumed;
+        self.unfinished = None;
+        self.cancel.store(false, Ordering::Relaxed);
+        let cancel = self.cancel.clone();
+        let hub = hub.clone();
+        thread::spawn(move || {
+            let result = download(&a, &cancel, |_| ());
+            hub.send(Event::SoftwareUpdate(UpdateEvent::Downloaded(result))).ok();
+        });
+    }
+
+    /// Nothing downloaded to install or to go on with anymore.
+    fn forget(&mut self) {
+        self.ready = None;
+        self.unfinished = None;
+        change_state(|s| s.pending = None);
     }
 
     fn confirm(&self, question: String, entry: EntryId, view: &mut dyn View, rq: &mut RenderQueue, context: &mut Context) {
@@ -565,11 +679,11 @@ impl Updater {
         let notify = |msg: String| { hub.send(Event::Notify(msg)).ok(); };
         match evt {
             Event::Select(EntryId::SoftwareUpdate) => {
-                if let Some(r) = &self.ready {
+                if self.busy {
+                    notify("Busy with the update: wait a moment.".to_string());
+                } else if let Some(r) = &self.ready {
                     let q = format!("Install Titos {}? Titos restarts.", r.available.name());
                     self.confirm(q, EntryId::InstallUpdate, view, rq, context);
-                } else if self.busy {
-                    notify("Busy with the update: wait a moment.".to_string());
                 } else if let Err(e) = manifest_url(&context.settings.update) {
                     notify(e);
                 } else if !context.online {
@@ -588,6 +702,15 @@ impl Updater {
                 match result {
                     Ok(Some(a)) => {
                         let known = self.available.as_ref().is_some_and(|b| b.build == a.build);
+                        // Downloaded already: Software update offers it. An older one gives way.
+                        let ready = self.ready.as_ref().map(|r| r.available.build);
+                        if *auto && ready == Some(a.build) {
+                            return false;
+                        }
+                        if ready.is_some_and(|build| build < a.build)
+                           || read_state().pending.is_some_and(|p| p.release.build < a.build) {
+                            self.forget();
+                        }
                         self.available = Some(a.clone());
                         // Said once: not again at every wake.
                         if *auto {
@@ -622,43 +745,73 @@ impl Updater {
                     notify(e);
                     return false;
                 }
-                self.busy = true;
                 notify(format!("Downloading Titos {} ({}): Titos stays usable meanwhile.", a.name(), a.size_mb()));
-                self.cancel.store(false, Ordering::Relaxed);
-                let cancel = self.cancel.clone();
-                let hub = hub.clone();
-                thread::spawn(move || {
-                    let result = download(&a, &cancel, |_| ());
-                    hub.send(Event::SoftwareUpdate(UpdateEvent::Downloaded(result))).ok();
-                });
+                change_state(|s| s.pending = Some(Pending { release: a.clone(), signature: None, told: 0 }));
+                self.spawn_download(a, false, hub);
             },
             Event::SoftwareUpdate(UpdateEvent::Downloaded(result)) => {
                 self.busy = false;
                 match result {
                     Ok(r) => {
                         self.ready = Some(r.clone());
+                        // Asked right below: not said again before tomorrow.
+                        change_state(|s| s.pending = Some(Pending {
+                            release: r.available.clone(),
+                            signature: Some(r.signature.clone()),
+                            told: chrono::Utc::now().timestamp(),
+                        }));
                         let q = format!("Install Titos {} now? Titos restarts.", r.available.name());
                         self.confirm(q, EntryId::InstallUpdate, view, rq, context);
                     },
-                    Err(e) => notify(e.clone()),
+                    Err(e) => {
+                        // Cut off (Wi-Fi went away): asked for again, or when Titos starts next,
+                        // it goes on where it stopped.
+                        let cut = read_state().pending.is_some_and(|p| downloads().join(p.release.part_name()).exists());
+                        if !cut {
+                            self.forget();
+                        }
+                        if self.resumed {
+                            eprintln!("Update: {}", e);
+                        } else {
+                            notify(e.clone());
+                        }
+                    },
                 }
             },
             Event::Confirmed(EntryId::InstallUpdate) => {
-                let Some(r) = &self.ready else { return false };
+                let Some(r) = self.ready.clone() else { return false };
+                if self.busy {
+                    notify("Busy with the update: wait a moment.".to_string());
+                    return false;
+                }
                 if Self::battery_low(context) {
                     notify(format!("Charge the Kindle first (under {} %).", MIN_BATTERY));
                     return false;
                 }
                 // Checked again right before: the file is on /mnt/us, which the PC can write to.
-                let signature = fetch(&r.available.minisig, 4096).map(|s| String::from_utf8_lossy(&s).into_owned());
-                if let Err(e) = signature.and_then(|s| verify(&r.path, &r.available, &s, PUBLIC_KEYS)) {
-                    self.ready = None;
-                    notify(e);
-                    return false;
-                }
-                match request_install(r) {
-                    Ok(()) => return true,
-                    Err(e) => notify(format!("Can't hand the update over: {}.", e)),
+                // In a thread: it reads and hashes the whole tarball.
+                self.busy = true;
+                notify(format!("Checking Titos {}, then it's installed…", r.available.name()));
+                let hub = hub.clone();
+                thread::spawn(move || {
+                    let result = verify(&r.path, &r.available, &r.signature, PUBLIC_KEYS).map(|_| r);
+                    hub.send(Event::SoftwareUpdate(UpdateEvent::Verified(result))).ok();
+                });
+            },
+            Event::SoftwareUpdate(UpdateEvent::Verified(result)) => {
+                self.busy = false;
+                match result {
+                    Ok(r) => match request_install(r) {
+                        Ok(()) => return true,
+                        Err(e) => notify(format!("Can't hand the update over: {}.", e)),
+                    },
+                    Err(e) => {
+                        if let Some(r) = &self.ready {
+                            fs::remove_file(&r.path).ok();
+                        }
+                        self.forget();
+                        notify(e.clone());
+                    },
                 }
             },
             Event::Select(EntryId::PreviousVersion) => {
@@ -753,6 +906,40 @@ mod tests {
         assert!(verify(&path, &c, SIGNATURE, &[TEST_KEY]).unwrap_err().contains("damaged"));
         fs::write(&path, b"other").unwrap();
         assert!(verify(&path, &a, SIGNATURE, &[TEST_KEY]).is_err());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_download_outlives_titos() {
+        let dir = std::env::temp_dir().join(format!("titos-update-state-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // The state of a Titos from before downloads were kept, and one that can't be read.
+        fs::write(dir.join(STATE), r#"{"last_check": 5, "skip_build": 6}"#).unwrap();
+        assert_eq!((read_state_in(&dir).last_check, read_state_in(&dir).pending), (5, None));
+
+        let (payload, a) = test_release(&dir, "0.9.0", 7, None);
+        change_state_in(&dir, |s| s.pending = Some(Pending { release: a.clone(), signature: None, told: 0 }));
+        let state = read_state_in(&dir);
+        assert_eq!((state.last_check, state.skip_build), (5, 6));
+        // Cut off: it goes on, unless this Titos is as new by now.
+        let pending = state.pending.unwrap();
+        assert_eq!(pending.clone().left(&dir, 6), Some(Left::Unfinished(a.clone())));
+        assert_eq!(pending.left(&dir, 7), None);
+
+        change_state_in(&dir, |s| s.pending.as_mut().unwrap().signature = Some(SIGNATURE.to_string()));
+        let pending = read_state_in(&dir).pending.unwrap();
+        // The tarball is gone.
+        assert_eq!(pending.clone().left(&dir, 6), None);
+        fs::rename(payload, dir.join(a.file_name())).unwrap();
+        let Some(Left::Ready(r)) = pending.clone().left(&dir, 6) else { panic!("not ready") };
+        // All that's needed to check it again is there, without the network.
+        assert_eq!(verify(&r.path, &r.available, &r.signature, &[TEST_KEY]), Ok(()));
+        assert_eq!(pending.clone().left(&dir, 7), None);
+        // Cut short on /mnt/us.
+        fs::write(&r.path, &PAYLOAD[1..]).unwrap();
+        assert_eq!(pending.left(&dir, 6), None);
+
+        assert!(!dir.join("update-state.tmp").exists());
         fs::remove_dir_all(&dir).ok();
     }
 
