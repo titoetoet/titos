@@ -140,6 +140,9 @@ Reboot thử lại: Titos tự mở sau ~90 s, SSH Wi-Fi có lại, không có l
 
 > Cập nhật 2026-12-19: job giờ do `autostart.sh` cài **một lần**, bật/tắt bằng file cờ
 > `/var/local/titos/autostart` (§8). Đừng cài/gỡ tay bằng `mntroot rw` nữa.
+>
+> Cập nhật 2026-12-22: installer **không còn bật tự mở** trên Paperwhite 12 (không ghi rootfs khi chưa
+> được yêu cầu); bật bằng file `TITOS_AUTOSTART_ON` ở gốc ổ Kindle, chỉ khi cắm sạc hoặc pin ≥ 30 % (§10).
 
 ## 8. Sự cố 2026-12-19: máy treo ở logo cây, không cứu được
 
@@ -239,3 +242,61 @@ thống, build/phát hành/cập nhật). Ioctl, struct 96 byte, waveform, cờ 
 kiểm chữ ký minisign như bản cập nhật); rollback không chạy lại `kindle-setup.sh` của bản cũ; trên
 Oasis 2, `kpm-app.sh add` không ghi được `kpm.db` (STRICT) — vô hại. **Chưa kiểm chứng trên máy thật**:
 mọi thay đổi trên chỉ test trên PC (`cargo test --workspace`, `tools/test-installer.sh`, `tools/test-titos-sh.sh`).
+
+## 10. Rà soát các script cứu hộ (2026-12-22)
+
+Nhánh `claude/audit-device-recovery`: đóng các đường khiến máy của người dùng bị kẹt. Tất cả chỉ test
+trên PC (`tools/test-titos-sh.sh`, `tools/test-installer.sh`, shellcheck); **chưa có gì được kiểm trên
+máy thật**, danh sách cần thử ở cuối mục.
+
+| # | Gì | Máy | Ở đâu |
+|---|---|---|---|
+| 1 | Rollback bản cập nhật không còn cần "crash nhanh": mỗi lần mở một bản chưa xác nhận (`.update-pending`) được đếm trong `.update-starts` (trên `/var/local`, qua cả reboot); lần hỏng thứ hai (crash, treo quá 180 s chưa vẽ khung đầu, bị tắt nguồn) thì trả bản cũ. Màn hình cứu hộ: 3 lần chạy liên tiếp crash trong 120 s đầu (theo uptime), không phải "3 lần trong 60 s" | tất cả | `system/titos.sh`, `docs/titos/UPDATE.md` |
+| 2 | Đường về UI Amazon không còn phụ thuộc `/mnt/us/custom` (người dùng xoá được qua USB; stale trên PW12): dùng bản `scripts/kindle/custom-mode.sh` trong thư mục Titos, dựng lại `/mnt/us/custom` bằng `kindle-setup.sh`; `off` thiếu hoặc lỗi thì thử lại, UI Amazon vẫn không lên thì **reboot** (`.amazon-ui-once` để lần boot đó Titos không tự mở) | tất cả, nhất là PW12 | `titos.sh`, `system/app-launcher.sh` |
+| 3 | Installer **không bật tự mở trên Paperwhite 12** nữa (không `mntroot rw`): Titos mở từ Library; hướng dẫn nằm trong `documents/Titos - open at startup.txt`. Bật/tắt theo yêu cầu: file (hoặc thư mục) `TITOS_AUTOSTART_ON` / `TITOS_AUTOSTART_OFF` ở gốc ổ Kindle, `titos.sh` đọc ở lần mở kế, xoá file, ghi kết quả vào trang đó. `autostart.sh` chỉ ghi rootfs khi **cắm sạc hoặc pin ≥ 30 %** (không đọc được pin = không ghi), không đủ thì mã thoát 3 và không đổi gì (file yêu cầu được giữ). Oasis 2/3 như cũ. Settings **vẫn chưa có công tắc** "Open at startup" (chỉ có `sys::set_autostart`) | PW12 | `system/install/installer.sh`, `system/scripts/autostart.sh`, `titos.sh` |
+| 3 | Job upstart: chờ `/mnt/us` 3 phút mà vẫn không đọc được thì **không mở Titos** (trước đây `DISABLE_LAUNCHER` không thấy được bị coi là không có). Job đã cài trên máy **không được thay** (không ghi rootfs vì việc này): chỉ `autostart.sh purge` rồi `on` mới mang bản mới | PW12 | `system/upstart/titos.conf` |
+| 4 | Launcher của app chờ Titos thoát có giới hạn (KILL ở 20 s, bỏ ở 25 s) và xoá `/tmp/titos_deploy` khi bỏ | tất cả | `app-launcher.sh` |
+| 5 | Kiểm chỗ trống trước khi cập nhật chỉ tính phần `.prev` thật sự giải phóng (file không còn hard link ngoài `.prev`); đủ chỗ thì giải nén trước, `.prev` giữ tới khi gói đã bung | tất cả | `system/scripts/install-update.sh` |
+| 6 | Lần cài đầu: chỉ https (`--proto =https --proto-redir =https`), từ chối địa chỉ release hoặc URL gói trong manifest không phải https. Kiểm chữ ký minisign ở lần cài đầu: chưa làm, cần gì ghi ở `docs/titos/INSTALL.md` §3b | tất cả | `installer.sh` |
+| 7 | `usb-ssh.log` giữ dưới 64 KB (quá thì còn 32 KB cuối), như `battery.log` | tất cả | `system/scripts/usb-ssh.sh` |
+| 8 | Gỡ hẳn: `installer.sh purge`, yêu cầu bằng file `TITOS_UNINSTALL` ở gốc ổ Kindle rồi bấm "Titos" trong Library hoặc `;kpm uninstall titos`. Lưu dữ liệu người dùng vào `/mnt/us/titos-uninstall-<ngày>.tar.gz` (đọc lại trước khi xoá), `autostart.sh purge` (PW12: gỡ job khỏi rootfs, cần sạc), rồi xoá thư mục Titos và các app. Chi tiết: `INSTALL.md` §2b | tất cả | `installer.sh`, `system/install/kpm/uninstall.sh`, `system/install/Titos.sh` |
+
+Máy Paperwhite 12 **đã cài từ trước** (job đã có, cờ `autostart` đang bật) không đổi gì: vẫn tự mở, và
+vẫn chạy job cũ (không có kiểm tra "`/mnt/us` không đọc được thì thôi").
+
+### Phải thử trên máy thật
+
+**Paperwhite 12**
+- Cài mới bằng installer: không có `/etc/upstart/titos.conf`, `/proc/mounts` vẫn `ro`, Library có "Titos -
+  open at startup", Titos mở từ Library; reboot: UI Amazon, không tự mở.
+- `TITOS_AUTOSTART_ON` tạo qua MTP (file rỗng và thư mục; máy tính có tạo được file rỗng không), pin
+  < 30 % không sạc: không ghi, file còn, trang trong Library nói cắm sạc. Cắm sạc: job được cài, `ro`
+  lại, reboot thì tự mở. **Chưa biết** `power_supply/*/online` và `bd71827_bat/status`/`capacity` trên
+  máy này có đúng như script đọc không (`bd71827_ac/online` = 1 khi cắm cáp?): xem trước bằng `cat`.
+- `TITOS_AUTOSTART_OFF`: cờ mất, job còn, reboot không tự mở.
+- Job mới với `/mnt/us` stale quá 3 phút (khó tạo: có thể thử bằng cách sửa tạm thời gian chờ trong một
+  bản sao chạy tay, không sửa job trên rootfs).
+- Xoá `/mnt/us/custom` qua MTP rồi mở Titos và chọn "Amazon UI": về được; `custom-mode.sh off` lỗi →
+  reboot về UI Amazon, Titos không tự mở ở lần boot đó.
+- `purge` khi job đang có: pin thấp → từ chối; cắm sạc → job mất, `/proc/mounts` `ro`, thư mục mất, file
+  `titos-uninstall-*.tar.gz` đọc được trên máy tính.
+
+**Oasis 3**
+- Cài mới: vẫn tự mở (khối trong `/mnt/us/emergency.sh`), như trước.
+- Cập nhật sang một bản treo trước Home / bị giữ nguồn hai lần: lần mở thứ ba là bản cũ. Bản crash sau
+  ~25 s: tới màn hình cứu hộ sau 3 lần.
+- Xoá thư mục `custom` qua USB drive, rồi "Amazon UI" trong menu: về được, `custom` được dựng lại lần mở sau.
+- App mở bằng `;kpm launch notes` khi Titos treo (SIGSTOP): launcher bỏ sau 25 s, không còn `/tmp/titos_deploy`.
+- `/var/local` gần đầy + `.prev` toàn hard link: cập nhật từ chối, `.prev` còn.
+- Installer qua Wi-Fi thật: `curl` của firmware nhận `--proto-redir` và theo được redirect https của
+  GitHub Releases (chưa thử trên curl của Kindle).
+- `usb-ssh.log` > 64 KB bị cắt khi Titos mở (`tail -c`, `sed 1d` của BusyBox).
+- `purge`: `tar -czf`/`-tzf` của BusyBox liệt kê thư mục có `/` cuối (nếu không, bước đếm file sẽ từ
+  chối: an toàn nhưng không gỡ được); `kpm-app.sh remove` gỡ các gói kpm local; `;kpm upgrade` **không**
+  gọi `uninstall.sh` (nếu có gọi thì chỉ nguy hiểm khi file `TITOS_UNINSTALL` còn nằm đó).
+
+**Oasis 2**
+- Như Oasis 3 cho cài mới, rollback, đường về UI Amazon và `purge`; thêm: `curl` và `tar` của firmware
+  5.16.2.1.1 (cũ hơn) nhận các tuỳ chọn trên; `kpm.db` STRICT nên `kpm-app.sh remove` sẽ lỗi (bỏ qua,
+  bản ghi kpm local của các app còn lại trong `kpm.db`).
+
