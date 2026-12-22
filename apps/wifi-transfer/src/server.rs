@@ -13,7 +13,8 @@
 //! - `POST /api/mkdir?path=REL&name=NAME`: a new folder in `REL`.
 //! - `PUT /api/upload?dir=REL&name=NAME`: a file, its bytes as the body. Written to
 //!   `N.part` in [`store::PARTS_DIR`] (a short name, whatever `NAME` is), moved to `NAME`
-//!   (or `NAME (1)`…) in `REL` once complete, removed if it fails.
+//!   (or `NAME (1)`…) in `REL` once complete, removed if it fails. Refused
+//!   without `Content-Length` (411) or when there's no room for it (507).
 //!
 //! The Wi-Fi may be shared (a café): every request must name the Kindle itself in `Host`
 //! (its address, or localhost), which a DNS rebinding attack can't do, and every request
@@ -59,6 +60,9 @@ const AWAKE_FOR: Duration = Duration::from_secs(5 * 60);
 pub const CLOSE_AFTER: Duration = Duration::from_secs(15 * 60);
 /// The answer to a file that comes while the server closes.
 const CLOSED: &str = "Wi-Fi Transfer has just closed on the Kindle.";
+/// Left free on the Kindle: the books' index and reading states, notes, the Amazon UI's own
+/// files are written there too.
+const KEEP_FREE: u64 = 16 << 20;
 const CHUNK: usize = 64 * 1024;
 /// Digits in the PIN.
 const PIN_DIGITS: usize = 6;
@@ -430,7 +434,16 @@ fn error(request: Request, status: u16, message: &str) {
     respond_json(request, status, json!({ "error": message }));
 }
 
+/// The room for one more file: what's `free`, less [`KEEP_FREE`] and what the files on their
+/// way still have to write.
+fn room(free: u64, transfers: &[Transfer]) -> u64 {
+    let coming: u64 = transfers.iter().filter(|t| t.state == State::Receiving)
+        .map(|t| t.size.unwrap_or(0).saturating_sub(t.received)).sum();
+    free.saturating_sub(KEEP_FREE).saturating_sub(coming)
+}
+
 fn state_json(ctx: &Ctx) -> Value {
+    let free = ctx.store.free();
     let shared = ctx.shared.lock().unwrap();
     let files: Vec<Value> = shared.transfers.iter().map(|t| json!({
         "name": t.name,
@@ -445,7 +458,8 @@ fn state_json(ctx: &Ctx) -> Value {
         "error": match &t.state { State::Failed(e) => Some(e.as_str()), _ => None },
     })).collect();
     let backups: Vec<Value> = ctx.store.backups().into_iter().map(|(name, size)| json!({ "name": name, "size": size })).collect();
-    json!({ "destination": shared.destination, "files": files, "backups": backups })
+    json!({ "destination": shared.destination, "files": files, "backups": backups,
+            "room": free.map(|f| room(f, &shared.transfers)) })
 }
 
 /// `host[:port]` (`[v6]:port` too) split, the port `None` when missing or not a number.
@@ -697,22 +711,36 @@ fn upload(ctx: &Ctx, mut request: Request, params: &[(String, String)]) {
         Ok(parts) => parts,
         Err(e) => return error(request, 500, e),
     };
+    // Without it, an empty file would be saved and called done.
+    let Some(size) = request.body_length() else {
+        return error(request, 411, "The file's size is missing (Content-Length).");
+    };
     let Some(_busy) = ctx.begin() else {
         return error(request, 503, CLOSED);
     };
     let id = ctx.next_id.fetch_add(1, Ordering::Relaxed);
-    let size = request.body_length();
     let part = PartFile(parts.join(format!("{}.part", id)));
     let part_path = part.0.clone();
-    ctx.shared.lock().unwrap().transfers.push(Transfer {
-        id,
-        name: name.clone(),
-        dir: rel.clone(),
-        size,
-        received: 0,
-        state: State::Receiving,
-        part: Some(part_path.clone()),
-    });
+    let free = ctx.store.free();
+    {
+        // Looked at and taken under one lock: two files sent at once don't share the same room.
+        let mut shared = ctx.shared.lock().unwrap();
+        let room = free.map(|f| room(f, &shared.transfers));
+        if let Some(room) = room.filter(|&room| size > room) {
+            drop(shared);
+            eprintln!("Refused {} ({} bytes): room for {}.", name, size, room);
+            return respond_json(request, 507, json!({ "error": "Not enough space on the Kindle.", "room": room }));
+        }
+        shared.transfers.push(Transfer {
+            id,
+            name: name.clone(),
+            dir: rel.clone(),
+            size: Some(size),
+            received: 0,
+            state: State::Receiving,
+            part: Some(part_path.clone()),
+        });
+    }
     ctx.wake();
 
     let result = request.body().and_then(|mut body| receive(ctx, id, &mut body, &part.0, size)).and_then(|_| {
@@ -732,7 +760,8 @@ fn upload(ctx: &Ctx, mut request: Request, params: &[(String, String)]) {
                 t.part = None;
             });
             ctx.wake();
-            respond_json(request, 200, json!({ "name": saved, "dir": rel }));
+            let room = ctx.store.free().map(|f| room(f, &ctx.shared.lock().unwrap().transfers));
+            respond_json(request, 200, json!({ "name": saved, "dir": rel, "room": room }));
         },
         Err(e) => {
             eprintln!("Can't receive {}: {}.", name, e);
@@ -758,7 +787,7 @@ impl Drop for PartFile {
 }
 
 /// Copies the body to `part`, following the progress.
-fn receive(ctx: &Ctx, id: u64, body: &mut dyn Read, part: &Path, size: Option<u64>) -> io::Result<()> {
+fn receive(ctx: &Ctx, id: u64, body: &mut dyn Read, part: &Path, size: u64) -> io::Result<()> {
     let mut file = File::create(part)?;
     let mut buf = vec![0u8; CHUNK];
     let mut received = 0u64;
@@ -783,7 +812,7 @@ fn receive(ctx: &Ctx, id: u64, body: &mut dyn Read, part: &Path, size: Option<u6
             ctx.wake();
         }
     }
-    if size.is_some_and(|s| received < s) {
+    if received < size {
         return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the transfer was interrupted"));
     }
     file.sync_all()?;
@@ -913,6 +942,99 @@ mod tests {
         assert!(matches!(gate.try_pin(ip(2), "042917", t0), Err(PinError::Locked(_))));
         assert_eq!(gate.try_pin(ip(2), "042917", t0 + LOCKOUT), Ok(()));
         assert!(gate.wrong.is_empty());
+    }
+
+    /// A server's context on a folder of its own, for requests sent through `http::serve`.
+    fn test_server(name: &str) -> (Arc<Ctx>, std::net::SocketAddr, PathBuf) {
+        let root = std::env::temp_dir().join(format!("wifi-transfer-server-{}-{}", name, std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        fs::create_dir_all(root.join("documents")).unwrap();
+        let store = Store::new(&root);
+        let ctx = Arc::new(Ctx {
+            parts: store.parts_dir().map_err(|e| e.to_string()),
+            store,
+            prefs: root.join("prefs"),
+            shared: Arc::new(Mutex::new(Shared {
+                destination: "documents".into(), transfers: Vec::new(), page_seen: None, keep_awake: Some(Instant::now()),
+                activity: Activity { last: Instant::now(), busy: 0 }, closed: false,
+            })),
+            network: Arc::new(Mutex::new(Network::Offline)),
+            hub: Mutex::new(std::sync::mpsc::channel().0),
+            gate: Mutex::new(Gate::with("042917".into(), "t0k3n".into())),
+            next_id: AtomicU64::new(1),
+            naming: Mutex::new(()),
+            titos_dir: root.clone(),
+        });
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let served = ctx.clone();
+        thread::spawn(move || http::serve(listener, Arc::new(AtomicBool::new(false)), Arc::new(move |r| handle(&served, r))));
+        (ctx, address, root)
+    }
+
+    /// Sends an upload with these extra header lines, returns the whole answer.
+    fn put(address: std::net::SocketAddr, name: &str, headers: &str, body: &str) -> String {
+        let mut stream = TcpStream::connect(address).unwrap();
+        write!(stream, "PUT /api/upload?dir=documents&name={} HTTP/1.1\r\nHost: localhost:8080\r\nOrigin: http://localhost:8080\r\n\
+                        Cookie: wifi_transfer=t0k3n\r\n{}\r\n{}", name, headers, body).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).ok();
+        answer
+    }
+
+    #[test]
+    fn uploads() {
+        let (ctx, address, root) = test_server("uploads");
+        let saved = |name: &str| fs::read_to_string(root.join("documents").join(name)).ok();
+        assert!(put(address, "a.txt", "Content-Length: 5\r\n", "hello").starts_with("HTTP/1.1 200"));
+        assert_eq!(saved("a.txt").as_deref(), Some("hello"));
+        // An empty file is one that says so.
+        assert!(put(address, "empty.txt", "Content-Length: 0\r\n", "").starts_with("HTTP/1.1 200"));
+        assert_eq!(saved("empty.txt").as_deref(), Some(""));
+        // No length: refused, no 0-byte file.
+        assert!(put(address, "b.txt", "", "").starts_with("HTTP/1.1 411"));
+        assert!(put(address, "b.txt", "Transfer-Encoding: chunked\r\n", "").starts_with("HTTP/1.1 411"));
+        assert_eq!(saved("b.txt"), None);
+        // Bigger than the disk.
+        let huge = put(address, "c.txt", &format!("Content-Length: {}\r\n", u64::MAX / 2), "");
+        assert!(huge.starts_with("HTTP/1.1 507") && huge.contains("Not enough space"), "{}", huge);
+        assert_eq!(saved("c.txt"), None);
+        assert_eq!(ctx.shared.lock().unwrap().transfers.len(), 2);
+        assert_eq!(fs::read_dir(root.join(store::PARTS_DIR)).unwrap().count(), 0);
+        // Closing: nothing new starts.
+        ctx.shared.lock().unwrap().closed = true;
+        assert!(put(address, "d.txt", "Content-Length: 1\r\n", "x").starts_with("HTTP/1.1 503"));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn asking_for_the_state_is_not_use() {
+        let (ctx, address, root) = test_server("state");
+        let old = Instant::now() - Duration::from_millis(50);
+        ctx.shared.lock().unwrap().activity.last = old;
+        let mut stream = TcpStream::connect(address).unwrap();
+        write!(stream, "GET /api/state HTTP/1.1\r\nHost: localhost:8080\r\nCookie: wifi_transfer=t0k3n\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 200") && answer.contains("\"room\":"), "{}", answer);
+        assert_eq!(ctx.shared.lock().unwrap().activity.last, old);
+        put(address, "a.txt", "Content-Length: 1\r\n", "x");
+        assert!(ctx.shared.lock().unwrap().activity.last > old);
+        assert_eq!(ctx.shared.lock().unwrap().activity.busy, 0);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn free_room() {
+        let transfer = |size, received, state| Transfer {
+            id: 1, name: String::new(), dir: String::new(), size: Some(size), received, state, part: None,
+        };
+        assert_eq!(room(KEEP_FREE + 100, &[]), 100);
+        assert_eq!(room(KEEP_FREE - 1, &[]), 0);
+        // What the files on their way have yet to write; not those that ended.
+        let transfers = [transfer(50, 20, State::Receiving), transfer(70, 70, State::Done), transfer(60, 10, State::Failed(String::new()))];
+        assert_eq!(room(KEEP_FREE + 100, &transfers), 70);
+        assert_eq!(room(KEEP_FREE + 20, &transfers), 0);
     }
 
     #[test]
