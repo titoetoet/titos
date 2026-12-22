@@ -6,7 +6,8 @@
 //! - `thumbs/`: grayscale thumbnails of the articles' lead images;
 //! - `articles/`: the full text of the articles, taken from their web pages (most feeds
 //!   only carry a summary), see `crate::readable`. They're downloaded after each update
-//!   (`prefetch_articles`), so they can be read offline.
+//!   (`prefetch_articles`), so they can be read offline;
+//! - `no-article.json`: the items whose page has no article to find, not downloaded again.
 //!
 //! Each feed keeps its `MAX_ITEMS_PER_FEED` most recent items (saved ones stay), and a dropped
 //! item takes its thumbnail and article with it: about 13 MB for the 13 default feeds, ~1 MB
@@ -33,6 +34,10 @@ const CONFIG_FILE: &str = "feeds.toml";
 const ITEMS_FILE: &str = "items.json";
 const THUMBS_DIR: &str = "thumbs";
 const ARTICLES_DIR: &str = "articles";
+const NO_ARTICLE_FILE: &str = "no-article.json";
+/// How long a page without an article is remembered (seconds): its item is gone from the feed by
+/// then, most of the time.
+const NO_ARTICLE_FOR: i64 = 30 * 24 * 60 * 60;
 /// Bumped when `crate::readable` gets better: the articles saved before are fetched again.
 const ARTICLES_VERSION: u32 = 2;
 /// A feed item with this much text (plain, in characters) is read as is, without
@@ -566,7 +571,7 @@ fn curl(url: &str, body: Option<&str>, max_time: u32, max_size: u64) -> Result<V
 }
 
 fn too_large(max_size: u64) -> Error {
-    format_err!("over {} MB", max_size >> 20)
+    Useless::TooLarge(max_size).into()
 }
 
 /// Downloads and parses one feed.
@@ -620,13 +625,65 @@ fn decodable(buf: &[u8]) -> bool {
         .is_some_and(|(width, height)| width as u64 * height as u64 <= MAX_IMAGE_PIXELS)
 }
 
+/// The page itself is why it has no article: downloading it again gives the same.
+#[derive(Debug)]
+enum Useless {
+    NoArticle,
+    TooLarge(u64),
+}
+
+impl std::fmt::Display for Useless {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Useless::NoArticle => write!(f, "no article found in the page"),
+            Useless::TooLarge(max) => write!(f, "over {} MB", max >> 20),
+        }
+    }
+}
+
+impl std::error::Error for Useless {}
+
+/// The items whose page is `Useless`, and when that was seen (`NO_ARTICLE_FILE`): Titos starts
+/// again after every app, and would download them all again.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct NoArticle {
+    /// `ARTICLES_VERSION`: a better `crate::readable` has another go at them.
+    version: u32,
+    items: HashMap<String, i64>,
+}
+
+impl NoArticle {
+    fn load(dir: &Path, now: i64) -> NoArticle {
+        let mut known: NoArticle = fs::read_to_string(dir.join(NO_ARTICLE_FILE)).ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .filter(|known: &NoArticle| known.version == ARTICLES_VERSION)
+            .unwrap_or_default();
+        known.version = ARTICLES_VERSION;
+        known.items.retain(|_, seen| (0..NO_ARTICLE_FOR).contains(&(now - *seen)));
+        known
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.items.contains_key(&id_hash(id))
+    }
+
+    fn add(&mut self, id: &str, now: i64, dir: &Path) {
+        self.items.insert(id_hash(id), now);
+        let saved = serde_json::to_vec(self).map_err(Error::from)
+            .and_then(|buf| write_atomically(&dir.join(NO_ARTICLE_FILE), &buf));
+        if let Err(e) = saved {
+            eprintln!("Can't save {}: {:#}.", NO_ARTICLE_FILE, e);
+        }
+    }
+}
+
 /// Downloads the web page of `item` and saves the article's text found in it
 /// (see `Item::cached_article`).
 pub fn fetch_article(item: &Item) -> Result<(), Error> {
     let link = resolve_link(&item.link)?;
     let page = download(&link, 25, MAX_PAGE_SIZE)?;
-    let body = crate::readable::article(&decode_text(&page), &link)
-        .ok_or_else(|| format_err!("no article found in the page"))?;
+    let body = crate::readable::article(&decode_text(&page), &link).ok_or(Useless::NoArticle)?;
     let path = item.article_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -643,16 +700,19 @@ const PREFETCH_THREADS: usize = 3;
 
 /// Downloads the full text of `items` that need it (`Item::needs_article`), newest first,
 /// one site at a time per thread (`PREFETCH_THREADS` of them), so they read in full
-/// offline. Returns how many were saved. Pages without an article aren't tried again until
-/// Titos restarts.
+/// offline. Returns how many were saved. Pages without an article aren't tried again
+/// (`NoArticle`), those that failed otherwise not until Titos restarts.
 pub fn prefetch_articles(mut items: Vec<Item>) -> usize {
     static FAILED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let feeds_dir = Path::new(FEEDS_DIR);
+    let no_article = Mutex::new(NoArticle::load(feeds_dir, Utc::now().timestamp()));
     items.sort_by(|a, b| b.published.cmp(&a.published));
     let mut by_host: Vec<(String, Vec<Item>)> = Vec::new();
     {
         let failed = FAILED.lock().unwrap();
+        let no_article = no_article.lock().unwrap();
         for item in items {
-            if !item.needs_article() || failed.contains(&item.id) {
+            if !item.needs_article() || failed.contains(&item.id) || no_article.contains(&item.id) {
                 continue;
             }
             let host = host(&item.link);
@@ -685,7 +745,11 @@ pub fn prefetch_articles(mut items: Vec<Item>) -> usize {
                             if ["resolve host", "onnect", "timed out"].iter().any(|m| message.contains(m)) {
                                 break;
                             }
-                            FAILED.lock().unwrap().push(item.id.clone());
+                            if e.is::<Useless>() {
+                                no_article.lock().unwrap().add(&item.id, Utc::now().timestamp(), feeds_dir);
+                            } else {
+                                FAILED.lock().unwrap().push(item.id.clone());
+                            }
                         },
                     }
                 }
@@ -1548,6 +1612,29 @@ mod tests {
         }
         // Other protocols aren't followed.
         assert!(download("file:///etc/hostname", 5, 2000).is_err());
+    }
+
+    #[test]
+    fn pages_without_an_article_are_remembered() {
+        let dir = std::env::temp_dir().join(format!("titos-no-article-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let now = 1_000_000_000;
+        NoArticle::load(&dir, now).add("a", now, &dir);
+        NoArticle::load(&dir, now + 10).add("b", now + 10, &dir);
+        // Titos starts again.
+        let known = NoArticle::load(&dir, now + 20);
+        assert!(known.contains("a") && known.contains("b") && !known.contains("c"));
+        // Not forever.
+        let known = NoArticle::load(&dir, now + NO_ARTICLE_FOR + 5);
+        assert!(!known.contains("a") && known.contains("b"));
+        // Nor once the articles are found another way.
+        let text = fs::read_to_string(dir.join(NO_ARTICLE_FILE)).unwrap();
+        fs::write(dir.join(NO_ARTICLE_FILE), text.replace(&format!("\"version\":{}", ARTICLES_VERSION), "\"version\":0")).unwrap();
+        assert!(!NoArticle::load(&dir, now + 20).contains("a"));
+        // The reasons that last, and those that don't.
+        assert!(too_large(1 << 20).is::<Useless>() && Error::from(Useless::NoArticle).is::<Useless>());
+        assert!(!format_err!("The requested URL returned error: 503").is::<Useless>());
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
