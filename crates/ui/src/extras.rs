@@ -40,8 +40,11 @@ const PUBLIC_KEY: &str = include_str!("../../../deploy/titos-extras.pub");
 const TRUSTED_COMMENT: &str = "titos-extras catalog";
 /// The catalog formats this code reads.
 const FORMAT: u32 = 1;
-/// No pack is bigger than this, packed or unpacked.
-const MAX_SIZE: u64 = 256 * 1024 * 1024;
+/// No pack is bigger than this, packed or unpacked: room for a CJK font, on a Kindle with
+/// 512 MB of memory.
+const MAX_SIZE: u64 = 64 * 1024 * 1024;
+/// Left free on the drive beside what a pack needs.
+const SPARE: u64 = 4 * 1024 * 1024;
 /// The catalog is looked for again after this long (seconds).
 pub const REFRESH_EVERY: i64 = 6 * 60 * 60;
 
@@ -373,6 +376,7 @@ pub fn install(places: &Places, pack: &Pack) -> Result<Installed, String> {
     }
     let downloads = places.downloads();
     fs::create_dir_all(&downloads).map_err(|e| format!("Can't create {}: {}.", downloads.display(), e))?;
+    check_room(pack, free_space(&downloads))?;
     let archive = downloads.join(format!("{}.tar.gz", pack.id));
     let status = Command::new("curl")
         .args(["-fsSL", "--retry", "3", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60",
@@ -393,18 +397,64 @@ pub fn install(places: &Places, pack: &Pack) -> Result<Installed, String> {
     result
 }
 
+/// Bytes a user's program can still write on the file system of `path` (none: unknown).
+fn free_space(path: &Path) -> Option<u64> {
+    let s = nix::sys::statvfs::statvfs(path).ok()?;
+    // Their types differ between the Kindle and the PC.
+    #[allow(clippy::unnecessary_cast)]
+    Some(s.blocks_available() as u64 * s.fragment_size() as u64)
+}
+
+/// The drive holds the download and, beside it, what it unpacks to (at least as much when
+/// the catalog doesn't say).
+fn check_room(pack: &Pack, free: Option<u64>) -> Result<(), String> {
+    let need = pack.size + pack.unpacked.max(pack.size) + SPARE;
+    match free {
+        Some(free) if free < need => Err(format!("Not enough room for {}: {} needed, {} free.", pack.name, size_label(need), size_label(free))),
+        _ => Ok(()),
+    }
+}
+
+/// The length and sha256 of a file, read a piece at a time.
+fn digest(path: &Path) -> io::Result<(u64, String)> {
+    let mut file = File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut length = 0u64;
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+        length += n as u64;
+    }
+    Ok((length, hash.finalize().iter().map(|b| format!("{:02x}", b)).collect()))
+}
+
 /// Installs a downloaded archive of `pack`: checked against the catalog first.
 pub fn install_archive(places: &Places, pack: &Pack, archive: &Path) -> Result<Installed, String> {
     let _one_at_a_time = lock();
-    let data = fs::read(archive).map_err(|e| format!("Can't read the download: {}.", e))?;
-    if data.len() as u64 != pack.size {
-        return Err(format!("The download has {} bytes, not {}.", data.len(), pack.size));
+    let (length, sum) = digest(archive).map_err(|e| format!("Can't read the download: {}.", e))?;
+    if length != pack.size {
+        return Err(format!("The download has {} bytes, not {}.", length, pack.size));
     }
-    let sum: String = Sha256::digest(&data).iter().map(|b| format!("{:02x}", b)).collect();
     if sum != pack.sha256.to_lowercase() {
         return Err("The download is damaged (sha256): not installed.".to_string());
     }
-    let files = unpack(&data, pack.kind)?;
+    // Unpacked next to where it goes (same file system), then moved in.
+    let stage = places.state.join("stage").join(&pack.id);
+    fs::remove_dir_all(&stage).ok();
+    let result = install_staged(places, pack, archive, &stage);
+    fs::remove_dir_all(&stage).ok();
+    if let Some(parent) = stage.parent() {
+        fs::remove_dir(parent).ok();
+    }
+    result
+}
+
+fn install_staged(places: &Places, pack: &Pack, archive: &Path, stage: &Path) -> Result<Installed, String> {
+    let files = unpack(archive, pack.kind, stage)?;
     if files.is_empty() {
         return Err(format!("{} has nothing in it.", pack.name));
     }
@@ -412,9 +462,11 @@ pub fn install_archive(places: &Places, pack: &Pack, archive: &Path) -> Result<I
         if crate::home_layout::BUILT_IN.iter().any(|l| l.0 == pack.id) {
             return Err(format!("{} has the name of one of Titos' layouts.", pack.name));
         }
-        let text = files.iter().find(|(n, _)| n == "layout.toml").map(|(_, b)| String::from_utf8_lossy(b).into_owned())
-            .ok_or_else(|| format!("{} has no layout.toml.", pack.name))?;
-        crate::home_layout::parse(&text).map_err(|e| format!("Bad layout.toml: {}.", e))?;
+        if !files.iter().any(|n| n == "layout.toml") {
+            return Err(format!("{} has no layout.toml.", pack.name));
+        }
+        let text = fs::read(stage.join("layout.toml")).map_err(|e| format!("Can't unpack: {}.", e))?;
+        crate::home_layout::parse(&String::from_utf8_lossy(&text)).map_err(|e| format!("Bad layout.toml: {}.", e))?;
     }
 
     let mut registry = Registry::load(places);
@@ -426,26 +478,16 @@ pub fn install_archive(places: &Places, pack: &Pack, archive: &Path) -> Result<I
     // name stays, and the pack goes without it. Only the pack's own files are its (Remove).
     let mut files = files;
     if pack.kind == ExtraKind::Pictures {
-        files.retain(|(name, _)| old.as_ref().is_some_and(|o| o.files.contains(name)) || !root.join(name).exists());
+        files.retain(|name| old.as_ref().is_some_and(|o| o.files.contains(name)) || !root.join(name).exists());
         if files.is_empty() {
             return Err(format!("Every picture of {} has the name of one already here.", pack.name));
         }
     }
 
-    // Written next to where they go (same file system), then moved in.
-    let stage = places.state.join("stage").join(&pack.id);
-    fs::remove_dir_all(&stage).ok();
-    for (name, bytes) in &files {
-        let path = stage.join(name);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("Can't unpack: {}.", e))?;
-        }
-        fs::write(&path, bytes).map_err(|e| format!("Can't unpack: {}.", e))?;
-    }
     if let Some(old) = &old {
         remove_files(&root, &old.files, old.kind);
     }
-    for (name, _) in &files {
+    for name in &files {
         let to = root.join(name);
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("Can't create {}: {}.", parent.display(), e))?;
@@ -455,13 +497,8 @@ pub fn install_archive(places: &Places, pack: &Pack, archive: &Path) -> Result<I
             fs::copy(&from, &to).map_err(|e| format!("Can't install {}: {}.", name, e))?;
         }
     }
-    fs::remove_dir_all(&stage).ok();
-    if let Some(parent) = stage.parent() {
-        fs::remove_dir(parent).ok();
-    }
-
     let installed = Installed { id: pack.id.clone(), kind: pack.kind, name: pack.name.clone(), version: pack.version.clone(),
-                                files: files.into_iter().map(|(n, _)| n).collect() };
+                                files };
     registry.packs.retain(|p| p.id != pack.id);
     registry.packs.push(installed.clone());
     registry.save(places)?;
@@ -539,10 +576,12 @@ fn is_picture_path(path: &Path) -> bool {
 
 /// The files of a pack's archive (`files/…` in a .tar.gz), checked: plain files only, paths
 /// that stay in their folder, the kinds of files the pack's kind may bring, within the sizes.
-fn unpack(data: &[u8], kind: ExtraKind) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let gz = flate2::read::GzDecoder::new(data);
+/// Written into `stage` one at a time (never the whole pack in memory): their names.
+fn unpack(archive: &Path, kind: ExtraKind, stage: &Path) -> Result<Vec<String>, String> {
+    let file = File::open(archive).map_err(|e| format!("Can't read the download: {}.", e))?;
+    let gz = flate2::read::GzDecoder::new(io::BufReader::new(file));
     let mut archive = tar::Archive::new(gz);
-    let mut files = Vec::new();
+    let mut files = std::collections::BTreeSet::new();
     let mut total = 0u64;
     let bad = |e: io::Error| format!("Bad pack: {}.", e);
     for entry in archive.entries().map_err(bad)? {
@@ -560,20 +599,23 @@ fn unpack(data: &[u8], kind: ExtraKind) -> Result<Vec<(String, Vec<u8>)>, String
         if safe_path(&name).is_none() {
             return Err(format!("Bad pack: “{}”.", name));
         }
-        if !allowed(kind, &name) {
+        // Twice in the archive: the first one.
+        if !allowed(kind, &name) || files.contains(&name) {
             continue;
         }
         total += entry.size();
         if total > MAX_SIZE {
             return Err("Bad pack: too big.".to_string());
         }
-        let mut bytes = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut bytes).map_err(bad)?;
-        files.push((name, bytes));
+        let to = stage.join(&name);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Can't unpack: {}.", e))?;
+        }
+        let mut out = File::create(&to).map_err(|e| format!("Can't unpack: {}.", e))?;
+        io::copy(&mut entry, &mut out).map_err(|e| format!("Can't unpack: {}.", e))?;
+        files.insert(name);
     }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    files.dedup_by(|a, b| a.0 == b.0);
-    Ok(files)
+    Ok(files.into_iter().collect())
 }
 
 // ---------------------------------------------------------------- Themes
@@ -839,6 +881,34 @@ mod tests {
         assert!(safe_path("/etc/passwd").is_none());
         assert!(safe_path("home/.hidden.png").is_none());
         assert!(safe_path("home/sea.png").is_some());
+    }
+
+    #[test]
+    fn refuses_what_is_too_big_and_leaves_nothing_staged() {
+        let p = places("big");
+        let huge = vec![0u8; MAX_SIZE as usize + 1];
+        let data = archive(&[("files/ui-wifi.svg", b"<svg/>"), ("files/ui-home.svg", &huge)]);
+        let (pack, path) = pack_for(&p, "x", ExtraKind::Icons, "1", &data);
+        assert!(install_archive(&p, &pack, &path).unwrap_err().contains("too big"));
+        assert!(!p.state.join("stage").exists() && !p.icons.join("x").exists());
+        let pack = Pack { size: MAX_SIZE + 1, ..pack };
+        assert!(install(&p, &pack).unwrap_err().contains("too big"));
+
+        let pack = Pack { size: 10_000_000, unpacked: 30_000_000, ..pack };
+        assert!(check_room(&pack, Some(40_000_000)).unwrap_err().contains("room"));
+        assert!(check_room(&pack, Some(45_000_000)).is_ok());
+        assert!(check_room(&Pack { unpacked: 0, ..pack.clone() }, Some(20_000_000)).is_err());
+        assert!(check_room(&pack, None).is_ok());
+        assert!(free_space(&p.state).is_some_and(|f| f > 0));
+    }
+
+    #[test]
+    fn a_file_twice_in_a_pack_is_the_first_one() {
+        let p = places("twice");
+        let data = archive(&[("files/ui-wifi.svg", b"first"), ("files/ui-wifi.svg", b"second")]);
+        let (pack, path) = pack_for(&p, "x", ExtraKind::Icons, "1", &data);
+        assert_eq!(install_archive(&p, &pack, &path).unwrap().files, vec!["ui-wifi.svg"]);
+        assert_eq!(fs::read(p.icons.join("x/ui-wifi.svg")).unwrap(), b"first");
     }
 
     #[test]
