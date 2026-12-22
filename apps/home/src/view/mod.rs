@@ -349,6 +349,9 @@ pub enum Event {
     /// A page rendered ahead, for the reader's cache (taken out by the reader).
     /// Titos: the reader's layout epoch it was rendered in, the page, its pixmap.
     StorePixmap(usize, usize, Arc<Mutex<Option<Pixmap>>>),
+    // Titos: the page after one, found away from the main thread, for the reader's Bilingual
+    // mode (the reader's layout, the page, the next one).
+    NextPage(usize, usize, usize),
     Update(UpdateMode),
     RefreshBookPreview(PathBuf, Option<PathBuf>),
     Notify(String),

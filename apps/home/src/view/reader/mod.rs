@@ -1442,7 +1442,7 @@ impl Reader {
 
         self.update_annotations();
         self.update_noninverted_regions(context.fb.inverted());
-        self.request_translations(hub, context);
+        self.request_translations(&[location], hub, context);
 
         {
             // The next page, then the previous one, rendered here, away from the main thread:
@@ -1451,6 +1451,8 @@ impl Reader {
             let generation = self.prefetch.fetch_add(1, AtomicOrdering::SeqCst) + 1;
             let prefetch = self.prefetch.clone();
             let epoch = self.epoch;
+            // Bilingual mode: the next page's translation is asked once that page is known.
+            let translating = self.bilingual_active();
             let cached: Vec<usize> = self.cache.keys().copied().collect();
             let doc = self.doc.clone();
             let hub = hub.clone();
@@ -1463,6 +1465,9 @@ impl Reader {
                     }
                     let mut doc = doc.lock().unwrap();
                     let Some(location) = neighbor(doc.as_mut(), first_location, last_location) else { continue };
+                    if translating && location > last_location {
+                        hub.send(Event::NextPage(epoch, last_location, location)).ok();
+                    }
                     if cached.contains(&location) || prefetch.load(AtomicOrdering::SeqCst) != generation {
                         continue;
                     }
@@ -2371,23 +2376,24 @@ impl Reader {
         self.update_bottom_bar(rq);
     }
 
-    // Titos: asks the translations of the page shown and of the next one, in this order.
-    fn request_translations(&mut self, hub: &Hub, context: &Context) {
+    // Titos: asks the translations of `locations`: the page shown, then, once the prefetch
+    // thread has found it (`Event::NextPage`), the next one. Finding it here laid out the next
+    // chapter before a chapter's last page was shown.
+    fn request_translations(&mut self, locations: &[usize], hub: &Hub, context: &Context) {
         if !self.bilingual_active() {
             return;
         }
         let current = self.current_page;
-        let next = self.doc.lock().unwrap().next_page(current);
         let layout = self.layout(context);
         let Some(bl) = self.bilingual.as_mut() else { return };
         bl.margin = mm_to_px(layout.margin_width.max(4) as f32, CURRENT_DEVICE.dpi) as i32;
         bl.points = layout.font_size;
-        // The pages left behind.
+        // The pages left behind (not the one after, which may be known already).
         if bl.pages.len() > 8 {
+            let next = bl.pages.keys().copied().filter(|&l| l > current).min();
             bl.pages.retain(|&l, _| l == current || Some(l) == next);
         }
-        let candidates: Vec<usize> = [Some(current), next].into_iter().flatten().collect();
-        let (locations, blocked) = bl.wanted(&candidates, Instant::now(), context.online,
+        let (locations, blocked) = bl.wanted(locations, Instant::now(), context.online,
                                              crate::translate::settings_stamp());
         if locations.is_empty() {
             return;
@@ -3815,6 +3821,13 @@ impl Reader {
                         let column = rect![mid + 1, self.rect.min.y, self.rect.max.x, self.rect.max.y];
                         rq.add(RenderData::new(self.id, column, UpdateMode::Partial));
                     }
+                }
+                true
+            },
+            // Laid out the same still, and the page shown still the one before it.
+            Event::NextPage(epoch, location, next) => {
+                if epoch == self.epoch && location == self.current_page {
+                    self.request_translations(&[next], hub, context);
                 }
                 true
             },
