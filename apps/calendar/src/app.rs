@@ -233,15 +233,6 @@ impl CalendarApp {
         })
     }
 
-    /// Puts `event`'s id back as it was (`old`, or not there) after a save failed: what's on
-    /// screen stays what's in the file.
-    fn undo_upsert(&mut self, id: &str, old: Option<Event>) {
-        match old {
-            Some(old) => self.store.upsert(old),
-            None => self.store.delete(id),
-        }
-    }
-
     fn regions(&self) -> Regions {
         let r = self.rect;
         let status = r.min.y + px(STATUS_BAR_HEIGHT);
@@ -471,7 +462,7 @@ impl CalendarApp {
                     let id = event.id.clone();
                     self.store.upsert(event);
                     if !self.save_store() {
-                        self.undo_upsert(&id, old);
+                        self.store.restore(&id, old);
                         self.screen = Screen::Edit(es);
                         return;
                     }
@@ -672,9 +663,7 @@ impl CalendarApp {
                     let old = self.store.get(&es.event.id).cloned();
                     self.store.delete(&es.event.id);
                     if !self.save_store() {
-                        if let Some(old) = old {
-                            self.store.upsert(old);
-                        }
+                        self.store.restore(&es.event.id, old);
                         self.screen = Screen::Edit(es);
                     }
                 }
@@ -1463,7 +1452,7 @@ impl ui::app::App for CalendarApp {
                 saved = self.save_store();
                 // Still only in the editor, for Back to save after a sleep.
                 if !saved {
-                    self.undo_upsert(&id, old);
+                    self.store.restore(&id, old);
                 }
             }
         }
@@ -1549,6 +1538,27 @@ mod tests {
         assert_eq!(app.header().subtitle, "Can't be read");
         assert!(!app.save_store());
         assert_eq!(fs::read(&path).unwrap(), b"{ not json");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_change_that_cant_be_saved_leaves_the_event_as_it_was() {
+        use ui::app::App;
+        let (dir, mut app, mut context, _rx) = bench("undo");
+        let mut rq = RenderQueue::new();
+        let mut event = Event::new(LOCAL, "Dentist", EventTime::day(app.today), EventTime::day(app.today));
+        event.sequence = 2;
+        app.store.file.events.push(event.clone());
+        app.open_editor(event.clone(), false, &mut rq);
+        app.edit_mut().unwrap().title = TextField::new("Doctor");
+        full(&dir, true);
+        app.on_sleep();
+        assert_eq!(app.store.file.events, [event.clone()]);
+        app.close_editor(&mut rq);
+        assert_eq!(app.store.file.events, [event.clone()]);
+        app.do_action(Action::ConfirmDelete, Rectangle::default(), &mut rq, &mut context);
+        assert_eq!(app.store.file.events, [event]);
+        full(&dir, false);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
