@@ -9,8 +9,6 @@ mod selection;
 
 use std::thread;
 use std::time::{Duration, Instant};
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::atomic::Ordering as AtomicOrdering;
@@ -78,9 +76,10 @@ const SAVE_EVERY: Duration = Duration::from_secs(120);
 /// Titos: a search stops at this many matches ("First N results"): a common word matched on
 /// every page, each match an event for the main loop and boxes kept for good.
 const MAX_SEARCH_RESULTS: usize = 500;
-/// Titos: the search lets go of the book this long after each page: a page turn waiting for
-/// the book gets it then, where the search took it again at once, page after page.
-const SEARCH_PAUSE: Duration = Duration::from_millis(1);
+/// Titos: a thread that walks the book (the search, the table of contents) lets go of it this
+/// long after each page or entry: a page turn waiting for the book gets it then, where the
+/// search took it again at once, page after page.
+const BOOK_PAUSE: Duration = Duration::from_millis(1);
 const RECT_DIST_JITTER: f32 = 24.0;
 // Titos: how far from a word a tap still selects it (the gaps between paragraphs show the bars).
 const TAP_WORD_JITTER: f32 = 6.0;
@@ -203,8 +202,9 @@ pub struct Reader {
     web: Option<(String, WebMode)>,
     // Font size changes asked: taps on A−/A+ in a row lay the book out once.
     font_changes: usize,
-    // The table of contents with its entries' positions, resolved when first needed.
-    resolved_toc: RefCell<Option<Rc<ResolvedToc>>>,
+    // The table of contents with its entries' positions: resolved in the background once the
+    // book is open (`resolve_toc_ahead`), or here when it's needed before that's done.
+    resolved_toc: TocSlot,
     // After a jump (a link, a footnote, the contents…): "← p. N" at the bottom of the page,
     // back to where the jump started, for a few page turns.
     back_chip: Option<BackChip>,
@@ -221,6 +221,8 @@ pub struct Reader {
     // underlined faintly where they come again.
     vocabulary: FxHashSet<String>,
 }
+
+type TocSlot = Arc<Mutex<Option<Arc<ResolvedToc>>>>;
 
 #[derive(Debug)]
 struct BackChip {
@@ -416,7 +418,7 @@ impl Reader {
 
             hub.send(Event::Update(UpdateMode::Partial)).ok();
 
-            Some(Reader {
+            let reader = Reader {
                 id,
                 rect,
                 children: Vec::new(),
@@ -459,7 +461,7 @@ impl Reader {
                 article: None,
                 web: None,
                 font_changes: 0,
-                resolved_toc: RefCell::new(None),
+                resolved_toc: TocSlot::default(),
                 back_chip: None,
                 progress_line: context.settings.reader.progress_line,
                 edge_light: Default::default(),
@@ -467,7 +469,9 @@ impl Reader {
                     .then_some((context.display.rotation + 3) % 4),
                 bilingual,
                 vocabulary,
-            })
+            };
+            reader.resolve_toc_ahead();
+            Some(reader)
         })
     }
 
@@ -533,7 +537,7 @@ impl Reader {
 
         hub.send(Event::Update(UpdateMode::Partial)).ok();
 
-        Reader {
+        let reader = Reader {
             id,
             rect,
             children: Vec::new(),
@@ -576,14 +580,16 @@ impl Reader {
             article,
             web,
             font_changes: 0,
-            resolved_toc: RefCell::new(None),
+            resolved_toc: TocSlot::default(),
             back_chip: None,
             progress_line: context.settings.reader.progress_line,
             edge_light: Default::default(),
             bilingual: None,
             bilingual_rotation: None,
             vocabulary: FxHashSet::default(),
-        }
+        };
+        reader.resolve_toc_ahead();
+        reader
     }
 
     fn load_pixmap(&mut self, location: usize, hub: &Hub) {
@@ -1537,7 +1543,7 @@ impl Reader {
 
             while running.load(AtomicOrdering::Relaxed) && sent < MAX_SEARCH_RESULTS {
                 // Titos: the book is held for one page's words only, not while they're
-                // searched, and let go between pages (`SEARCH_PAUSE`).
+                // searched, and let go between pages (`BOOK_PAUSE`).
                 let page = {
                     let mut doc = doc2.lock().unwrap();
                     match loc.resolve(doc.as_mut()) {
@@ -1589,7 +1595,7 @@ impl Reader {
                 }
 
                 started = true;
-                thread::sleep(SEARCH_PAUSE);
+                thread::sleep(BOOK_PAUSE);
             }
 
             running.store(false, AtomicOrdering::Relaxed);
@@ -2307,7 +2313,6 @@ impl Reader {
     // Lays the book out again with the settings in force, on the page holding where the
     // reader was.
     fn relayout(&mut self, hub: &Hub, context: &Context) {
-        *self.resolved_toc.get_mut() = None;
         // Titos: a search's matches are boxes on the pages as they were, and its pages may be
         // no page's start any more: the search goes (its bars too, as its close button does).
         if let Some(s) = self.search.take() {
@@ -2609,15 +2614,44 @@ impl Reader {
     }
 
     // The table of contents with its entries' positions, resolved once (see `ResolvedToc`):
-    // the header shows the chapter at each page turn, the contents list every entry.
-    fn resolved_toc(&self, doc: &mut dyn Book) -> Rc<ResolvedToc> {
-        if let Some(toc) = self.resolved_toc.borrow().as_ref() {
+    // the header shows the chapter at each page turn, the contents list every entry. The
+    // positions don't change with the layout: it's kept across font sizes and rotations.
+    fn resolved_toc(&self, doc: &mut dyn Book) -> Arc<ResolvedToc> {
+        let mut slot = self.resolved_toc.lock().unwrap();
+        if let Some(toc) = slot.as_ref() {
             return toc.clone();
         }
+        // Asked before the background thread was done (it holds the book for an entry at a
+        // time, and stops when it finds this one).
         let chapters = self.toc().unwrap_or_else(|| doc.toc());
-        let toc = Rc::new(ResolvedToc::new(doc, chapters));
-        *self.resolved_toc.borrow_mut() = Some(toc.clone());
+        let toc = Arc::new(ResolvedToc::new(doc, chapters));
+        *slot = Some(toc.clone());
         toc
+    }
+
+    // Titos: resolves the table of contents in a thread, right after the book is opened: an
+    // entry that points into a chapter (`#fragment`) has that chapter's source read, which
+    // the header's first showing or the first page turn under it did on the main thread.
+    fn resolve_toc_ahead(&self) {
+        let slot = Arc::downgrade(&self.resolved_toc);
+        let doc = self.doc.clone();
+        let chapters = self.toc();
+        thread::spawn(move || {
+            // The reader gone, its table reset, or resolved here meanwhile: no more.
+            let wanted = || slot.upgrade().is_some_and(|slot| slot.lock().unwrap().is_none());
+            let chapters = match chapters {
+                Some(chapters) => chapters,
+                None => doc.lock().unwrap().toc(),
+            };
+            let toc = ResolvedToc::with(chapters, |target| {
+                // The main thread gets the book between two entries.
+                thread::sleep(BOOK_PAUSE);
+                wanted().then(|| doc.lock().unwrap().resolve(target))
+            });
+            if let (Some(toc), Some(slot)) = (toc, slot.upgrade()) {
+                slot.lock().unwrap().get_or_insert(Arc::new(toc));
+            }
+        });
     }
 
     fn toc(&self) -> Option<Vec<Chapter>> {
@@ -3917,7 +3951,7 @@ impl Reader {
                         r.page_names.insert(self.current_page, text.to_string());
                     }
                     // Entries of the table of contents can point to page names.
-                    *self.resolved_toc.get_mut() = None;
+                    self.resolved_toc = TocSlot::default();
                 }
                 self.toggle_keyboard(false, None, hub, rq, context);
                 true
@@ -4377,7 +4411,7 @@ impl Reader {
                 if let Some(ref mut r) = self.info.reader {
                     r.page_names.remove(&self.current_page);
                 }
-                *self.resolved_toc.get_mut() = None;
+                self.resolved_toc = TocSlot::default();
                 true
             },
             Event::Select(EntryId::ToggleInverted) => {
