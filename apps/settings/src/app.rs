@@ -884,15 +884,17 @@ impl SettingsApp {
         first || changed
     }
 
-    /// The scans a page asked for, once it knows the radio is on.
+    /// The scans a page asked for, once it knows the radio is on. "Off" from before doesn't
+    /// settle it while a reading is under way.
     fn start_wanted_scans(&mut self, hub: &Hub) {
-        if self.data.scan_wanted && self.data.known.contains(&Probe::Wifi) && *self.page() == Page::Network {
+        let settled = |d: &Data, probe, on| d.known.contains(&probe) && (on || !d.probing.contains(&probe));
+        if self.data.scan_wanted && *self.page() == Page::Network && settled(&self.data, Probe::Wifi, self.data.wifi.enabled) {
             self.data.scan_wanted = false;
             if self.data.wifi.enabled {
                 self.scan(hub);
             }
         }
-        if self.data.bt_scan_wanted && self.data.known.contains(&Probe::Bt) && *self.page() == Page::Bluetooth {
+        if self.data.bt_scan_wanted && *self.page() == Page::Bluetooth && settled(&self.data, Probe::Bt, self.data.bt.on) {
             self.data.bt_scan_wanted = false;
             self.bt_scan(hub);
         }
@@ -2887,6 +2889,20 @@ mod tests {
         sys::set_fake_refuses(false);
         assert_eq!((app.data.wifi.clone(), app.data.sleep_secs, app.data.light), (wifi, sleep, light));
         assert_eq!(notices(&events).len(), 3);
+    }
+
+    #[test]
+    fn a_scan_waits_for_the_fresh_reading() {
+        let (mut app, hub, events, _device) = app();
+        // Known off from before, on by now.
+        app.data.known.insert(Probe::Wifi);
+        app.stack.push(Page::Network);
+        app.load(&hub);
+        assert!(!app.data.scanning);
+        finish(&mut app, &hub, &events);
+        assert!(app.data.scanning);
+        finish(&mut app, &hub, &events);
+        assert!(!app.data.networks.is_empty());
     }
 
     #[test]
