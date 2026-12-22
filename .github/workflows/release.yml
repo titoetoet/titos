@@ -55,10 +55,10 @@ jobs:
         run: |
           sudo apt-get update -q
           # FreeType/HarfBuzz: crate graphics trên máy chủ; SDL2: giả lập cho titos:smoke;
-          # zstd: dist.sh nén mẫu gạch nối; wget/jq/unzip: deploy/plato-download.sh;
+          # zstd: dist.sh nén mẫu gạch nối; unzip: deploy/plato-download.sh;
           # llvm: llvm-strip cho binary ARM (apps/home/dist.sh, deploy/app-dist.sh: STRIP).
           sudo apt-get install -y -q pkg-config libfreetype-dev libharfbuzz-dev libsdl2-dev \
-            zstd wget jq unzip llvm
+            zstd unzip llvm
           command -v llvm-strip
 
       - name: Cài mise
@@ -74,8 +74,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             deploy/plato-*.zip
-          key: tools-${{ runner.os }}-${{ hashFiles('mise.toml', 'Cargo.lock') }}
-          restore-keys: tools-${{ runner.os }}-
+            thirdparty/softfloat-src/*.tar.xz
+          # Không restore-keys: chỉ nhận cache của đúng các phiên bản này. File tải về nào cũng được
+          # kiểm tra sha256 lại trước khi dùng (deploy/fetch.sh).
+          key: tools-${{ runner.os }}-${{ hashFiles('mise.toml', 'Cargo.lock', 'deploy/fetch.sh', 'deploy/plato-download.sh', 'deploy/build-softfloat-libs.sh') }}
 
       - name: Công cụ theo mise.toml
         run: |

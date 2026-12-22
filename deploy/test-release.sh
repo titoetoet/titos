@@ -124,6 +124,24 @@ if command -v rsync > /dev/null; then
 	export TITOS_RELEASE_DEST=github:example/none TITOS_PUBLISHED_MANIFEST="$WORK/published.json"
 fi
 
+# ------------------------------------------------------------------ fetch.sh
+
+echo good > "$WORK/up.txt"
+GOOD=$(sha256sum < "$WORK/up.txt" | cut -d ' ' -f 1)
+F=$WORK/got.txt
+is() { [ "$(cat "$F" 2> /dev/null)" = "$1" ] && ! [ -e "$F.part" ]; }
+expect "download with the right sha256" 0 "Downloading" deploy/fetch.sh "file://$WORK/up.txt" "$F" "$GOOD"
+expect "… is there" 0 "" is good
+expect "there already: checked, not downloaded" 0 "" deploy/fetch.sh "file://$WORK/none" "$F" "$GOOD"
+echo poisoned > "$F"
+expect "another file in the cache: downloaded again" 0 "isn't the one expected" deploy/fetch.sh "file://$WORK/up.txt" "$F" "$GOOD"
+expect "… is the right one" 0 "" is good
+echo evil > "$WORK/up.txt"
+rm "$F"
+expect "download with another sha256: refused" 1 "Not used" deploy/fetch.sh "file://$WORK/up.txt" "$F" "$GOOD"
+expect "… nothing left of it" 0 "" is ""
+expect "download that fails: refused" 1 "Can't download" deploy/fetch.sh "file://$WORK/none" "$F" "$GOOD"
+
 # ------------------------------------------------------------------ check-scripts.sh
 
 mkdir -p "$WORK/dist/scripts"

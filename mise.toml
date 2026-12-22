@@ -37,7 +37,9 @@ TITOS_SIGN_KEY = "{{env.HOME}}/.config/titos/titos-update.key"
 # (update::DEFAULT_URL).
 TITOS_RELEASE_DEST = "github:titoetoet/titos"
 # Bản Plato để lấy thư viện armhf dựng sẵn (FreeType, HarfBuzz…) và mẫu gạch nối.
+# Đổi bản thì đổi cả sha256 (deploy/fetch.sh kiểm tra; GitHub ghi nó ở trang release).
 PLATO_VERSION = "0.9.45"
+PLATO_SHA256 = "d89b828ff02ae2c835e14476be58b5475c612310a101dae00ad367935cece8cb"
 
 # ---------------------------------------------------------------- Titos
 
