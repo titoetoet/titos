@@ -580,6 +580,15 @@ pub struct Updater {
     woke: bool,
 }
 
+fn install_question(r: &Ready) -> String {
+    format!("Install Titos {}? Titos restarts.", r.available.name())
+}
+
+/// Whether the release ready to install (`build`) is still the one to offer after a check.
+fn keep_ready(build: u32, found: &Result<Option<Available>, String>) -> bool {
+    !matches!(found, Ok(Some(a)) if a.build > build)
+}
+
 impl Updater {
     /// Titos just started: what titos.sh did, if anything; what Settings asked for; the daily
     /// check when Titos starts online.
@@ -696,12 +705,13 @@ impl Updater {
             Event::Select(EntryId::SoftwareUpdate) => {
                 if self.busy {
                     notify("Busy with the update: wait a moment.".to_string());
-                } else if let Some(r) = &self.ready {
-                    let q = format!("Install Titos {}? Titos restarts.", r.available.name());
-                    self.confirm(q, EntryId::InstallUpdate, view, rq, context);
                 } else if let Err(e) = manifest_url(&context.settings.update) {
-                    notify(e);
+                    match &self.ready {
+                        Some(r) => self.confirm(install_question(r), EntryId::InstallUpdate, view, rq, context),
+                        None => notify(e),
+                    }
                 } else {
+                    // Even with a release ready to install: there may be a newer one.
                     notify("Looking for updates…".to_string());
                     self.spawn_check(false, hub, context);
                 }
@@ -712,16 +722,22 @@ impl Updater {
                 if *auto && result.is_ok() {
                     self.woke = false;
                 }
+                // Nothing newer than what's downloaded already, or no way to know: that one.
+                if let Some(r) = self.ready.as_ref().filter(|r| keep_ready(r.available.build, result)) {
+                    if let Err(e) = result {
+                        eprintln!("Update check: {}", e);
+                    }
+                    if !auto {
+                        self.confirm(install_question(r), EntryId::InstallUpdate, view, rq, context);
+                    }
+                    return false;
+                }
                 match result {
                     Ok(Some(a)) => {
                         let known = self.available.as_ref().is_some_and(|b| b.build == a.build);
-                        // Downloaded already: Software update offers it. An older one gives way.
-                        let ready = self.ready.as_ref().map(|r| r.available.build);
-                        if *auto && ready == Some(a.build) {
-                            return false;
-                        }
-                        if ready.is_some_and(|build| build < a.build)
-                           || read_state().pending.is_some_and(|p| p.release.build < a.build) {
+                        // An older one ready to install stays until this one is downloaded in its
+                        // place; one cut off isn't gone on with.
+                        if self.ready.is_none() && read_state().pending.is_some_and(|p| p.release.build < a.build) {
                             self.forget();
                         }
                         self.available = Some(a.clone());
@@ -759,6 +775,8 @@ impl Updater {
                     return false;
                 }
                 notify(format!("Downloading Titos {} ({}): Titos stays usable meanwhile.", a.name(), a.size_mb()));
+                // `download` removes the file of an older one.
+                self.ready = None;
                 change_state(|s| s.pending = Some(Pending { release: a.clone(), signature: None, told: 0 }));
                 self.spawn_download(a, false, hub);
             },
@@ -967,6 +985,16 @@ mod tests {
 
         assert!(!dir.join("update-state.tmp").exists());
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_newer_release_wins_over_the_one_downloaded() {
+        let from = Url::parse("https://x.org/titos/latest.json").unwrap();
+        let found = available_in(MANIFEST.as_bytes(), &from, "oasis3", 5);
+        assert!(!keep_ready(6, &found));
+        assert!(keep_ready(7, &found) && keep_ready(8, &found));
+        // No newer one, or no network.
+        assert!(keep_ready(6, &Ok(None)) && keep_ready(6, &Err("No connection.".to_string())));
     }
 
     #[test]
