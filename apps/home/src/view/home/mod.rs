@@ -2563,23 +2563,22 @@ lazy_static! {
 // Written next to the cover, then renamed: a cover is whole or isn't there.
 fn make_cover(job: &CoverJob) {
     let _guard = EXCLUSIVE_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
-    let pixmap = book::open(&job.full_path).and_then(|mut doc| {
-        doc.thumbnail(COVER_WIDTH as u32, COVER_HEIGHT as u32, CURRENT_DEVICE.color_samples())
-    });
+    // A book that can't be opened gets no marker: it may be half copied, or its folder not
+    // there for a moment; it's tried again at the next start. Only a book that opens and has
+    // no cover to give is remembered as such, under its fingerprint.
+    let Some(mut doc) = book::open(&job.full_path) else { return };
+    let pixmap = doc.thumbnail(COVER_WIDTH as u32, COVER_HEIGHT as u32, CURRENT_DEVICE.color_samples());
+    drop(doc);
     if let Some(parent) = job.cover.parent() {
         fs::create_dir_all(parent).ok();
     }
     let Some(pixmap) = pixmap else {
-        // No cover, or a damaged book: not tried at every start. The marker is the
-        // fingerprint's, as the cover: a book that's replaced is tried again. A book that
-        // isn't there (the drive is away) is left for later.
-        if job.full_path.is_file() {
-            fs::write(no_cover_marker(&job.cover), b"").ok();
-        }
+        fs::write(no_cover_marker(&job.cover), b"").ok();
         return;
     };
     let part = job.cover.with_extension("png.part");
     if pixmap.save(&part.to_string_lossy()).is_ok() && fs::rename(&part, &job.cover).is_ok() {
+        fs::remove_file(no_cover_marker(&job.cover)).ok();
         job.hub.send(Event::RefreshBookPreview(job.path.clone(), Some(job.cover.clone()))).ok();
     } else {
         fs::remove_file(&part).ok();
@@ -3336,6 +3335,22 @@ mod tests {
         assert_eq!(under(Tab::All)[..15], (0..15).map(|n| format!("{:02}.epub", n)).collect::<Vec<_>>()[..]);
         // Each filter's first books are all there, and nothing else.
         assert_eq!(shown.len(), 18);
+    }
+
+    #[test]
+    fn a_book_that_cant_be_opened_gets_no_cover_marker() {
+        let dir = std::env::temp_dir().join(format!("titos-cover-marker-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(&dir).unwrap();
+        // Half copied: not a book yet.
+        let book = dir.join("half.epub");
+        fs::write(&book, "PK not a whole archive").unwrap();
+        let (hub, _events) = std::sync::mpsc::channel();
+        let cover = dir.join("previews").join("0123456789ABCDEF-cover.png");
+        make_cover(&CoverJob { hub, path: PathBuf::from("half.epub"), full_path: book, cover: cover.clone() });
+        assert!(!cover.exists());
+        assert!(!no_cover_marker(&cover).exists(), "a book that can't be opened is never tried again");
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
