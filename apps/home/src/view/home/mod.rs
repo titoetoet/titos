@@ -626,6 +626,18 @@ impl Home {
         let status_h = px(STATUS_HEIGHT);
         let search_h = px(136.0);
 
+        // A layout that puts no component on this screen (its rows don't fit, it lists only
+        // drawings the icon pack doesn't have, or room) left Home with its picture and the
+        // bottom bar: the classic layout instead, for this session, and a word about it.
+        let cards_area = rect![rect.min.x, rect.min.y + status_h, rect.max.x, rect.max.y - px(NAV_HEIGHT)];
+        if self.layout.as_ref().is_some_and(|layout| !layout_has_content(layout, cards_area)) {
+            let name = self.layout.take().map(|layout| layout.name).unwrap_or_default();
+            widgets::set_wibu(false);
+            eprintln!("The layout {} ({}) shows nothing on this screen: the classic one.",
+                      name, context.settings.home.layout);
+            hub.send(Event::Notify(format!("The \u{201C}{}\u{201D} layout has nothing to show on this screen: Home uses the classic one.", name.trim()))).ok();
+        }
+
         let mut y = rect.min.y;
         let status_bar = StatusBar::new(rect![rect.min.x, y, rect.max.x, y + status_h], context);
         self.children.push(Box::new(status_bar) as Box<dyn View>);
@@ -867,9 +879,7 @@ impl Home {
         // Cloned: the cards are made by `self`.
         let Some(layout) = self.layout.clone() else { return };
         self.children.push(Box::new(backdrop::Backdrop::new(area)) as Box<dyn View>);
-        let metrics = Metrics { px: &|v| px(v), card_inset: widgets::card_inset() };
-        let shown = |b: &Block| b.kind != BlockKind::Art || b.art.as_deref().and_then(art_slot).is_some_and(art::has);
-        let placed = home_layout::place(&layout, area, &metrics, &shown);
+        let placed = place_layout(&layout, area);
         // The library card takes the books: made last.
         let mut library = None;
         for p in &placed {
@@ -2579,6 +2589,25 @@ fn cover_path(context: &Context, path: &Path) -> PathBuf {
     thumb.with_file_name(format!("{}-cover.png", stem))
 }
 
+/// Where the blocks of `layout` go in `area`, the drawings the icon pack doesn't have left out.
+fn place_layout(layout: &Layout, area: Rectangle) -> Vec<home_layout::Placed<'_>> {
+    let metrics = Metrics { px: &|v| px(v), card_inset: widgets::card_inset() };
+    let shown = |b: &Block| b.kind != BlockKind::Art || b.art.as_deref().and_then(art_slot).is_some_and(art::has);
+    home_layout::place(layout, area, &metrics, &shown)
+}
+
+/// Whether `layout` puts a component in `area`: something to read or to tap, not only
+/// drawings, frames and room.
+fn layout_has_content(layout: &Layout, area: Rectangle) -> bool {
+    place_layout(layout, area).iter().any(|p| match p.block.kind {
+        BlockKind::Greeting | BlockKind::Banner | BlockKind::Reading | BlockKind::Library |
+        BlockKind::Activity | BlockKind::Recent | BlockKind::Suggestions => true,
+        // The dashboard's three, or the apps listed that Titos knows.
+        BlockKind::Shortcuts => p.block.apps.is_empty() || p.block.apps.iter().any(|a| shortcut_tile(a).is_some()),
+        _ => false,
+    })
+}
+
 /// Beside a book's cover: the marker of a book that has none (`Library::cover_extras`).
 fn no_cover_marker(cover: &Path) -> PathBuf {
     cover.with_extension("none")
@@ -3257,6 +3286,23 @@ fn remember_feeds_fetch(_now: i64, _articles_due: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_layout_without_a_component_isnt_used() {
+        let area = rect![0, 60, 1264, 1508];
+        let layout = |rows: &str| home_layout::parse(&format!("name = \"Test\"\n{}", rows)).unwrap();
+        // Titos' own layouts have theirs.
+        for id in ["dashboard", "wibu"] {
+            assert!(layout_has_content(&home_layout::load(id).unwrap(), area), "{}", id);
+        }
+        assert!(layout_has_content(&layout("[[row]]\nheight = 400\nblocks = [{ kind = \"library\" }]\n"), area));
+        // Room alone, a row taller than the screen allows.
+        assert!(!layout_has_content(&layout("[[row]]\nheight = 400\nblocks = [{ kind = \"space\" }]\n"), area));
+        assert!(!layout_has_content(&layout("[[row]]\nheight = \"rest\"\nmin-height = 4000\nblocks = [{ kind = \"library\" }]\n"), area));
+        // The same row on a screen with no room for it.
+        assert!(!layout_has_content(&layout("[[row]]\nheight = 400\nmin-height = 400\nblocks = [{ kind = \"library\" }]\n"),
+                                    rect![0, 60, 1264, 300]));
+    }
 
     #[test]
     fn folders_count_their_books_however_deep() {
