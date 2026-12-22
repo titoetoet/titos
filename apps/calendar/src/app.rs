@@ -289,9 +289,17 @@ impl CalendarApp {
         }
     }
 
+    /// The calendar's file can't be read: said for as long as it is, the month looks empty.
+    fn header_subtitle(&self) -> &'static str {
+        match &self.screen {
+            Screen::Month if self.store.unreadable().is_some() => "Can't be read",
+            _ => "",
+        }
+    }
+
     fn header(&self) -> Header<'static> {
         let (lead, _, items) = self.header_items();
-        Header::new(self.header_title()).lead(lead).items(items.into_iter().map(|i| i.0)).pressed(self.header_pressed)
+        Header::new(self.header_title()).subtitle(self.header_subtitle()).lead(lead).items(items.into_iter().map(|i| i.0)).pressed(self.header_pressed)
     }
 
     fn header_action(&self, hit: HeaderHit) -> Action {
@@ -1050,6 +1058,12 @@ impl CalendarApp {
         let occurrences = self.store.on_day(self.selected);
         if occurrences.is_empty() {
             let r = rect![agenda.min.x + m, title.max.y, agenda.max.x - m, title.max.y + px(AGENDA_ROW)];
+            if self.store.unreadable().is_some() {
+                draw_label(fb, fonts, &bold(62), "Your events can't be read, so none are shown.", &r, r.min.x, BLACK);
+                let r = rect![r.min.x, r.min.y + px(60.0), r.max.x, r.max.y + px(60.0)];
+                draw_label(fb, fonts, &sans(62), "They are still in their file: nothing was erased.", &r, r.min.x, GRAY06);
+                return;
+            }
             draw_label(fb, fonts, &sans(62), "Nothing planned — tap the day again to add.", &r, r.min.x, GRAY07);
             return;
         }
@@ -1521,6 +1535,20 @@ mod tests {
         assert!(matches!(app.screen, Screen::Month));
         let saved = Store::open(&dir.join("calendar.json")).unwrap();
         assert_eq!(saved.events().map(|e| e.summary.as_str()).collect::<Vec<_>>(), ["Dentist"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_calendar_is_not_shown_as_an_empty_one() {
+        let (dir, app, _context, _rx) = bench("unreadable");
+        assert_eq!(app.header().subtitle, "");
+        let path = dir.join("calendar.json");
+        fs::write(&path, b"{ not json").unwrap();
+        let (hub, _rx) = std::sync::mpsc::channel();
+        let app = CalendarApp::new(Store::open_or_keep(&path), app.rect, &hub);
+        assert_eq!(app.header().subtitle, "Can't be read");
+        assert!(!app.save_store());
+        assert_eq!(fs::read(&path).unwrap(), b"{ not json");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
