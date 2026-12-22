@@ -1316,6 +1316,36 @@ custom-mode off
 kit-custom-mode off
 1"
 
+# --- The real custom-mode.sh, run from Titos' folder with /mnt/us/custom deleted (what titos.sh
+# and the apps' launcher fall back to): the power button's kaf-holder.lua is the one beside it,
+# not the one that went with the folder. Every command that would touch the system is a fake.
+system_fakes() {
+	mkdir -p "$WORK/cm/bin"
+	for c in stop start restart killall lua eips ; do fake "$WORK/cm/bin/$c" $c ; done
+	printf '#! /bin/sh\nexit 1\n' > "$WORK/cm/bin/pidof"
+	chmod +x "$WORK/cm/bin/pidof"
+}
+setup
+system_fakes
+mkdir -p "$WORK/t/scripts/kindle"
+cp "$ROOT/system/custom-mode.sh" "$ROOT/system/kaf-holder.lua" "$WORK/t/scripts/kindle/"
+find /mnt/us/custom -delete
+(cd / && PATH="$WORK/cm/bin:$WORK/bin:$PATH" CUSTOM_STATE=$WORK/cm/state timeout 60 sh "$WORK/t/scripts/kindle/custom-mode.sh" on > /dev/null 2>&1) || true
+grep '^lua' "$LOG" | sed "s|$WORK|WORK|" > "$WORK/got"
+STOPS="1 1"
+expect "custom-mode.sh from Titos' folder, /mnt/us/custom deleted: the holder beside it" "lua WORK/cm/state/kaf-holder.lua"
+# From /mnt/us/custom, as ever: that folder's holder.
+setup
+system_fakes
+cp "$ROOT/system/custom-mode.sh" /mnt/us/custom/custom-mode.sh
+echo "-- the drive's" > /mnt/us/custom/kaf-holder.lua
+(cd / && PATH="$WORK/cm/bin:$WORK/bin:$PATH" CUSTOM_STATE=$WORK/cm/state timeout 60 sh /mnt/us/custom/custom-mode.sh on > /dev/null 2>&1) || true
+grep '^lua' "$LOG" | sed "s|$WORK|WORK|" > "$WORK/got"
+grep -c "the drive's" "$WORK/cm/state/kaf-holder.lua" >> "$WORK/got"
+STOPS="1 1"
+expect "custom-mode.sh from /mnt/us/custom: that folder's holder" "lua WORK/cm/state/kaf-holder.lua
+1"
+
 # --- emergency.sh (/mnt/us/custom/titos-autostart.sh, the Oasis' start at boot): tells titos.sh
 # the boot started it. Its paths moved to the test's, its wait cut.
 setup

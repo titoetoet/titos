@@ -20,6 +20,12 @@ STOPPED="$STATE/stopped.list"
 REVERT_PID="$STATE/revert.pid"
 HOLDER_PID="$STATE/holder.pid"
 HOLDER="$BASE/kaf-holder.lua"
+# Chạy từ bản dự phòng trong thư mục Titos (scripts/kindle/, khi /mnt/us/custom bị xoá hoặc /mnt/us
+# stale): holder nằm cạnh script. Không có nó thì nút nguồn không đưa máy vào sleep được.
+SELF_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
+if [ ! -f "$HOLDER" ] && [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/kaf-holder.lua" ]; then
+    HOLDER=$SELF_DIR/kaf-holder.lua
+fi
 LOG="$BASE/custom-mode.log"
 ESCAPE=${CUSTOM_ESCAPE:-/mnt/us/DISABLE_LAUNCHER}
 
