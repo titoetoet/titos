@@ -401,7 +401,7 @@ pub struct Home {
     mode: Mode,
     /// Read when Titos starts (the Settings app restarts it): `None` for the classic layout,
     /// else the cards' layout (`ui::home_layout`), Titos' or a downloaded one.
-    layout: Option<Layout>,
+    layout: LayoutChoice,
     section: Section,
     /// What the Library screen lists: every book, or a list opened from the dashboard.
     library_section: Section,
@@ -537,7 +537,7 @@ impl Home {
             children: Vec::new(),
             base_len: 0,
             mode: Mode::Home,
-            layout: ::ui::home_layout::load(&context.settings.home.layout),
+            layout: LayoutChoice::new(::ui::home_layout::load(&context.settings.home.layout)),
             section: Section::Library,
             library_section: Section::Library,
             tab: Tab::All,
@@ -620,7 +620,18 @@ impl Home {
     fn rebuild(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         let overlays = self.children.split_off(self.base_len.min(self.children.len()));
         self.children.clear();
-        widgets::set_wibu(self.layout.as_ref().is_some_and(|l| l.style == Style::Wibu));
+        // A layout that puts no component on this screen (its rows don't fit, it lists only
+        // drawings the icon pack doesn't have, or room) left Home with its picture and the
+        // bottom bar: the classic layout instead, and a word about it, once. Decided at every
+        // rebuild: turned back to a way it fits, the screen has its layout again.
+        let cards_area = rect![self.rect.min.x, self.rect.min.y + px(STATUS_HEIGHT),
+                               self.rect.max.x, self.rect.max.y - px(NAV_HEIGHT)];
+        widgets::set_wibu(self.layout.chosen.as_ref().is_some_and(|l| l.style == Style::Wibu));
+        if let Some(message) = self.layout.decide(cards_area) {
+            eprintln!("The layout {} shows nothing on this screen: the classic one.", context.settings.home.layout);
+            hub.send(Event::Notify(message)).ok();
+        }
+        widgets::set_wibu(self.layout.get().is_some_and(|l| l.style == Style::Wibu));
 
         // The dashboard has no list: searching happens in the Library screen.
         if self.dashboard_layout() && self.mode == Mode::Home && self.search_visible {
@@ -631,18 +642,6 @@ impl Home {
         let rect = self.rect;
         let status_h = px(STATUS_HEIGHT);
         let search_h = px(136.0);
-
-        // A layout that puts no component on this screen (its rows don't fit, it lists only
-        // drawings the icon pack doesn't have, or room) left Home with its picture and the
-        // bottom bar: the classic layout instead, for this session, and a word about it.
-        let cards_area = rect![rect.min.x, rect.min.y + status_h, rect.max.x, rect.max.y - px(NAV_HEIGHT)];
-        if self.layout.as_ref().is_some_and(|layout| !layout_has_content(layout, cards_area)) {
-            let name = self.layout.take().map(|layout| layout.name).unwrap_or_default();
-            widgets::set_wibu(false);
-            eprintln!("The layout {} ({}) shows nothing on this screen: the classic one.",
-                      name, context.settings.home.layout);
-            hub.send(Event::Notify(format!("The \u{201C}{}\u{201D} layout has nothing to show on this screen: Home uses the classic one.", name.trim()))).ok();
-        }
 
         let mut y = rect.min.y;
         let status_bar = StatusBar::new(rect![rect.min.x, y, rect.max.x, y + status_h], context);
@@ -692,7 +691,7 @@ impl Home {
         let nav = BottomNav::new(rect![rect.min.x, nav_top, rect.max.x, rect.max.y], self.nav_index())
             .with_search(self.mode == Mode::Home && !self.search_visible);
         // Wibu's Home: the icon pack's drawing in the bottom left corner, left of the bar.
-        let nav = if self.shows_dashboard() && self.layout.as_ref().is_some_and(|l| l.corner_art) {
+        let nav = if self.shows_dashboard() && self.layout.get().is_some_and(|l| l.corner_art) {
             nav.with_art(art::CORNER)
         } else {
             nav
@@ -883,7 +882,7 @@ impl Home {
     /// A drawing the icon pack doesn't have is left out, its room to the others.
     fn place_cards(&mut self, area: Rectangle, books: &[&Info], hub: &Hub, context: &Context) {
         // Cloned: the cards are made by `self`.
-        let Some(layout) = self.layout.clone() else { return };
+        let Some(layout) = self.layout.get().cloned() else { return };
         self.children.push(Box::new(backdrop::Backdrop::new(area)) as Box<dyn View>);
         let placed = place_layout(&layout, area);
         // The library card takes the books: made last.
@@ -960,7 +959,7 @@ impl Home {
     }
 
     fn dashboard_layout(&self) -> bool {
-        self.layout.is_some()
+        self.layout.get().is_some()
     }
 
     fn shows_dashboard(&self) -> bool {
@@ -2588,6 +2587,40 @@ fn cover_path(context: &Context, path: &Path) -> PathBuf {
     thumb.with_file_name(format!("{}-cover.png", stem))
 }
 
+/// The layout the settings name, and whether this screen can use it.
+#[derive(Debug)]
+struct LayoutChoice {
+    /// `None`: the classic layout.
+    chosen: Option<Layout>,
+    /// It puts a component on the screen as it is now (`decide`).
+    fits: bool,
+    /// The reader was told it gave way to the classic one.
+    told: bool,
+}
+
+impl LayoutChoice {
+    fn new(chosen: Option<Layout>) -> LayoutChoice {
+        LayoutChoice { chosen, fits: true, told: false }
+    }
+
+    /// The layout in use: the chosen one where it fits, the classic one (`None`) elsewhere.
+    fn get(&self) -> Option<&Layout> {
+        self.chosen.as_ref().filter(|_| self.fits)
+    }
+
+    /// Whether the layout is used in `area` (Home's, as the screen is turned now). What to
+    /// tell the reader, the first time it isn't.
+    fn decide(&mut self, area: Rectangle) -> Option<String> {
+        let layout = self.chosen.as_ref()?;
+        self.fits = layout_has_content(layout, area);
+        if self.fits || self.told {
+            return None;
+        }
+        self.told = true;
+        Some(format!("The \u{201C}{}\u{201D} layout has nothing to show on this screen: Home uses the classic one.", layout.name.trim()))
+    }
+}
+
 /// Where the blocks of `layout` go in `area`, the drawings the icon pack doesn't have left out.
 fn place_layout(layout: &Layout, area: Rectangle) -> Vec<home_layout::Placed<'_>> {
     let metrics = Metrics { px: &|v| px(v), card_inset: widgets::card_inset() };
@@ -3400,6 +3433,25 @@ mod tests {
         drop(chapter_inspect(hub, PathBuf::from("b.epub"), 9, note.clone()));
         assert!(matches!(events.recv_timeout(Duration::from_secs(5)), Ok(Event::Home(Action::ChapterDropped(_, 9)))));
         assert!(!note.exists());
+    }
+
+    #[test]
+    fn a_layout_is_back_where_it_fits() {
+        // Tall enough upright, not on its side.
+        let layout = home_layout::parse("name = \"Tall\"\n[[row]]\nheight = 1200\nmin-height = 1200\nblocks = [{ kind = \"library\" }]\n").unwrap();
+        let (upright, turned) = (rect![0, 60, 1264, 1508], rect![0, 60, 1680, 1092]);
+        let mut choice = LayoutChoice::new(Some(layout));
+        assert!(choice.decide(upright).is_none() && choice.get().is_some());
+        // Turned: the classic layout, said once.
+        assert!(choice.decide(turned).is_some_and(|m| m.contains("Tall")));
+        assert!(choice.get().is_none());
+        // Turned back: its layout again, not the classic one for the rest of the session.
+        assert!(choice.decide(upright).is_none());
+        assert!(choice.get().is_some(), "the layout was dropped for good");
+        assert!(choice.decide(turned).is_none() && choice.get().is_none());
+        // The classic layout has nothing to decide.
+        let mut classic = LayoutChoice::new(None);
+        assert!(classic.decide(turned).is_none() && classic.get().is_none());
     }
 
     #[test]
