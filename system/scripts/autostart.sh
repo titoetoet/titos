@@ -1,11 +1,15 @@
 #! /bin/sh
-# Open Titos when the Kindle starts, or not (Settings → This Kindle → Open at startup; the
-# installer turns it on, nothing asked: docs/titos/INSTALL.md).
+# Open Titos when the Kindle starts, or not (docs/titos/INSTALL.md §2). The installer turns it on,
+# nothing asked, on the Oasis 2 and Oasis 3 only; on the Paperwhite 12 it is asked for: a file
+# named TITOS_AUTOSTART_ON on the Kindle's drive, which titos.sh takes at its next start (and
+# TITOS_AUTOSTART_OFF, on every Kindle).
 #
 #   sh autostart.sh on       Titos opens at boot, once a boot (~20 s after the Amazon UI is up)
 #   sh autostart.sh off      it doesn't: open it from the Library ("Titos") or ;kpm launch titos
 #   sh autostart.sh status   prints on or off (exit status 0 when on)
 #   sh autostart.sh purge    Paperwhite 12: off, and the upstart job taken off the root file system
+# Exit status 3: the root file system had to be written and wasn't, the Kindle being neither on
+# its charger nor charged enough (nothing changed: ask again on the charger).
 #
 # Oasis 2 / Oasis 3: the jailbreak's kmc.conf runs /mnt/us/emergency.sh at framework_ready. That
 # file may hold someone else's lines too, so Titos only owns a marked block in it, which calls
@@ -15,7 +19,9 @@
 # upstart job on the root file system instead (system/upstart/titos.conf). The job is written
 # there once; on and off are then only the flag file /var/local/titos/autostart, which the job
 # reads at boot. The root file system is written again only when the job is missing, or is an
-# older one that doesn't read the flag (always on), and by `purge`. Every such write is checked:
+# older one that doesn't read the flag (always on), and by `purge`. Only on the charger or with
+# the battery at $POWER_MIN % or more: the power going while / is writable is the one thing that
+# must not happen. Every such write is checked:
 # sync, `mntroot ro`, and / read-only again in /proc/mounts, tried again; when it stays writable,
 # a line in info.log, the file rootfs-writable beside it (Settings → This Kindle → About says so) and
 # exit status 1. A root file system left writable, and the Kindle then frozen or powered off hard,
@@ -28,6 +34,10 @@ AUTOSTART=${TITOS_AUTOSTART:-/mnt/us/custom/titos-autostart.sh}
 UPSTART=${TITOS_UPSTART:-/etc/upstart/titos.conf}
 USID=${TITOS_USID:-/proc/usid}
 MOUNTS=${TITOS_MOUNTS:-/proc/mounts}
+# The battery and the charger (Paperwhite 12: bd71827_bat, bd71827_ac).
+POWER=${TITOS_POWER:-/sys/class/power_supply}
+# The battery, in %, from which the root file system may be written without the charger.
+POWER_MIN=30
 # Titos' folder (/var/local/titos): this script is in its scripts/.
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 KIT=$DIR/scripts/kindle
@@ -135,9 +145,33 @@ root_mode() {
 	awk '$2 == "/" { m = $4 } END { split(m, o, ","); print o[1] }' "$MOUNTS" 2> /dev/null
 }
 
+# On the charger, or the battery at $POWER_MIN % or more. A battery that can't be read counts as
+# empty: no write.
+power_ok() {
+	for f in "$POWER"/*/online ; do
+		[ "$(cat "$f" 2> /dev/null)" = 1 ] && return 0
+	done
+	for d in "$POWER"/*bat* ; do
+		case "$(cat "$d/status" 2> /dev/null)" in
+			Charging | Full) return 0 ;;
+		esac
+		b=$(cat "$d/capacity" 2> /dev/null)
+		case "$b" in
+			'' | *[!0-9]*) ;;
+			*) [ "$b" -ge "$POWER_MIN" ] && return 0 ;;
+		esac
+	done
+	return 1
+}
+
 # The root file system is read-only but for these moments. Not a Kindle (no mntroot): nothing to do.
+# 3: not enough power, nothing done.
 rootfs_rw() {
 	command -v mntroot > /dev/null 2>&1 || return 0
+	if ! power_ok ; then
+		note "the root file system isn't written with the battery below $POWER_MIN % and no charger: plug the Kindle in, then ask again"
+		return 3
+	fi
 	[ "$(root_mode)" = rw ] && note "the root file system was writable already (before Titos wrote to it)"
 	mntroot rw > /dev/null 2>&1
 	[ "$(root_mode)" = rw ] && return 0
@@ -169,7 +203,7 @@ rootfs_ro() {
 # The job from the kit, in place: one rootfs write.
 install_job() {
 	[ -f "$KIT/titos.conf" ] || { echo "No $KIT/titos.conf." >&2; return 1; }
-	rootfs_rw || return 1
+	rootfs_rw || return
 	cp "$KIT/titos.conf" "$UPSTART.new" && mv -f "$UPSTART.new" "$UPSTART"
 	ok=$?
 	[ $ok = 0 ] || { rm -f "$UPSTART.new"; note "can't write $UPSTART"; }
@@ -182,7 +216,11 @@ on_upstart() {
 	# On /var/local, before the job: a job reading it starts Titos at the next boot.
 	: > "$FLAG" || { echo "Can't write $FLAG." >&2; return 1; }
 	[ -f "$UPSTART" ] && job_reads_flag && return 0
-	install_job
+	install_job && return 0
+	ok=$?
+	# No job: the flag says nothing, and must not turn it on by itself once there is one.
+	[ -f "$UPSTART" ] || rm -f "$FLAG"
+	return $ok
 }
 
 off_upstart() {
@@ -196,7 +234,7 @@ off_upstart() {
 purge_upstart() {
 	rm -f "$FLAG"
 	[ -f "$UPSTART" ] || return 0
-	rootfs_rw || return 1
+	rootfs_rw || return
 	rm -f "$UPSTART"
 	ok=$?
 	rootfs_ro || ok=1
@@ -206,18 +244,18 @@ purge_upstart() {
 
 case $1 in
 	on)
-		if pw12; then on_upstart; else on_emergency; fi || exit 1
+		if pw12; then on_upstart; else on_emergency; fi || exit
 		sync
 		echo on ;;
 	off)
 		# Both: a block left from before is no use on the Paperwhite either.
 		off_emergency || exit 1
-		if pw12; then off_upstart || exit 1; fi
+		if pw12; then off_upstart || exit; fi
 		sync
 		echo off ;;
 	purge)
 		off_emergency || exit 1
-		if pw12; then purge_upstart || exit 1; fi
+		if pw12; then purge_upstart || exit; fi
 		sync
 		echo off ;;
 	status)

@@ -186,6 +186,40 @@ if [ ! -e "$CUSTOM_MODE" ] && [ -f scripts/kindle-setup.sh ] && [ -d "$KIT" ] &&
 	sh scripts/kindle-setup.sh "$PWD" >> info.log 2>&1
 fi
 
+# Opening at startup, asked for from the Kindle's drive: a file or folder named
+# TITOS_AUTOSTART_ON (or _OFF; both: off) at its top, taken here, at the next start of Titos
+# (scripts/autostart.sh). The way to turn it on on the Paperwhite 12, where the installer leaves
+# it off (it writes the root file system once there, docs/pw12/PORT.md §8), and on any Kindle
+# without going through Settings. The file goes once it's done, also when it failed; it stays
+# only when the Kindle has to be on its charger first (exit status 3), for the next start. How
+# it went: info.log, and "Titos - open at startup" in the Library.
+AUTOSTART_NOTE="/mnt/us/documents/Titos - open at startup.txt"
+autostart_asked() {
+	[ -f scripts/autostart.sh ] || return 0
+	for want in off on ; do
+		case $want in
+			on) asked=/mnt/us/TITOS_AUTOSTART_ON ;;
+			*) asked=/mnt/us/TITOS_AUTOSTART_OFF ;;
+		esac
+		[ -e "$asked" ] || continue
+		sh scripts/autostart.sh $want >> info.log 2>&1
+		status=$?
+		echo "--- $asked: autostart.sh $want, exit status $status $(date)" >> info.log
+		case $status in
+			0) said="Titos opens when the Kindle starts: $want." ;;
+			3) said="Open at startup wasn't changed: plug the Kindle into its charger (or charge it to 30 %), then open Titos again." ;;
+			*) said="Open at startup couldn't be turned $want (details: Settings > System > Logs). Restart the Kindle before trying again." ;;
+		esac
+		{ echo "$said" ; date '+%Y-%m-%d %H:%M' ; } > "$AUTOSTART_NOTE.new" 2> /dev/null && mv -f "$AUTOSTART_NOTE.new" "$AUTOSTART_NOTE"
+		# A file or an empty folder, nothing else.
+		[ $status = 3 ] || rm -f "$asked" 2> /dev/null || rmdir "$asked" 2> /dev/null
+		# One at a time: with both, off, and "on" goes unanswered.
+		[ $want = off ] && { rm -f /mnt/us/TITOS_AUTOSTART_ON 2> /dev/null || rmdir /mnt/us/TITOS_AUTOSTART_ON 2> /dev/null ; }
+		return 0
+	done
+}
+autostart_asked
+
 # An install (deploy or update) cut off while swapping the old items for the new ones (power
 # lost, killed): put the old ones back, so Titos is one whole version, not half of each. Not
 # while a deploy is running (it holds the lock); the lock's fd stays in the subshell.

@@ -41,7 +41,8 @@ installer.sh:
   giải nén vào /var/local/.titos-install, kiểm tra build trong titos/VERSION
   cài từng thư mục bằng kindle-install.sh của chính gói (titos trước, rồi các app)
   post-update.sh → kindle-setup.sh: /mnt/us/custom
-  autostart.sh on (không hỏi; Paperwhite 12: job upstart lần đầu, rootfs ro lại có kiểm tra)
+  Oasis 2 / Oasis 3: autostart.sh on (không hỏi)
+  Paperwhite 12: KHÔNG bật tự mở (không ghi rootfs); ghi "Titos - open at startup.txt" vào Library
   mở titos.sh
 ```
 
@@ -87,8 +88,16 @@ trong `documents/`.
 
 ## 2. Tự mở khi khởi động (`system/scripts/autostart.sh`)
 
-`sh /var/local/titos/scripts/autostart.sh on|off|status|purge`. Gọi từ Settings → This Kindle →
-**Open at startup**, và từ installer (bật, không hỏi).
+`sh /var/local/titos/scripts/autostart.sh on|off|status|purge`. Installer bật nó, không hỏi, **chỉ
+trên Oasis 2 / Oasis 3**. Trên Paperwhite 12 installer không bật (bật là ghi rootfs, xem dưới): Titos
+mở từ Library, và ai muốn tự mở thì tự yêu cầu.
+
+**Yêu cầu từ ổ của Kindle** (mọi máy; `titos.sh` đọc lúc Titos mở lần kế): tạo một file rỗng (hoặc thư
+mục) tên `TITOS_AUTOSTART_ON` ở gốc ổ Kindle (cạnh `documents`), rồi mở Titos từ Library. Tắt:
+`TITOS_AUTOSTART_OFF` (có cả hai: tắt). Xong thì file bị xoá, kết quả ghi vào `info.log` và
+`documents/Titos - open at startup.txt` (installer cũng ghi hướng dẫn vào file đó trên Paperwhite 12).
+File chỉ được giữ lại khi `autostart.sh` thoát với mã 3 (chưa cắm sạc, xem dưới) để lần mở sau thử lại.
+Settings hiện **chưa có công tắc** "Open at startup" trong giao diện (chỉ có hàm `sys::set_autostart`).
 
 - **Oasis 2 / Oasis 3**: `kmc.conf` của jailbreak chạy `/mnt/us/emergency.sh` ở `framework_ready`.
   File đó có thể là của người khác, nên Titos chỉ giữ **một khối có đánh dấu** gọi
@@ -98,11 +107,15 @@ trong `documents/`.
 - **Paperwhite 12**: `/mnt/us` chưa đọc được lúc `framework_ready` (`docs/pw12/PORT.md` §7c), nên
   dùng job upstart `/etc/upstart/titos.conf`. Job được ghi lên rootfs **một lần** (lần `on` đầu
   tiên, hoặc khi job đang có là bản cũ không đọc file cờ); sau đó `on`/`off` chỉ tạo/xoá file cờ
-  `/var/local/titos/autostart`, không đụng rootfs. Mỗi lần ghi rootfs đều kiểm tra: `sync`, `mntroot ro`,
+  `/var/local/titos/autostart`, không đụng rootfs. Chỉ ghi rootfs khi **đang cắm sạc hoặc pin ≥ 30 %**
+  (`power_supply/*/online` = 1, pin `Charging`/`Full`, hoặc `capacity`; không đọc được pin thì coi như
+  không đủ): không đủ thì không làm gì, mã thoát 3. Mỗi lần ghi rootfs đều kiểm tra: `sync`, `mntroot ro`,
   rồi xem `/proc/mounts` đã `ro` chưa, thử lại 5 lần; vẫn `rw` thì ghi `info.log`, để file
   `/var/local/titos/rootfs-writable` (Settings → This Kindle → About báo "System partition: Writable")
   và thoát với mã 1. `purge` gỡ hẳn job khỏi rootfs. Lý do: `docs/pw12/PORT.md` §8.
-- Lối thoát vẫn như cũ: có `/mnt/us/DISABLE_LAUNCHER` thì không tự mở.
+- Lối thoát vẫn như cũ: có `/mnt/us/DISABLE_LAUNCHER` thì không tự mở. Job của Paperwhite chờ
+  `/mnt/us` tới 3 phút; hết 3 phút mà vẫn không đọc được (stale) thì **không mở Titos** (không thấy
+  được `DISABLE_LAUNCHER` thì không được coi là không có).
 
 ## 3. Các file
 
@@ -118,7 +131,7 @@ trong `documents/`.
 | `system/scripts/autostart.sh` | bật/tắt tự mở khi khởi động |
 | `system/scripts/kindle-setup.sh` | những gì Titos cần trên `/mnt/us`, từ `scripts/kindle/` của bản phát hành |
 | `apps/home/dist.sh` | thêm `scripts/kindle/`: custom-mode.sh, kaf-holder.lua, progress, titos-autostart.sh, launcher, titos.conf |
-| `apps/settings`: `sys::autostart`, `set_autostart`, `take_welcome` | công tắc; câu hỏi lần đầu chỉ khi có `titos/.welcome` (installer không còn ghi) |
+| `apps/settings`: `sys::autostart`, `set_autostart`, `take_welcome` | hàm bật/tắt (chưa có công tắc trong giao diện); `titos/.welcome` của installer cũ thì bật |
 | `tools/test-installer.sh` | test trên host (`mise run installer:test`) |
 
 `kindle-setup.sh` chạy sau **mỗi** deploy và cập nhật (`post-update.sh`), nên `custom-mode.sh` và màn

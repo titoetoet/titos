@@ -112,6 +112,17 @@ TITOS_QUIET=1 sh "$INSTALLER" install > /dev/null 2>&1
 kill -CONT $SERVER
 check "Installed already: left as it is" '[ -f "$K/local/titos/mark" ] && ! [ -e "$K/us/documents/Titos install - error.txt" ]'
 
+# Paperwhite 12: installed, but nothing written on the root file system (no upstart job, mntroot
+# never run), no flag; how to turn opening at startup on is in the Library.
+kindle G003460000000000
+mkdir -p "$K/bin"
+printf '#! /bin/sh\necho "$@" >> "%s"\n' "$K/mntroot.log" > "$K/bin/mntroot"
+chmod +x "$K/bin/mntroot"
+PATH=$K/bin:$PATH sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Paperwhite 12: Titos installed" '[ -x "$K/local/titos/titos" ] && ! [ -e "$K/us/documents/Titos install - error.txt" ]'
+check "Paperwhite 12: the root file system untouched, not opened at startup" '! [ -e "$K/mntroot.log" ] && ! [ -e "$K/upstart-titos.conf" ] && ! [ -e "$K/local/titos/autostart" ] && ! [ -e "$K/us/emergency.sh" ] && ! sh "$K/local/titos/scripts/autostart.sh" status > /dev/null'
+check "Paperwhite 12: how to turn it on, in the Library" 'grep -q TITOS_AUTOSTART_ON "$K/us/documents/Titos - open at startup.txt"'
+
 kindle G000LP0000000000
 sh "$INSTALLER" install > /dev/null 2>&1 || true
 check "Oasis 2: its package (missing here) not found, nothing installed" '! [ -e "$K/local/titos" ] && grep -q "stopped" "$K/us/documents/Titos install - error.txt"'
@@ -205,6 +216,34 @@ cat > "$WORK/bin/mntroot" <<- 'EOF2'
 EOF2
 chmod +x "$WORK/bin/mntroot"
 export TITOS_MOUNTS=$K/mounts
+# The battery and the charger: $1 %, $2 the charger (1: plugged in).
+power() {
+	mkdir -p "$K/power/bd71827_bat" "$K/power/bd71827_ac"
+	echo "$1" > "$K/power/bd71827_bat/capacity"
+	echo Discharging > "$K/power/bd71827_bat/status"
+	echo "$2" > "$K/power/bd71827_ac/online"
+}
+export TITOS_POWER=$K/power
+echo "/dev/root / ext3 ro,relatime 0 0" > "$TITOS_MOUNTS"
+# Not on the charger and the battery low, or unreadable: the root file system isn't written.
+power 29 0
+status=0
+PATH=$WORK/bin:$PATH sh "$AS" on > /dev/null 2>&1 || status=$?
+check "Paperwhite 12, battery 29 %, no charger: exit status 3, nothing written, no flag" '[ $status = 3 ] && ! [ -e "$K/upstart-titos.conf" ] && ! [ -e "$FLAG" ] && grep -q " ro," "$TITOS_MOUNTS" && ! sh "$AS" status > /dev/null'
+rm -rf "$K/power"
+status=0
+PATH=$WORK/bin:$PATH sh "$AS" on > /dev/null 2>&1 || status=$?
+check "Paperwhite 12, battery unreadable: exit status 3, nothing written" '[ $status = 3 ] && ! [ -e "$K/upstart-titos.conf" ] && ! [ -e "$FLAG" ]'
+power 5 1
+PATH=$WORK/bin:$PATH sh "$AS" on > /dev/null 2>&1
+check "Paperwhite 12, battery 5 % on the charger: job installed" '[ -f "$K/upstart-titos.conf" ] && [ -f "$FLAG" ] && grep -q " ro," "$TITOS_MOUNTS"'
+power 5 0
+status=0
+PATH=$WORK/bin:$PATH sh "$AS" purge > /dev/null 2>&1 || status=$?
+check "Paperwhite 12, purge with the battery low: exit status 3, the job stays, off all the same" '[ $status = 3 ] && [ -f "$K/upstart-titos.conf" ] && ! [ -e "$FLAG" ] && ! sh "$AS" status > /dev/null'
+power 30 0
+PATH=$WORK/bin:$PATH sh "$AS" purge > /dev/null 2>&1
+check "Paperwhite 12, battery 30 %: purge takes the job away" '! [ -e "$K/upstart-titos.conf" ]'
 echo "/dev/root / ext3 ro,relatime 0 0" > "$TITOS_MOUNTS"
 PATH=$WORK/bin:$PATH sh "$AS" on > /dev/null 2>&1
 check "Paperwhite 12, mntroot: job installed, / read-only again" '[ -f "$K/upstart-titos.conf" ] && grep -q " ro," "$TITOS_MOUNTS" && ! [ -e "$K/local/titos/rootfs-writable" ]'
@@ -225,7 +264,7 @@ for serial in B0133H5000000000 90533W0000000000; do
 	PATH=$WORK/bin:$PATH MNTROOT_STUCK=1 sh "$AS" purge > /dev/null 2>&1
 	check "Old serial $serial: purge, emergency.sh only" '! [ -e "$K/us/emergency.sh" ] && grep -q " ro," "$TITOS_MOUNTS"'
 done
-unset TITOS_MOUNTS
+unset TITOS_MOUNTS TITOS_POWER
 echo G000WP0000000000 > "$K/usid"
 
 # ------------------------------------------------------------------ one list of Kindles

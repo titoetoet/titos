@@ -33,6 +33,9 @@ DOWNLOADS=$US/.titos-install
 STAGE=$LOCAL/.titos-install
 LOG=$US/titos-install.log
 ERROR_TXT="$US/documents/Titos install - error.txt"
+# Paperwhite 12: how to have Titos open at startup (titos.sh writes there how it went).
+STARTUP_NAME="Titos - open at startup"
+STARTUP_TXT="$US/documents/$STARTUP_NAME.txt"
 HANDOFF=${TITOS_HANDOFF_FILE:-/tmp/titos_handoff.json}
 LOCK=$STATE/titos-installer.lock
 FBINK=$US/libkh/bin/fbink
@@ -294,13 +297,38 @@ install() {
 	rm -f "$ERROR_TXT"
 	sync
 
-	# Titos opens at startup: always, nothing to ask.
-	# Paperwhite 12: the first time, the upstart job on the root file system (checked: read-only
-	# again afterwards, or said here and in Settings > This Kindle > About).
-	if [ -f "$TITOS/scripts/autostart.sh" ] && ! sh "$TITOS/scripts/autostart.sh" on >> "$LOG" 2>&1; then
-		say "Titos won't open at startup (details: titos-install.log)."
-		[ -e "$TITOS/rootfs-writable" ] && say "The system partition stayed writable: restart the Kindle."
-	fi
+	# Opening at startup. Oasis 2, Oasis 3: on, nothing to ask (a block in /mnt/us/emergency.sh).
+	# Paperwhite 12: not turned on here. There it takes a job written on the root file system,
+	# and a Paperwhite whose root file system is damaged can't be recovered (docs/pw12/PORT.md
+	# §8): only when asked for, with TITOS_AUTOSTART_ON on the drive (titos.sh), said in the
+	# Library. Titos opens from the Library.
+	model=
+	# shellcheck disable=SC1091
+	[ -f "$TITOS/scripts/kindle-model.sh" ] && model=$(. "$TITOS/scripts/kindle-model.sh" && kindle_model "$USID")
+	case $model in
+		koa2 | koa3)
+			if [ -f "$TITOS/scripts/autostart.sh" ] && ! sh "$TITOS/scripts/autostart.sh" on >> "$LOG" 2>&1; then
+				say "Titos won't open at startup (details: titos-install.log)."
+			fi ;;
+		*)
+			log "Open at startup left off (${model:-unknown model}): the root file system isn't written unasked."
+			say "To open Titos: \"Titos\" in the Library."
+			say "At startup: see \"$STARTUP_NAME\" there."
+			{
+				echo "Titos on the Kindle Paperwhite"
+				echo
+				echo "Titos is installed. Open it with \"Titos\" in the Library, or by typing ;kpm launch titos in the search bar."
+				echo
+				echo "It doesn't open by itself when the Kindle starts. To have it do so:"
+				echo "1. Plug the Kindle into its charger, or have its battery at 30 % or more."
+				echo "2. Connect it to a computer and make an empty file (or folder) named TITOS_AUTOSTART_ON at the top of the Kindle's drive, beside \"documents\"."
+				echo "3. Open Titos from the Library. The file goes once it's done, and this page says how it went."
+				echo
+				echo "This writes one small file on the Kindle's system partition, once. A Paperwhite whose system partition gets damaged can't be repaired, which is why Titos doesn't do it without being asked."
+				echo
+				echo "To turn it off again: the same with a file named TITOS_AUTOSTART_OFF. A file named DISABLE_LAUNCHER there keeps Titos from starting at all."
+			} > "$STARTUP_TXT.new" 2> /dev/null && mv -f "$STARTUP_TXT.new" "$STARTUP_TXT" ;;
+	esac
 	say "Titos $VERSION is installed. Opening it…"
 	log "Installed Titos $VERSION build $BUILD."
 	open_titos

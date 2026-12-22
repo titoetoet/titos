@@ -1068,4 +1068,114 @@ kit-custom-mode off
 reboot
 flag written"
 
+# --- Opening at startup asked for from the drive (TITOS_AUTOSTART_ON / _OFF at the top of /mnt/us):
+# the way to turn it on on the Paperwhite 12, where the installer leaves it off.
+
+NOTE="/mnt/us/documents/Titos - open at startup.txt"
+setup
+fake "$WORK/t/scripts/autostart.sh" autostart
+: > /mnt/us/TITOS_AUTOSTART_ON
+run
+[ -e /mnt/us/TITOS_AUTOSTART_ON ] || echo "file gone" >> "$WORK/got"
+grep -q "starts: on" "$NOTE" && echo "said" >> "$WORK/got"
+expect "TITOS_AUTOSTART_ON on the drive: autostart.sh on, the file gone, said in the Library" "autostart on
+titos
+custom-mode off
+file gone
+said"
+
+# A folder does as well (some MTP clients can't make an empty file); with both, off.
+setup
+fake "$WORK/t/scripts/autostart.sh" autostart
+mkdir /mnt/us/TITOS_AUTOSTART_ON /mnt/us/TITOS_AUTOSTART_OFF
+run
+[ -e /mnt/us/TITOS_AUTOSTART_ON ] || [ -e /mnt/us/TITOS_AUTOSTART_OFF ] || echo "both gone" >> "$WORK/got"
+grep -q "starts: off" "$NOTE" && echo "said" >> "$WORK/got"
+expect "TITOS_AUTOSTART_ON and _OFF (folders): off, both gone" "autostart off
+titos
+custom-mode off
+both gone
+said"
+
+# Not on the charger (autostart.sh's exit status 3): the file stays for the next start.
+setup
+fake "$WORK/t/scripts/autostart.sh" autostart
+: > /mnt/us/TITOS_AUTOSTART_ON
+step autostart.1 <<- 'EOF'
+	exit 3
+EOF
+run
+[ -e /mnt/us/TITOS_AUTOSTART_ON ] && echo "file kept" >> "$WORK/got"
+grep -q "charger" "$NOTE" && echo "said" >> "$WORK/got"
+expect "TITOS_AUTOSTART_ON, no charger: nothing changed, the file kept, Titos starts" "autostart on
+titos
+custom-mode off
+file kept
+said"
+
+# It failed otherwise (the root file system): not tried again at every start.
+setup
+fake "$WORK/t/scripts/autostart.sh" autostart
+: > /mnt/us/TITOS_AUTOSTART_ON
+step autostart.1 <<- 'EOF'
+	exit 1
+EOF
+run
+[ -e /mnt/us/TITOS_AUTOSTART_ON ] || echo "file gone" >> "$WORK/got"
+grep -q "couldn't be turned on" "$NOTE" && echo "said" >> "$WORK/got"
+expect "TITOS_AUTOSTART_ON, autostart.sh fails: the file gone, said, Titos starts" "autostart on
+titos
+custom-mode off
+file gone
+said"
+
+# Nothing asked: autostart.sh isn't run.
+setup
+fake "$WORK/t/scripts/autostart.sh" autostart
+run
+expect "No TITOS_AUTOSTART_* file: autostart.sh not run" "titos
+custom-mode off"
+
+# --- The Paperwhite 12's upstart job (system/upstart/titos.conf): what it runs at framework_ready,
+# with its paths moved to the test's and its waits shortened (/mnt/us is the test's tmpfs).
+
+boot_job() {
+	VARTMP=$(mktemp -d "$WORK/vartmp.XXXXXX")
+	printf '#! /bin/sh\necho "titos.sh started" >> "%s"\n' "$LOG" > "$WORK/t/titos.sh"
+	# The script the job hands to sh: the lines between its two quotes.
+	sed -n "/setsid sh -c '/,/^	' >/p" "$ROOT/system/upstart/titos.conf" | sed -e '1d' -e '$d' \
+		-e "s|/var/local/titos|$WORK/t|g" -e "s|/var/tmp|$VARTMP|g" \
+		-e 's/-lt 90/-lt 2/' -e 's/sleep 20/sleep 0/' -e 's/sleep 2$/sleep 1/' > "$WORK/job.sh"
+	grep -q 'exec sh' "$WORK/job.sh" || echo "job not read" >> "$LOG"
+	timeout 30 sh "$WORK/job.sh" > /dev/null 2>&1 || true
+	echo "job ended" >> "$LOG"
+	sed 's/ *$//' "$LOG" > "$WORK/got"
+	STOPS="1 1"
+}
+
+setup
+: > "$WORK/t/autostart"
+boot_job
+expect "upstart job: /mnt/us readable, the flag there: Titos started" "titos.sh started
+job ended"
+
+setup
+boot_job
+expect "upstart job: no flag (Open at startup off): nothing" "job ended"
+
+setup
+: > "$WORK/t/autostart"
+: > /mnt/us/DISABLE_LAUNCHER
+boot_job
+expect "upstart job: DISABLE_LAUNCHER: nothing" "job ended"
+
+# /mnt/us never readable (stale for longer than the wait): DISABLE_LAUNCHER can't be seen, so
+# Titos isn't started (it was: the check read "no such file").
+setup
+: > "$WORK/t/autostart"
+find /mnt/us -mindepth 1 -delete
+boot_job
+[ -e "$VARTMP/titos-autostarted" ] && echo "boot mark left" >> "$WORK/got"
+expect "upstart job: /mnt/us never readable: Titos not started" "job ended"
+
 exit $FAILED
