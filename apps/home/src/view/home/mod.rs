@@ -3316,6 +3316,29 @@ mod tests {
     }
 
     #[test]
+    fn the_library_card_keeps_the_librarys_order_under_every_filter() {
+        use crate::metadata::ReaderInfo;
+        // Forty books; far down the list, a favorite, then one that's read and a favorite.
+        let mut library: Vec<Info> = (0..40).map(|n| Info {
+            file: crate::metadata::FileInfo { path: PathBuf::from(format!("{:02}.epub", n)), .. Default::default() },
+            .. Default::default()
+        }).collect();
+        library[20].favorite = true;
+        library[30].favorite = true;
+        library[30].reader = Some(ReaderInfo::default());
+        library[35].reader = Some(ReaderInfo::default());
+        let books: Vec<&Info> = library.iter().collect();
+        let shown = LibraryCard::candidates(&books);
+        let under = |tab: Tab| shown.iter().filter(|i| tab.keeps(i))
+            .map(|i| i.file.path.to_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!(under(Tab::Favorites), ["20.epub", "30.epub"]);
+        assert_eq!(under(Tab::Reading), ["30.epub", "35.epub"]);
+        assert_eq!(under(Tab::All)[..15], (0..15).map(|n| format!("{:02}.epub", n)).collect::<Vec<_>>()[..]);
+        // Each filter's first books are all there, and nothing else.
+        assert_eq!(shown.len(), 18);
+    }
+
+    #[test]
     fn folders_count_their_books_however_deep() {
         let files = ["a.epub", "sf/dune.epub", "sf/herbert/children.epub", "sf-old/x.epub",
                      "poetry/kieu.epub"].map(Path::new);

@@ -647,17 +647,17 @@ impl LibraryCard {
         self
     }
 
-    /// The books the card can show, whatever the filter: those `covers` are needed for.
+    /// The books the card can show, whatever the filter (those `covers` are needed for), in
+    /// the library's order: the first ones each filter keeps. The card filters this list
+    /// (`shown`), so the order is the library's under every filter.
     pub fn candidates<'a>(books: &[&'a Info]) -> Vec<&'a Info> {
-        let mut out: Vec<&Info> = Vec::new();
+        let mut picked = vec![false; books.len()];
         for tab in CARD_FILTERS {
-            for info in books.iter().copied().filter(|i| tab.keeps(i)).take(LIBRARY_BOOKS * LIBRARY_ROWS) {
-                if !out.iter().any(|o| o.file.path == info.file.path) {
-                    out.push(info);
-                }
+            for (index, _) in books.iter().enumerate().filter(|(_, i)| tab.keeps(i)).take(LIBRARY_BOOKS * LIBRARY_ROWS) {
+                picked[index] = true;
             }
         }
-        out
+        books.iter().zip(picked).filter(|(_, picked)| *picked).map(|(info, _)| *info).collect()
     }
 
     /// The filter shown: the one of the library grid, when the card has it.
