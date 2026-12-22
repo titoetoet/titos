@@ -63,7 +63,10 @@ run = [
 [tasks."titos:gate"]
 description = "Mọi kiểm tra phải qua trước khi phát hành: lint, test của Titos, các app, titos.sh, installer, script phát hành, và titos:smoke"
 # titos:test đã gồm tools/test-titos-sh.sh (vòng lặp, cập nhật, rollback của system/titos.sh).
-depends = ["lint", "titos:test", "apps:test", "installer:test", "release:test", "titos:smoke"]
+depends = ["lint", "titos:test", "apps:test", "installer:test", "release:test"]
+# titos:smoke sau cùng, một mình: nó đo thời gian giữa các lần chạm (chạm hai lần vào hình), và đã
+# hỏng một lần khi chạy song song với các bản build test (2026-12-22).
+run = "mise run titos:smoke"
 
 [tasks."rescue:emulator"]
 description = "Chạy màn hình cứu hộ của Titos (titos-rescue) trên PC (SDL2); RESCUE_CABLE=1: có cáp USB"
