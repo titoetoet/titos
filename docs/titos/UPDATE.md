@@ -250,6 +250,14 @@ thi, symlink).
   `kindle-install.sh`), xóa `.update-pending`, ghi `/tmp/titos_update_result` = `rolled-back <ver>`,
   `exec sh ./titos.sh`. Titos cũ đọc cờ đó và báo "Bản 0.4.0 lỗi, đã quay lại 0.3.9", và **bỏ qua
   build đó** khi kiểm tra cập nhật (lưu `skip_build`).
+- (2026-12-22) Không chỉ crash nhanh: mỗi lần mở bản chưa xác nhận được đếm **trước khi mở** trong
+  `.update-starts` (`SỐ VERSION`, nằm trên `/var/local` nên còn sau khi tắt nguồn). Lần mở không tới
+  được khung hình đầu vì crash, vì treo (`titos.sh` tự `kill -9` sau `CONFIRM_WAIT` = 180 s nếu
+  `.update-pending` vẫn còn), hay vì người dùng giữ nút nguồn, đều tính; tới lần thứ 2 thì trả bản cũ,
+  kể cả ngay lúc `titos.sh` khởi động sau khi máy bật lại. Lần mở mà Titos tự thoát (USB drive, app,
+  "Stale file handle" của Paperwhite) không tính. Bản đã xác nhận mà vẫn crash: màn hình cứu hộ sau
+  3 lần chạy liên tiếp crash trong vòng 120 s kể từ lúc mở (trước đây "3 lần trong 60 s", nên bản
+  crash 25 s sau mỗi lần mở không bao giờ tới màn hình cứu hộ).
 - Không có `.prev` ⇒ đường cũ: rescue screen. Thêm vào rescue một lựa chọn *Previous version* khi
   `.prev` tồn tại (cho cả trường hợp bản mới chạy nhưng có lỗi người dùng thấy được). Settings cũng
   có nút này.

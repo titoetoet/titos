@@ -349,6 +349,49 @@ usb-ssh cable
 rescue
 custom-mode off"
 
+	# A Titos that crashes 25 s after each start: three of them take more than a minute, and
+	# "3 crashes within 60 s" never came. Runs in a row that crashed soon after their start
+	# (the fake clock: seconds since boot, moved by each run).
+	setup
+	echo 1000 > "$WORK/clock"
+	export TITOS_UPTIME=$WORK/clock
+	for i in 1 2 3 ; do step "titos.$i" <<- 'EOF'
+		echo $(($(cat "$TITOS_UPTIME") + 25)) > "$TITOS_UPTIME"
+		exit 1
+	EOF
+	done
+	step rescue.1 <<- 'EOF'
+		exit 13
+	EOF
+	run
+	expect "3 runs in a row crash 25 s after their start: rescue" "titos
+titos
+titos
+rescue
+custom-mode off"
+
+	# A run that lasted (10 minutes) between them: the count begins again.
+	setup
+	echo 1000 > "$WORK/clock"
+	for i in 1 2 4 5 ; do step "titos.$i" <<- 'EOF'
+		echo $(($(cat "$TITOS_UPTIME") + 25)) > "$TITOS_UPTIME"
+		exit 1
+	EOF
+	done
+	step titos.3 <<- 'EOF'
+		echo $(($(cat "$TITOS_UPTIME") + 600)) > "$TITOS_UPTIME"
+		exit 1
+	EOF
+	run
+	unset TITOS_UPTIME
+	expect "2 short runs crash, a long one, 2 short ones: no rescue" "titos
+titos
+titos
+titos
+titos
+titos
+custom-mode off"
+
 	setup
 	rm "$WORK/t/titos-rescue"
 	for i in 1 2 3 ; do step "titos.$i" <<- 'EOF'
@@ -494,6 +537,118 @@ expect "broken update: still the old Titos" "titos
 titos
 result update-failed
 version 0.1.0 1 old
+custom-mode off"
+
+# A new Titos that hangs before its home screen (it never quits, never removes .update-pending):
+# killed after TITOS_CONFIRM_WAIT seconds, twice, then the previous version.
+setup
+package
+update_step
+for i in 1 2 ; do step "newtito.$i" <<- 'EOF'
+	exec sleep 30
+EOF
+done
+step titos.2 <<- 'EOF'
+	echo "result $(cat /tmp/titos_update_result)" >> "$LOG"
+	echo "version $(cat VERSION)" >> "$LOG"
+	[ -e .prev ] || [ -e .update-pending ] || [ -e .update-starts ] || echo "no .prev, no .update-pending, no .update-starts" >> "$LOG"
+EOF
+export TITOS_CONFIRM_WAIT=2
+run
+unset TITOS_CONFIRM_WAIT
+STOPS_WANT="3 3"
+expect "update hangs before its home screen: killed twice, the previous version" "titos
+newtito
+newtito
+titos
+result rolled-back 0.2.0 2 new
+version 0.1.0 1 old
+no .prev, no .update-pending, no .update-starts
+custom-mode off"
+
+# The same hang, ended by the user (power held: everything dies), twice: the count is on
+# /var/local, so the third start puts the previous version back without trying. (The loop's lock
+# left in /tmp is a dead pid's: taken over, as after a kill.)
+setup
+package
+update_step
+for i in 1 2 ; do step "newtito.$i" <<- 'EOF'
+	echo "power cycle" >> "$LOG"
+	kill -9 "$(cat /tmp/titos-loop.lock/pid)" $$
+EOF
+done
+step titos.2 <<- 'EOF'
+	echo "version $(cat VERSION)" >> "$LOG"
+	[ -e .prev ] || [ -e .update-pending ] || [ -e .update-starts ] || echo "no .prev, no .update-pending, no .update-starts" >> "$LOG"
+EOF
+run
+run
+run
+STOPS_WANT="3 3"
+expect "update hangs, power cycled twice: the previous version at the third start" "titos
+newtito
+power cycle
+newtito
+power cycle
+titos
+version 0.1.0 1 old
+no .prev, no .update-pending, no .update-starts
+custom-mode off"
+
+# One start cut off, then the update works: confirmed, the count gone, no rollback.
+setup
+package
+update_step
+step newtito.1 <<- 'EOF'
+	echo "power cycle" >> "$LOG"
+	kill -9 "$(cat /tmp/titos-loop.lock/pid)" $$
+EOF
+step newtito.2 <<- 'EOF'
+	echo "starts $(cat .update-starts)" >> "$LOG"
+	rm -f .update-pending
+	echo notes > /tmp/titos_app
+EOF
+step newtito.3 <<- 'EOF'
+	[ -e .update-starts ] || echo "no .update-starts" >> "$LOG"
+	[ -e .prev/.items ] && echo "still the update" >> "$LOG"
+EOF
+run
+run
+STOPS_WANT="2 2"
+expect "update: one start cut off, the next confirmed: kept" "titos
+newtito
+power cycle
+newtito
+starts 2 0.2.0 2 new
+notes
+newtito
+no .update-starts
+still the update
+custom-mode off"
+
+# Not confirmed, but no failed start: Titos quit for /mnt/us (the USB drive) before its home
+# screen, then crashed once. One failed start, not two: no rollback yet.
+setup
+package
+update_step
+step newtito.1 <<- 'EOF'
+	touch /tmp/titos_userstore
+EOF
+step newtito.2 <<- 'EOF'
+	exit 1
+EOF
+step newtito.3 <<- 'EOF'
+	echo "starts $(cat .update-starts)" >> "$LOG"
+	rm -f .update-pending
+EOF
+run
+STOPS_WANT="2 2"
+expect "update: a start that quit for the USB drive isn't a failed one" "titos
+newtito
+usb-ssh wait
+newtito
+newtito
+starts 2 0.2.0 2 new
 custom-mode off"
 
 # --- Updates of the whole system: titos/ and the apps' folders (deploy/titos-release.sh).

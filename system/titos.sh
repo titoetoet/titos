@@ -21,10 +21,13 @@
 #                                new one (docs/titos/UPDATE.md §5)
 #   /tmp/titos_rollback           put back the version the last update replaced (.prev)
 #   (Audiobooks playing in the background is stopped first, but after a deploy)
-#   a crash (exit status not 0)  start Titos again; the 3rd crash within 60 s: the rescue screen
-#                                (titos-rescue: Retry, Settings, USB drive, Previous version, Amazon
-#                                UI, the log); the 2nd of a new update not yet confirmed
-#                                (.update-pending): the previous version (.prev), automatically
+#   a crash (exit status not 0)  start Titos again; the 3rd run in a row that crashed within
+#                                $CRASH_SHORT s of its start: the rescue screen (titos-rescue: Retry,
+#                                Settings, USB drive, Previous version, Amazon UI, the log)
+#   a new update (.update-pending, until Titos has drawn its first frame): its starts that crashed,
+#                                hung (killed here after $CONFIRM_WAIT s) or were cut off (power
+#                                cycled) are counted in .update-starts, across reboots; at the 2nd:
+#                                the previous version (.prev), automatically
 #   anything else (menu "Amazon UI")  bring the Amazon UI back (`custom-mode off`)
 # The Amazon UI is always the way out: without titos-rescue, or when it fails, it comes back as
 # before; so it does when /mnt/us/DISABLE_LAUNCHER appears.
@@ -367,12 +370,81 @@ kill_orphans
 # The power watcher (scripts/power-watch.sh), also until this loop ends.
 [ -f scripts/power-watch.sh ] && setsid sh scripts/power-watch.sh > /dev/null 2>&1 < /dev/null &
 
-# Crashes: Titos again, up to CRASH_MAX within CRASH_WINDOW seconds; then the rescue screen
-# (titos-rescue), whose exit status is the choice (apps/rescue/src/app.rs, Choice::code).
+# Crashes: Titos again; the CRASH_MAX-th run in a row that crashed less than CRASH_SHORT seconds
+# after it started: the rescue screen (titos-rescue), whose exit status is the choice
+# (apps/rescue/src/app.rs, Choice::code). Runs in a row, not crashes within a minute: a Titos
+# that crashed 25 s after each start was started again for ever (three of them take more than 60 s).
 CRASH_MAX=3
-CRASH_WINDOW=60
-CRASHES=
+CRASH_SHORT=120
+SHORT_RUNS=0
 STALE=0
+# A new update, not confirmed yet (.update-pending: Titos removes it once it has drawn its first
+# frame, update::confirm_started). Its starts that didn't get there are counted in .update-starts
+# ("COUNT VERSION", on /var/local: a power cycle keeps it); at the UPDATE_TRIES-th, the previous
+# version is put back. A start that hangs is killed after CONFIRM_WAIT seconds, and counts.
+UPDATE_TRIES=2
+CONFIRM_WAIT=${TITOS_CONFIRM_WAIT:-180}
+UPDATE_STARTS=.update-starts
+PENDING_RUN=
+STARTS=0
+
+# Seconds since boot (for how long a run lasted: the clock may jump when Wi-Fi sets it).
+uptime_s() {
+	u=$(cut -d . -f 1 "${TITOS_UPTIME:-/proc/uptime}" 2> /dev/null)
+	case "$u" in
+		''|*[!0-9]*) u=$(date +%s) ;;
+	esac
+	echo "$u"
+}
+
+# The starts of the update now pending that didn't get to its first frame (0: none, or the count
+# is another update's).
+update_starts() {
+	n=0
+	if [ -f "$UPDATE_STARTS" ] && read -r n of < "$UPDATE_STARTS" ; then
+		[ "$of" = "$(head -n 1 .update-pending 2> /dev/null)" ] || n=0
+	fi
+	case "$n" in
+		''|*[!0-9]*) n=0 ;;
+	esac
+	echo "$n"
+}
+
+# This run wasn't a failed start of the update (Titos quit on purpose, /mnt/us was away): not
+# counted.
+forgive_start() {
+	[ -n "$PENDING_RUN" ] && [ -f .update-pending ] && echo "$STARTS $(head -n 1 .update-pending)" > "$UPDATE_STARTS"
+	PENDING_RUN=
+}
+
+# Titos, until it quits; its exit status in STATUS. A new update not confirmed yet: watched, and
+# killed when it still hasn't drawn its first frame after CONFIRM_WAIT seconds (a hang: the
+# screen would stay as it is for ever, and nothing would put the previous version back).
+run_titos() {
+	if [ -z "$PENDING_RUN" ] ; then
+		LIBC_FATAL_STDERR_=1 ./titos >> info.log 2>&1
+		STATUS=$?
+		return
+	fi
+	LIBC_FATAL_STDERR_=1 ./titos >> info.log 2>&1 &
+	TITOS_PID=$!
+	(
+		i=0
+		while [ $i -lt "$CONFIRM_WAIT" ] && [ -f .update-pending ] && kill -0 "$TITOS_PID" 2> /dev/null ; do
+			sleep 1
+			i=$((i + 1))
+		done
+		if [ -f .update-pending ] && kill -0 "$TITOS_PID" 2> /dev/null ; then
+			echo "--- the update didn't draw its home screen in $CONFIRM_WAIT s: killed $(date)" >> info.log
+			kill -9 "$TITOS_PID" 2> /dev/null
+		fi
+	) > /dev/null 2>&1 &
+	WATCHDOG=$!
+	wait "$TITOS_PID"
+	STATUS=$?
+	kill "$WATCHDOG" 2> /dev/null
+	wait "$WATCHDOG" 2> /dev/null
+}
 RESCUE_RETRY=10
 RESCUE_SETTINGS=11
 RESCUE_DRIVE=12
@@ -427,6 +499,7 @@ install_update() {
 		[ -f scripts/kindle-dedupe.sh ] && setsid sh scripts/kindle-dedupe.sh > /dev/null 2>&1 < /dev/null &
 		# Not confirmed until the new Titos has drawn its home screen (it removes this file).
 		cp VERSION .update-pending 2> /dev/null || echo unknown > .update-pending
+		rm -f "$UPDATE_STARTS"
 		echo "--- update installed: $(cat VERSION 2> /dev/null)" >> info.log
 		result updated
 		restart_script
@@ -530,10 +603,29 @@ while : ; do
 	# powerd's automatic brightness (flAuto) isn't saved nor restored here: Titos leaves
 	# it on, and only the user turns it off (Quick Panel, or a light level set by hand).
 
+	# A new update not confirmed yet: this start is counted before it begins (a hang ended by a
+	# power cycle never comes back here). Too many already: the previous version instead.
+	PENDING_RUN=
+	if [ -f .update-pending ] ; then
+		STARTS=$(update_starts)
+		if [ "$STARTS" -ge $UPDATE_TRIES ] && [ -f .prev/.items ] ; then
+			echo "--- the update didn't start $STARTS times: the previous version" >> info.log
+			# Comes back only when it couldn't: Titos as it is, then.
+			roll_back
+		fi
+		echo "$((STARTS + 1)) $(head -n 1 .update-pending)" > "$UPDATE_STARTS"
+		sync
+		PENDING_RUN=1
+	else
+		rm -f "$UPDATE_STARTS"
+	fi
+
 	echo "--- start $(date)" >> info.log
-	LIBC_FATAL_STDERR_=1 ./titos >> info.log 2>&1
-	STATUS=$?
+	STARTED=$(uptime_s)
+	run_titos
+	RAN=$(($(uptime_s) - STARTED))
 	echo "--- exit $STATUS $(date)" >> info.log
+	[ -f .update-pending ] || rm -f "$UPDATE_STARTS"
 
 	kill_orphans
 	sync
@@ -544,6 +636,8 @@ while : ; do
 	# reboot, power off or "Amazon UI" into a restart of Titos.
 	if [ -e /tmp/titos_userstore ] ; then
 		rm -f /tmp/titos_userstore
+		forgive_start
+		SHORT_RUNS=0
 		wait_userstore
 		continue
 	fi
@@ -553,11 +647,14 @@ while : ; do
 	[ "$STATUS" != 0 ] && rm -f "$HANDOFF"
 
 	if [ -e /tmp/titos_app ] || [ -e "$HANDOFF" ] || [ -e /tmp/titos_update ] || [ -e /tmp/titos_rollback ] ; then
+		forgive_start
+		SHORT_RUNS=0
 		continue
 	fi
 
 	# Quit on purpose: menu "Amazon UI" (status 0), reboot, power off, a deploy.
 	if [ "$STATUS" = 0 ] || [ -e /tmp/reboot ] || [ -e /tmp/power_off ] || [ -e /tmp/titos_deploy ] ; then
+		forgive_start
 		break
 	fi
 
@@ -569,6 +666,7 @@ while : ; do
 		STALE=$((STALE + 1))
 		if [ "$STALE" -le 60 ] ; then
 			echo "--- /mnt/us stale ($STALE): waiting" >> info.log
+			forgive_start
 			sleep 5
 			continue
 		fi
@@ -578,27 +676,25 @@ while : ; do
 
 	# A crash (an error, a panic, a signal). The escape file still gets the Amazon UI back.
 	[ -e "$ESCAPE" ] && break
-	NOW=$(date +%s)
-	RECENT=$NOW
-	for t in $CRASHES ; do
-		[ $((NOW - t)) -lt $CRASH_WINDOW ] && RECENT="$RECENT $t"
-	done
-	CRASHES=$RECENT
-	# shellcheck disable=SC2086
-	set -- $CRASHES
-	# A new update that never got to its home screen, crashing again: the version before it.
-	if [ -f .update-pending ] && [ $# -ge 2 ] && [ -f .prev/.items ] ; then
-		echo "--- crash $# within ${CRASH_WINDOW} s of a new update: the previous version" >> info.log
+	# A new update that never got to its home screen, failing again: the version before it.
+	if [ -n "$PENDING_RUN" ] && [ -f .update-pending ] && [ $((STARTS + 1)) -ge $UPDATE_TRIES ] && [ -f .prev/.items ] ; then
+		echo "--- start $((STARTS + 1)) of a new update failed: the previous version" >> info.log
 		roll_back
 	fi
-	if [ $# -lt $CRASH_MAX ] ; then
-		echo "--- crash $# within ${CRASH_WINDOW} s: Titos again" >> info.log
+	# A run that lasted is no crash at start: the count begins again.
+	if [ "$RAN" -lt $CRASH_SHORT ] ; then
+		SHORT_RUNS=$((SHORT_RUNS + 1))
+	else
+		SHORT_RUNS=0
+	fi
+	if [ $SHORT_RUNS -lt $CRASH_MAX ] ; then
+		echo "--- crash after $RAN s ($SHORT_RUNS in a row within $CRASH_SHORT s of the start): Titos again" >> info.log
 		sleep 1
 		continue
 	fi
-	echo "--- crash $# within ${CRASH_WINDOW} s: rescue screen" >> info.log
+	echo "--- crash after $RAN s ($SHORT_RUNS in a row within $CRASH_SHORT s of the start): rescue screen" >> info.log
 	if rescue ; then
-		CRASHES=
+		SHORT_RUNS=0
 		continue
 	fi
 	break

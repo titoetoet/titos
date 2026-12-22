@@ -96,6 +96,7 @@ for d in $APPS; do
 done
 # Not confirmed until the new Titos has drawn its home screen (it removes this file): written
 # before the mark goes, so there's no moment where neither is there.
+rm -f "$TITOS/.update-starts"
 cp "$TITOS/VERSION" "$TITOS/.update-pending" 2> /dev/null || echo unknown > "$TITOS/.update-pending"
 sync
 rm -f "$MARK"
