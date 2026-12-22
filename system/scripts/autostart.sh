@@ -213,9 +213,11 @@ rootfs_ro() {
 # Stopped (TERM, HUP, INT: the shell that started this closed, a deploy, Titos quitting) between
 # `mntroot rw` and `mntroot ro`: read-only again before going, not left writable. Set before
 # `mntroot rw` (a signal during it is taken once it returns); rootfs_ro does no harm when / is
-# read-only still.
+# read-only still. No job in the end: no flag either (on_upstart writes it first, and its own
+# clean-up doesn't run when the trap exits): left there, the next install of the job would find
+# opening at startup on already, unasked.
 guard_rootfs() {
-	trap 'note "stopped by a signal while the root file system was writable"; rm -f "$UPSTART.new"; rootfs_ro; exit 1' TERM HUP INT
+	trap 'note "stopped by a signal while the root file system was writable"; rm -f "$UPSTART.new"; rootfs_ro; [ -f "$UPSTART" ] || rm -f "$FLAG"; exit 1' TERM HUP INT
 }
 unguard_rootfs() {
 	trap - TERM HUP INT

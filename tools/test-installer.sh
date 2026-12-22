@@ -353,7 +353,7 @@ for sig in TERM HUP INT; do
 	rm -f "$K/upstart-titos.conf" "$FLAG"
 	status=0
 	PATH=$WORK/bin:$PATH MNTROOT_KILL=$sig sh "$AS" on > /dev/null 2>&1 || status=$?
-	check "Paperwhite 12, $sig while / is writable (on): read-only again, exit status 1, no half job" '[ $status = 1 ] && grep -q " ro," "$TITOS_MOUNTS" && ! [ -e "$K/upstart-titos.conf.new" ] && ! [ -e "$K/var/local/titos/rootfs-writable" ] && grep -q "stopped by a signal" "$K/var/local/titos/info.log"'
+	check "Paperwhite 12, $sig while / is writable (on): read-only again, exit status 1, no half job, no flag" '[ $status = 1 ] && grep -q " ro," "$TITOS_MOUNTS" && ! [ -e "$K/upstart-titos.conf.new" ] && ! [ -e "$K/upstart-titos.conf" ] && ! [ -e "$FLAG" ] && ! [ -e "$K/var/local/titos/rootfs-writable" ] && grep -q "stopped by a signal" "$K/var/local/titos/info.log"'
 done
 PATH=$WORK/bin:$PATH sh "$AS" on > /dev/null 2>&1
 status=0
