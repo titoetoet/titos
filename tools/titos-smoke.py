@@ -369,8 +369,13 @@ def main():
     print("Pictures…")
     # From the first page, wherever the book was left.
     to_picture = "button backward; wait 1; button backward; wait 1; button forward; wait 1; button forward; wait 1"
-    log = run(run_dir, "; ".join([open_book, to_picture, "tap %d %d" % PICTURE, "wait 1", "shot i1.png",
-                                  "tap %d %d" % PICTURE, "wait 1", "dtap %d %d" % PICTURE, "wait 1", "shot i2.png"]))
+    # The picture is decoded on a thread, with nothing on the screen to wait for: on a loaded
+    # machine it came after the screenshot. Longer waits then, before it's called a failure.
+    for wait in (1, 5, 15):
+        log = run(run_dir, "; ".join([open_book, to_picture, "tap %d %d" % PICTURE, "wait 1", "shot i1.png",
+                                      "tap %d %d" % PICTURE, "wait 1", "dtap %d %d" % PICTURE, "wait %d" % wait, "shot i2.png"]))
+        if "Picture: double tap" not in log or dark_share(read_png(shot("i2.png")), PICTURE_BELOW) > 0.5:
+            break
     i1, i2 = read_png(shot("i1.png")), read_png(shot("i2.png"))
     check(dark_share(i1, (0, 0, 1264, 60)) > 0.01 and dark_share(i1, PICTURE_BELOW) < 0.01,
           "a tap on a picture shows the bars, not the picture alone")
