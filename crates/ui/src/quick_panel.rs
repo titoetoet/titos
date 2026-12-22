@@ -319,7 +319,7 @@ impl QuickPanel {
     /// known. Returns what to draw again; nothing once the light was set from the panel.
     pub fn set_light(&mut self, levels: LightLevels, auto: Option<bool>) -> Vec<Rectangle> {
         let mut rects = Vec::new();
-        if self.light_touched || self.active_slider.is_some() {
+        if !self.takes_light() {
             return rects;
         }
         let fresh = [percent_to_level(levels.intensity), percent_to_level(levels.warmth)];
@@ -336,6 +336,12 @@ impl QuickPanel {
             rects.push(self.tiles_area());
         }
         rects
+    }
+
+    /// Whether a read of the light started when the panel opened still says what the light
+    /// is: not once the sliders or the switch were touched (it is older than the touch).
+    pub fn takes_light(&self) -> bool {
+        !(self.light_touched || self.active_slider.is_some())
     }
 
     fn sliders_count(&self) -> usize {
@@ -1091,6 +1097,11 @@ impl View for QuickPanelView {
             Event::WakeUp => {
                 let Some(fresh) = self.light.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
                 self.light = None;
+                // Older than a touch on the sliders: neither the rows nor the last known
+                // levels take it (they'd go back to what the light was before the touch).
+                if !self.panel.takes_light() {
+                    return false;
+                }
                 let (levels, auto) = fresh;
                 context.frontlight.sync(levels, auto);
                 for rect in self.panel.set_light(levels, auto) {
@@ -1217,8 +1228,11 @@ mod tests {
         // A step by hand: what the device said before it doesn't count any more.
         let mut light = LightLevels { intensity: 50.0, warmth: 0.0 };
         let mut p = panel(false);
+        assert!(p.takes_light());
         let (minus, _) = p.step_buttons(0);
         p.gesture(&GestureEvent::Tap(minus.center()), &mut light);
+        // (Nor for the frontlight's last known levels: the view asks before `sync`.)
+        assert!(!p.takes_light());
         let level = p.levels()[0];
         assert!(p.set_light(LightLevels { intensity: 100.0, warmth: 0.0 }, None).is_empty());
         assert_eq!(p.levels()[0], level);
