@@ -28,6 +28,10 @@ gh, trong Environment `release`: bấm Approve **sau** khi build và test xong).
   `tools/test-titos-sh.sh`), `apps:test`, `installer:test`, `release:test` (các script ở mục này, không
   cần mạng hay khóa thật), `titos:smoke`. `dist.sh` và `app-dist.sh` còn chạy `sh -n` mọi script sẽ lên
   máy (`deploy/check-scripts.sh`).
+- **`target/` của chính checkout này**: các script build/đóng gói (`deploy/target.sh`: `build.sh`,
+  `dist.sh`, `app-dist.sh`, `titos-package.sh`) lấy binary từ `<repo>/target` và từ chối khi
+  `CARGO_TARGET_DIR` (hay `CARGO_BUILD_TARGET_DIR`) được đặt, hoặc khi `target` là symlink: cargo sẽ
+  build ở chỗ khác và gói nhận binary cũ, hoặc binary của một worktree khác. Bỏ biến đó / xóa link.
 - **Đồ tải về** (thư viện dựng sẵn của Plato, nguồn FreeType/HarfBuzz/MuPDF, bộ cài mise, minisign) có
   sha256 ghi trong script dùng nó, kiểm tra cả khi lấy từ cache (`deploy/fetch.sh`). Action ghim theo
   commit, công cụ trong `mise.toml` theo phiên bản đầy đủ.

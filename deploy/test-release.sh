@@ -11,7 +11,8 @@ FAILED=0
 M=$(cd "$ROOT" && mise which minisign 2> /dev/null) && PATH=$(dirname "$M"):$PATH
 # Nothing of the caller's settings (mise.toml points at the real key and repository).
 unset TITOS_RELEASE_DIRTY TITOS_RELEASE_OUT TITOS_RELEASE_DIST TITOS_RELEASE_APPS TITOS_RELEASE_CHANNEL \
-	TITOS_RELEASE_NOTES TITOS_PUBLISHED_MANIFEST TITOS_PUBLISH_FIRST TITOS_SIGN_KEY TITOS_SIGN_PUB KINDLE_TARGET
+	TITOS_RELEASE_NOTES TITOS_PUBLISHED_MANIFEST TITOS_PUBLISH_FIRST TITOS_SIGN_KEY TITOS_SIGN_PUB KINDLE_TARGET \
+	CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
 export TITOS_RELEASE_DEST=github:example/none
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
@@ -132,6 +133,8 @@ fi
 
 # As much of the tree as they read: one app, and dist/ folders whose binaries are an ELF header.
 mkdir -p system/applications apps/notes/contrib apps/multicall/src
+mkdir -p apps/home
+cp "$ROOT/apps/home/dist.sh" "$ROOT/apps/home/build.sh" apps/home/
 cp "$ROOT/system/kpm-app.sh" system/
 cp "$ROOT/system/applications/notes.sh" system/applications/
 cp "$ROOT/apps/notes/contrib/app.conf" "$ROOT/apps/notes/contrib/titos-app.sh" apps/notes/contrib/
@@ -172,6 +175,22 @@ expect "dist/ of another commit: refused" 1 "not from HEAD" deploy/titos-package
 dist 1700 hard "$(git rev-parse --short HEAD)-dirty"
 expect "dist/ with uncommitted changes: refused" 1 "uncommitted changes" deploy/titos-package.sh
 dist 1700 hard
+# The binaries come from <repo>/target (deploy/target.sh): a build that goes elsewhere, or a
+# target/ shared with another checkout, is refused before anything is built or packaged.
+for s in deploy/titos-package.sh apps/home/dist.sh apps/home/build.sh "deploy/app-dist.sh notes"; do
+	# shellcheck disable=SC2086 # the script and its argument
+	expect "CARGO_TARGET_DIR set: ${s#*/} refuses" 1 "CARGO_TARGET_DIR is set ($WORK/elsewhere)" env CARGO_TARGET_DIR="$WORK/elsewhere" $s
+	# shellcheck disable=SC2086
+	expect "CARGO_BUILD_TARGET_DIR set: ${s#*/} refuses" 1 "CARGO_TARGET_DIR is set" env CARGO_BUILD_TARGET_DIR="$WORK/elsewhere" $s
+done
+mkdir "$WORK/elsewhere"
+ln -s "$WORK/elsewhere" target
+for s in deploy/titos-package.sh apps/home/dist.sh apps/home/build.sh "deploy/app-dist.sh notes"; do
+	# shellcheck disable=SC2086
+	expect "target/ is a link: ${s#*/} refuses" 1 "target is a link (to $WORK/elsewhere)" $s
+done
+expect "… nothing built into it, nothing packaged" 0 "" sh -c '[ -z "$(ls -A "$1")" ] && ! [ -e "$2" ]' - "$WORK/elsewhere" "$O"
+rm target
 expect "package, without a key" 0 "Packaged Titos 0.1.0 build 1700" deploy/titos-package.sh
 expect "… not signed, no manifest" 0 "" sh -c '[ -f "$1.tar.gz" ] && [ -f "$1.json" ] && ! [ -e "$1.tar.gz.minisig" ] && ! [ -e "${1%/*}/latest.json" ]' - "$O/$A"
 expect "… not published either" 1 "Missing the" deploy/titos-publish.sh
