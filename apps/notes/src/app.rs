@@ -23,7 +23,7 @@ use crate::editor::{EditKind, Editor};
 use ui::kbd::{Enter, Kbd, Mode, Out};
 use crate::rich::{self, Kind, Look, Size};
 use crate::markdown::{self, BlockKind, SpanStyle};
-use crate::store::{self, Folder, Note, Store};
+use crate::store::{self, Folder, Note, Rescue, Store};
 use crate::ui::*;
 use ui::widgets::{self, Dialog, DialogHit, Header, HeaderHit, HeaderItem, Menu, MenuHit, MenuItem, Place};
 use ui::picker::{DateTimePicker, PickerHit};
@@ -94,6 +94,8 @@ enum Filter {
 enum ConfirmKind {
     Trash,
     DeleteForever,
+    // The last of `rescues`: opened in the editor.
+    Restore,
 }
 
 // Indices are into the notes of the current tab's folder.
@@ -157,6 +159,7 @@ fn confirm(path: PathBuf, title: &str, kind: ConfirmKind) -> Confirm {
     let (question, verb) = match kind {
         ConfirmKind::Trash => ("Move to the trash?", "Move"),
         ConfirmKind::DeleteForever => ("Delete forever?", "Delete"),
+        ConfirmKind::Restore => ("Restore an unsaved note?", "Restore"),
     };
     Dialog::new(question, format!("“{}”", title), verb, (path, kind))
 }
@@ -246,6 +249,9 @@ struct EditState {
     saved: Option<String>,
     // The title and save state the header shows: it's redrawn when they change.
     header_key: String,
+    // The copy written elsewhere of these changes, while they can't be saved: it goes once
+    // they are.
+    rescue: Option<Rescue>,
 }
 
 enum Screen {
@@ -271,6 +277,13 @@ pub struct NotesApp {
     rect: Rectangle,
     children: Vec<Box<dyn View>>,
     store: Store,
+    hub: Hub,
+    // Whether the last save failed: said once, not at every minute's autosave.
+    save_failed: bool,
+    // Where the changes go when they can't be saved, and those found there at the start, to
+    // offer one after the other (from the last).
+    rescue_dirs: Vec<PathBuf>,
+    rescues: Vec<Rescue>,
     active: Vec<Note>,
     trashed: Vec<Note>,
     screen: Screen,
@@ -330,7 +343,8 @@ fn typing_timer(hub: Hub) -> std::sync::mpsc::Sender<std::time::Instant> {
 }
 
 impl NotesApp {
-    pub fn new(store: Store, context: &mut Context) -> NotesApp {
+    /// `rescue_dirs`: where a note that can't be saved goes, and is looked for now.
+    pub fn new(store: Store, rescue_dirs: Vec<PathBuf>, hub: &Hub, context: &mut Context) -> NotesApp {
         let rect = context.fb.rect();
         let telex = fs::read_to_string(PREFS_PATH).map(|s| !s.contains("telex=off")).unwrap_or(true);
         let mut app = NotesApp {
@@ -338,6 +352,10 @@ impl NotesApp {
             rect,
             children: Vec::new(),
             store,
+            hub: hub.clone(),
+            save_failed: false,
+            rescues: Rescue::list(&rescue_dirs),
+            rescue_dirs,
             active: Vec::new(),
             trashed: Vec::new(),
             screen: Screen::List(ListState { query: None }),
@@ -360,7 +378,46 @@ impl NotesApp {
             history_drawn: std::cell::Cell::new((false, false)),
         };
         app.reload_notes();
+        app.offer_rescue();
         app
+    }
+
+    fn notify(&self, msg: impl Into<String>) {
+        self.hub.send(Event::Notify(msg.into())).ok();
+    }
+
+    /// On the list: asks whether to restore the next note that couldn't be saved last time.
+    fn offer_rescue(&mut self) {
+        let Some(rescue) = self.rescues.last() else { return };
+        match self.store.load(&rescue.path) {
+            Ok(text) => {
+                let title = store::title_of(&text).unwrap_or_else(|| "Untitled".to_string());
+                self.confirm = Some(confirm(rescue.path.clone(), &title, ConfirmKind::Restore));
+            },
+            Err(e) => {
+                eprintln!("{:#}", e);
+                self.rescues.pop();
+            },
+        }
+    }
+
+    /// Opens the rescued note `rescue` in the editor, not saved yet: the copy goes with the
+    /// first save, and is still there if that fails too.
+    fn restore(&mut self, rescue: Rescue, rq: &mut RenderQueue, context: &mut Context) {
+        let text = match self.store.load(&rescue.path) {
+            Ok(text) => text,
+            Err(e) => {
+                self.notify(format!("Can't restore the note: {:#}.", e));
+                return self.open_list(rq);
+            },
+        };
+        self.edit_text(rescue.target(), text, rq, context);
+        if let Screen::Edit(es) = &mut self.screen {
+            es.editor.dirty = true;
+            es.rescue = Some(rescue);
+            es.header_key = edit_status(es);
+        }
+        self.save_or_notify();
     }
 
     fn pad(&self) -> i32 {
@@ -691,6 +748,7 @@ impl NotesApp {
         } else {
             self.page = self.page.min(self.grid_pages().len() - 1);
         }
+        self.offer_rescue();
         self.screen_refresh(rq);
     }
 
@@ -727,6 +785,14 @@ impl NotesApp {
             (None, Filter::Label(l)) if self.tab == Tab::All => format!("\n\n#{}", l),
             _ => text,
         };
+        self.edit_text(path, text, rq, context);
+    }
+
+    /// The editor, on `text` (of the note at `path`, or of a new one).
+    fn edit_text(&mut self, path: Option<PathBuf>, text: String, rq: &mut RenderQueue, context: &mut Context) {
+        self.popup = None;
+        // A rescued note is offered again on the list.
+        self.confirm = None;
         let mut editor = Editor::new(text, self.telex);
         if path.is_none() {
             editor.cursor = 0;
@@ -742,6 +808,7 @@ impl NotesApp {
             cursor_x: 0,
             saved,
             header_key: String::new(),
+            rescue: None,
         });
         self.typed = None;
         self.show_keyboard(context);
@@ -775,20 +842,49 @@ impl NotesApp {
         self.open_editor(Some(path), &mut RenderQueue::new(), context);
     }
 
-    /// Saves the note being edited, if it changed. Returns its path.
-    pub fn save(&mut self) -> Option<PathBuf> {
-        self.try_save().unwrap_or_else(|e| {
-            eprintln!("Can't save the note: {:#}.", e);
-            match &self.screen {
-                Screen::Edit(es) => es.path.clone(),
-                _ => None,
-            }
-        })
+    /// Saves the note being edited, if it changed, saying so when it can't be: once, not at
+    /// every autosave while it keeps failing. Whether nothing is left unsaved.
+    fn save_or_notify(&mut self) -> bool {
+        let was_failing = self.save_failed;
+        match self.try_save() {
+            Ok(_) => true,
+            Err(e) => {
+                eprintln!("Can't save the note: {:#}.", e);
+                if !was_failing {
+                    self.notify(format!("Can't save the note: {}. It's still here.", e));
+                }
+                false
+            },
+        }
+    }
+
+    /// Saves before Notes may go (quitting, sleeping). When that fails, the changes are
+    /// written where there's room, for the next start to offer them.
+    fn save_or_rescue(&mut self) {
+        if self.save_or_notify() {
+            return;
+        }
+        let Screen::Edit(es) = &mut self.screen else { return };
+        match Rescue::write(&self.rescue_dirs, es.path.as_deref(), &es.editor.text) {
+            Ok(rescue) => {
+                eprintln!("The changes are in {}.", rescue.path.display());
+                if let Some(old) = es.rescue.replace(rescue) {
+                    old.remove();
+                }
+            },
+            Err(e) => eprintln!("Can't keep a copy of the note either: {:#}.", e),
+        }
     }
 
     /// Saves the note being edited, if it changed: its path, or why it couldn't be saved (the
     /// changes are still in the editor).
     fn try_save(&mut self) -> Result<Option<PathBuf>, ui::anyhow::Error> {
+        let result = self.write_edited();
+        self.save_failed = result.is_err();
+        result
+    }
+
+    fn write_edited(&mut self) -> Result<Option<PathBuf>, ui::anyhow::Error> {
         if let Screen::Edit(es) = &mut self.screen {
             if !es.editor.dirty {
                 return Ok(es.path.clone());
@@ -799,6 +895,9 @@ impl NotesApp {
             let path = self.store.save(es.path.as_deref(), &es.editor.text)?;
             es.path = Some(path);
             es.editor.dirty = false;
+            if let Some(rescue) = es.rescue.take() {
+                rescue.remove();
+            }
             es.saved = Some(ui::chrono::Local::now().format("%H:%M").to_string());
             self.stale = true;
             return Ok(es.path.clone());
@@ -976,10 +1075,22 @@ impl NotesApp {
         match action {
             Action::Confirm(yes) => {
                 if let Some((path, kind)) = self.confirm.take().map(|c| c.action) {
+                    if kind == ConfirmKind::Restore {
+                        // Not now: the copy stays, offered again at the next start.
+                        let rescue = self.rescues.pop();
+                        return match rescue.filter(|_| yes) {
+                            Some(rescue) => self.restore(rescue, rq, context),
+                            None => {
+                                self.offer_rescue();
+                                self.full_refresh(rq);
+                            },
+                        };
+                    }
                     if yes {
                         let result = match kind {
                             ConfirmKind::Trash => self.store.move_to(&path, Folder::Trash).map(|_| ()),
                             ConfirmKind::DeleteForever => self.store.delete_forever(&path),
+                            ConfirmKind::Restore => Ok(()),
                         };
                         // A note in the trash reminds of nothing. Not again when it's deleted for
                         // good: its name may be a newer note's by then (`notes:<file name>`),
@@ -2544,8 +2655,12 @@ impl View for NotesApp {
                 true
             },
             Event::Back => {
-                if self.popup.take().is_some() || self.confirm.take().is_some() || self.picker.take().is_some() {
+                if self.popup.take().is_some() || self.picker.take().is_some() {
                     self.full_refresh(rq);
+                    return true;
+                }
+                if self.confirm.is_some() {
+                    self.do_action(Action::Confirm(false), hub, rq, context);
                     return true;
                 }
                 match self.screen {
@@ -2558,7 +2673,7 @@ impl View for NotesApp {
             },
             // Autosave every minute, and before sleeping.
             Event::ClockTick | Event::Suspend => {
-                self.save();
+                self.save_or_notify();
                 rq.add(RenderData::no_wait(self.id, self.regions().status, UpdateMode::Gui));
                 self.refresh_header(rq);
                 false
@@ -2683,13 +2798,13 @@ impl ui::app::App for NotesApp {
     }
 
     fn on_quit(&mut self) {
-        self.save();
+        self.save_or_rescue();
     }
 
     // Saved as when quitting; the menus closed, and the lines typed last no longer in the
     // fast black and white waveform: the redraw on waking is the whole screen in grays.
     fn on_sleep(&mut self) {
-        self.save();
+        self.save_or_rescue();
         self.popup = None;
         self.last_key = None;
         self.typed = None;
@@ -2705,6 +2820,18 @@ fn open_calendar() -> Calendar {
 /// Where the notes live: `$NOTES_DIR`, or `default`.
 pub fn notes_dir(default: &str) -> PathBuf {
     std::env::var_os("NOTES_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(default).to_path_buf())
+}
+
+/// Where a note goes that can't be saved in the notes' folder: `$NOTES_RESCUE`; on the Kindle
+/// the big partition, or the memory when that's with the PC; else a folder here.
+pub fn rescue_dirs() -> Vec<PathBuf> {
+    if let Some(dir) = std::env::var_os("NOTES_RESCUE") {
+        return vec![PathBuf::from(dir)];
+    }
+    if Path::new("/mnt/us").is_dir() {
+        return vec![PathBuf::from("/mnt/us/notes-rescue"), PathBuf::from("/tmp/notes-rescue")];
+    }
+    vec![PathBuf::from("notes-rescue")]
 }
 
 // NOTES_TRACE: time the parts of a render.
@@ -2840,4 +2967,165 @@ fn card_height(note: &Note, width: i32) -> i32 {
     }).sum::<usize>().min(CARD_LINES);
     let h = CARD_PAD + title * 1.07 + 16.0 + lines as f32 * body * 1.362 + CARD_FOOT;
     px(h.max(CARD_MIN_H))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc::{channel, Receiver};
+    use ui::app::App;
+    use ui::battery::FakeBattery;
+    use ui::framebuffer::Pixmap;
+
+    /// The app on a folder of its own, headless.
+    struct Bench {
+        dir: PathBuf,
+        app: NotesApp,
+        context: Context,
+        hub: Hub,
+        rx: Receiver<Event>,
+    }
+
+    impl Bench {
+        fn new(name: &str) -> Bench {
+            let dir = std::env::temp_dir().join(format!("titos-notes-app-{}-{}", name, std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Bench::open(dir)
+        }
+
+        /// Notes started (again) on `dir`.
+        fn open(dir: PathBuf) -> Bench {
+            static ASSETS: std::sync::Once = std::sync::Once::new();
+            ASSETS.call_once(|| {
+                std::env::set_var("TITOS_CALENDAR", std::env::temp_dir().join("titos-notes-app-no-calendar.json"));
+                std::env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets")).unwrap();
+            });
+            let (w, h) = CURRENT_DEVICE.dims;
+            let mut context = ui::app::build_context(Box::new(Pixmap::new(w, h, 1)), Box::new(FakeBattery::new())).unwrap();
+            let (hub, rx) = channel();
+            let app = NotesApp::new(Store::new(dir.join("data")).unwrap(), vec![dir.join("rescue")], &hub, &mut context);
+            Bench { dir, app, context, hub, rx }
+        }
+
+        fn act(&mut self, action: Action) {
+            self.app.do_action(action, &self.hub, &mut RenderQueue::new(), &mut self.context);
+        }
+
+        fn event(&mut self, evt: Event) {
+            let mut bus = std::collections::VecDeque::new();
+            self.app.handle_event(&evt, &self.hub, &mut bus, &mut RenderQueue::new(), &mut self.context);
+        }
+
+        fn write(&mut self, text: &str) {
+            let Screen::Edit(es) = &mut self.app.screen else { panic!("not in the editor") };
+            es.editor.edit(EditKind::Other, |e| e.insert_str(text));
+        }
+
+        /// The notes' folder takes no new file (as when the partition is full), or does again.
+        fn full(&self, full: bool) {
+            fs::set_permissions(self.dir.join("data"), fs::Permissions::from_mode(if full { 0o555 } else { 0o755 })).ok();
+        }
+
+        fn messages(&self) -> Vec<String> {
+            self.rx.try_iter().filter_map(|e| match e { Event::Notify(msg) => Some(msg), _ => None }).collect()
+        }
+
+        fn rescued(&self) -> usize {
+            Rescue::list(&[self.dir.join("rescue")]).len()
+        }
+
+        fn note(&self, name: &str) -> String {
+            fs::read_to_string(self.dir.join("data").join(name)).unwrap_or_default()
+        }
+    }
+
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            self.full(false);
+        }
+    }
+
+    fn clean(b: Bench) {
+        b.full(false);
+        fs::remove_dir_all(&b.dir).unwrap();
+    }
+
+    #[test]
+    fn autosave_says_once_that_it_fails() {
+        let mut b = Bench::new("autosave");
+        b.act(Action::New);
+        b.write("One");
+        b.full(true);
+        b.event(Event::ClockTick);
+        assert_eq!(b.messages().len(), 1);
+        b.event(Event::ClockTick);
+        assert!(b.messages().is_empty());
+        b.full(false);
+        b.event(Event::ClockTick);
+        assert_eq!(b.note("one.md"), "One");
+        // Failing again: another streak, said again.
+        b.write(" more");
+        b.full(true);
+        b.event(Event::ClockTick);
+        assert_eq!(b.messages().len(), 1);
+        assert_eq!(b.rescued(), 0);
+        clean(b);
+    }
+
+    #[test]
+    fn a_sleep_that_cant_save_keeps_a_copy_until_it_can() {
+        let mut b = Bench::new("sleep");
+        b.act(Action::New);
+        b.write("One");
+        b.full(true);
+        b.app.on_sleep();
+        b.write(" more");
+        b.app.on_sleep();
+        assert_eq!(b.messages().len(), 1);
+        assert_eq!(b.rescued(), 1, "the last copy only");
+        b.full(false);
+        b.event(Event::ClockTick);
+        assert_eq!(b.note("one-more.md"), "One more");
+        assert_eq!(b.rescued(), 0);
+        clean(b);
+    }
+
+    #[test]
+    fn a_note_not_saved_at_quit_is_offered_at_the_next_start() {
+        let mut b = Bench::new("quit");
+        fs::write(b.dir.join("data/one.md"), "One").unwrap();
+        b.app.open_file(&b.dir.join("data/one.md"), &mut b.context);
+        b.write(" more");
+        b.full(true);
+        b.app.on_quit();
+        assert_eq!(b.rescued(), 1);
+        assert_eq!(b.note("one.md"), "One");
+
+        // Not now: asked again at the next start.
+        let mut b = Bench::open(b.dir.clone());
+        assert!(b.app.confirm.is_some());
+        b.event(Event::Back);
+        assert!(b.app.confirm.is_none());
+        b.app.open_list(&mut RenderQueue::new());
+        assert!(b.app.confirm.is_none());
+        assert_eq!(b.rescued(), 1);
+
+        // Still full: restored in the editor, the copy kept.
+        b.full(true);
+        let mut b = Bench::open(b.dir.clone());
+        b.full(true);
+        b.act(Action::Confirm(true));
+        assert!(matches!(&b.app.screen, Screen::Edit(es) if es.editor.text == "One more" && es.editor.dirty));
+        assert_eq!((b.messages().len(), b.rescued()), (1, 1));
+        b.full(false);
+        b.act(Action::Done);
+        assert!(matches!(b.app.screen, Screen::View(_)));
+        assert_eq!(b.note("one.md"), "One more");
+        assert_eq!(b.rescued(), 0);
+        let b = Bench::open(b.dir.clone());
+        assert!(b.app.confirm.is_none());
+        clean(b);
+    }
 }
