@@ -951,6 +951,34 @@ impl Library {
     }
 }
 
+/// What to tell the reader when the book `info` (in the library at `home`, or anywhere with an
+/// absolute path) was tapped and couldn't be opened.
+pub fn cant_open_message(home: &Path, info: &Info) -> String {
+    let path = &info.file.path;
+    let title = if info.title.trim().is_empty() {
+        path.file_stem().or_else(|| path.file_name())
+            .map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+    } else {
+        info.title.trim().to_string()
+    };
+    if home.join(path).is_file() {
+        format!("Can't open {}: the file is damaged.", title)
+    } else {
+        format!("Can't open {}: the file is missing.", title)
+    }
+}
+
+/// What the reading statistics need of a reading state (`reading_stats::start`: how far the
+/// book was), without its highlights and notes.
+pub fn progress_stub(reader: &ReaderInfo) -> ReaderInfo {
+    ReaderInfo {
+        finished: reader.finished,
+        current_page: reader.current_page,
+        pages_count: reader.pages_count,
+        .. Default::default()
+    }
+}
+
 /// The book a file of the reading states or thumbnail previews folders belongs to:
 /// `<fp>.json`, `<fp>.png`, Titos' cover `<fp>-cover.png`, or one being written
 /// (`<fp>-cover.png.part`).
@@ -965,8 +993,8 @@ fn owner_fp(path: &Path) -> Option<Fp> {
 mod tests {
     use std::fs;
     use std::path::Path;
-    use super::{owner_fp, Library};
-    use crate::metadata::ReaderInfo;
+    use super::{owner_fp, cant_open_message, progress_stub, Library};
+    use crate::metadata::{Info, ReaderInfo};
     use crate::settings::{ImportSettings, LibraryMode};
 
     fn import_settings() -> ImportSettings {
@@ -1013,6 +1041,33 @@ mod tests {
         assert_eq!(books.len(), 1);
         assert!(books[0].reader.as_ref().is_some_and(|r| r.bookmarks.contains(&42)));
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_book_that_cant_be_opened_is_named() {
+        let home = std::env::temp_dir().join(format!("titos-library-cant-open-{}", std::process::id()));
+        fs::remove_dir_all(&home).ok();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("broken.epub"), "not a zip").unwrap();
+        let mut info = Info::default();
+        info.file.path = "broken.epub".into();
+        assert_eq!(cant_open_message(&home, &info), "Can't open broken: the file is damaged.");
+        info.title = "Dế Mèn".to_string();
+        assert_eq!(cant_open_message(&home, &info), "Can't open Dế Mèn: the file is damaged.");
+        info.file.path = "gone.epub".into();
+        assert_eq!(cant_open_message(&home, &info), "Can't open Dế Mèn: the file is missing.");
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn the_progress_stub_keeps_where_the_book_was() {
+        let mut reader = ReaderInfo::default();
+        reader.current_page = 120;
+        reader.pages_count = 480;
+        reader.bookmarks.insert(7);
+        let stub = progress_stub(&reader);
+        assert_eq!((stub.current_page, stub.pages_count, stub.finished), (120, 480, false));
+        assert!(stub.bookmarks.is_empty());
     }
 
     #[test]

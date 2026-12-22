@@ -748,10 +748,15 @@ pub fn run() -> Result<(), Error> {
                     context.fb.set_dithered(false);
                 }
                 let path = info.file.path.clone();
-                home::reading_stats::start(&path, info.reader.as_ref());
+                // Kept for after the open: what to say if it fails, and where the book was
+                // (the reading session starts once it's open, never for a book that isn't).
+                let failure = home::library::cant_open_message(&context.library.home, &info);
+                let before = info.reader.as_ref().map(home::library::progress_stub);
                 // Its pages are laid out (pictures kept as they are) for the screen as it'll be.
+                let inverted = context.fb.inverted();
                 context.fb.set_inverted(context.settings.inverted);
                 if let Some(r) = Reader::new(context.fb.rect(), *info, &tx, &mut context) {
+                    home::reading_stats::start(&path, before.as_ref());
                     let mut next_view = Box::new(r) as Box<dyn View>;
                     transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
                     history.push(HistoryItem {
@@ -770,7 +775,11 @@ pub fn run() -> Result<(), Error> {
                         }
                     }
                     context.fb.set_dithered(dithered);
-                    handle_event(view.as_mut(), &Event::Invalid(path), &tx, &mut bus, &mut rq, &mut context);
+                    // As it was: no reader, no dark pages (and no full refresh to undo them).
+                    context.fb.set_inverted(inverted);
+                    eprintln!("Can't open {}.", path.display());
+                    let notif = Notification::new(failure, &tx, &mut rq, &mut context);
+                    view.children_mut().push(Box::new(notif) as Box<dyn View>);
                 }
             },
             Event::Select(EntryId::About) => {

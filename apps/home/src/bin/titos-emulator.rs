@@ -301,7 +301,8 @@ fn main() -> Result<(), Error> {
                             }
                         }
                     }
-                    let path = info.file.path.clone();
+                    let failure = home::library::cant_open_message(&context.library.home, &info);
+                    let inverted = context.fb.inverted();
                     context.fb.set_inverted(context.settings.inverted);
                     if let Some(r) = Reader::new(context.fb.rect(), *info, &tx, &mut context) {
                         let mut next_view = Box::new(r) as Box<dyn View>;
@@ -315,7 +316,9 @@ fn main() -> Result<(), Error> {
                                 context.display.dims = dims;
                             }
                         }
-                        handle_event(view.as_mut(), &Event::Invalid(path), &tx, &mut bus, &mut rq, &mut context);
+                        context.fb.set_inverted(inverted);
+                        let notif = Notification::new(failure, &tx, &mut rq, &mut context);
+                        view.children_mut().push(Box::new(notif) as Box<dyn View>);
                     }
                 },
                 Event::OpenSearch(ref query) => {
