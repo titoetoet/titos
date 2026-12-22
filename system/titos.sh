@@ -481,9 +481,14 @@ STALE=0
 # A new update, not confirmed yet (.update-pending: Titos removes it once it has drawn its first
 # frame, update::confirm_started). Its starts that didn't get there are counted in .update-starts
 # ("COUNT VERSION", on /var/local: a power cycle keeps it); at the UPDATE_TRIES-th, the previous
-# version is put back. A start that hangs is killed after CONFIRM_WAIT seconds, and counts.
+# version is put back. A start that hangs is killed, and counts: CONFIRM_WAIT seconds without a
+# sign of life from Titos (it writes $STARTING between the slow steps of its start: each book
+# imported, Wi-Fi turned on; update::still_starting), or CONFIRM_MAX seconds in all. A start that
+# is only long (hundreds of books copied over USB, imported before the first frame) is not a hang.
 UPDATE_TRIES=2
 CONFIRM_WAIT=${TITOS_CONFIRM_WAIT:-180}
+CONFIRM_MAX=${TITOS_CONFIRM_MAX:-900}
+STARTING=/tmp/titos_starting
 UPDATE_STARTS=.update-starts
 PENDING_RUN=
 STARTS=0
@@ -509,24 +514,40 @@ forgive_start() {
 }
 
 # Titos, until it quits; its exit status in STATUS. A new update not confirmed yet: watched, and
-# killed when it still hasn't drawn its first frame after CONFIRM_WAIT seconds (a hang: the
-# screen would stay as it is for ever, and nothing would put the previous version back).
+# killed when it hasn't drawn its first frame and has been silent for CONFIRM_WAIT seconds, or
+# has taken CONFIRM_MAX seconds (a hang: the screen would stay as it is for ever, and nothing
+# would put the previous version back). Silence is counted here, in turns of this loop, from
+# the last change of $STARTING's content: not from clocks, which Wi-Fi sets while Titos starts.
 run_titos() {
 	if [ -z "$PENDING_RUN" ] ; then
 		LIBC_FATAL_STDERR_=1 ./titos >> info.log 2>&1
 		STATUS=$?
 		return
 	fi
+	rm -f "$STARTING"
 	LIBC_FATAL_STDERR_=1 ./titos >> info.log 2>&1 &
 	TITOS_PID=$!
 	(
 		i=0
-		while [ $i -lt "$CONFIRM_WAIT" ] && [ -f .update-pending ] && kill -0 "$TITOS_PID" 2> /dev/null ; do
+		silent=0
+		last=
+		while [ $silent -lt "$CONFIRM_WAIT" ] && [ $i -lt "$CONFIRM_MAX" ] && [ -f .update-pending ] && kill -0 "$TITOS_PID" 2> /dev/null ; do
 			sleep 1
 			i=$((i + 1))
+			silent=$((silent + 1))
+			beat=
+			[ -f "$STARTING" ] && read -r beat < "$STARTING"
+			if [ "$beat" != "$last" ] ; then
+				last=$beat
+				silent=0
+			fi
 		done
 		if [ -f .update-pending ] && kill -0 "$TITOS_PID" 2> /dev/null ; then
-			echo "--- the update didn't draw its home screen in $CONFIRM_WAIT s: killed $(date)" >> info.log
+			if [ $silent -ge "$CONFIRM_WAIT" ] ; then
+				echo "--- the update gave no sign of life for $CONFIRM_WAIT s before its home screen ($i s after it started): killed $(date)" >> info.log
+			else
+				echo "--- the update didn't draw its home screen in $CONFIRM_MAX s: killed $(date)" >> info.log
+			fi
 			kill -9 "$TITOS_PID" 2> /dev/null
 		fi
 	) > /dev/null 2>&1 &
@@ -535,6 +556,7 @@ run_titos() {
 	STATUS=$?
 	kill "$WATCHDOG" 2> /dev/null
 	wait "$WATCHDOG" 2> /dev/null
+	rm -f "$STARTING"
 }
 RESCUE_RETRY=10
 RESCUE_SETTINGS=11

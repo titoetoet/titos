@@ -275,6 +275,8 @@ pub fn run() -> Result<(), Error> {
 
     // Before any thread is spawned (see `termination_events`).
     let termination = kindle::termination_events();
+    // A new update is watched by titos.sh until its first frame: signs of life from here on.
+    home::update::still_starting();
 
     let fb: Box<dyn Framebuffer> = Box::new(KindleFramebuffer::new(FB_DEVICE).context("can't create framebuffer")?);
 
@@ -284,9 +286,11 @@ pub fn run() -> Result<(), Error> {
     // wifid connects by itself: Titos may start online.
     context.online = context.settings.wifi && kindle::lipc::wifi_connected();
 
+    home::update::still_starting();
     if context.settings.import.startup_trigger {
         context.batch_import();
     }
+    home::update::still_starting();
 
     // The power button is left to `powerd`.
     let inputs = kindle::cached_inputs(INPUTS_CACHE);
@@ -350,6 +354,7 @@ pub fn run() -> Result<(), Error> {
     } else {
         Command::new("scripts/wifi-disable.sh").status().ok();
     }
+    home::update::still_starting();
 
     if context.settings.frontlight {
         let levels = context.settings.frontlight_levels;

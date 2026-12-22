@@ -582,6 +582,89 @@ version 0.1.0 1 old
 no .prev, no .update-pending, no .update-starts
 custom-mode off"
 
+# A new Titos whose start is only long (it imports hundreds of books before its first frame):
+# it gives signs of life (/tmp/titos_starting changes, update::still_starting) for longer than
+# TITOS_CONFIRM_WAIT, then draws its home screen. Not killed, the update confirmed.
+setup
+package
+update_step
+step newtito.1 <<- 'EOF'
+	for beat in 1 2 3 4 5 ; do
+		echo $beat > /tmp/titos_starting
+		sleep 1
+	done
+	rm -f .update-pending /tmp/titos_starting
+	echo "home screen" >> "$LOG"
+	[ -e .update-starts ] || echo "no .update-starts left" >> "$LOG"
+EOF
+export TITOS_CONFIRM_WAIT=2
+run
+unset TITOS_CONFIRM_WAIT
+STOPS_WANT="2 2"
+expect "update starts slowly but gives signs of life: not killed, confirmed" "titos
+newtito
+home screen
+custom-mode off"
+grep -q "killed" "$WORK/t/info.log" && { echo "FAIL a slow start with signs of life was killed" ; FAILED=1 ; }
+
+# Signs of life, then silence (the import done, a hang after it): killed TITOS_CONFIRM_WAIT
+# seconds after the last one, twice, then the previous version.
+setup
+package
+update_step
+for i in 1 2 ; do step "newtito.$i" <<- 'EOF'
+	echo 1 > /tmp/titos_starting
+	sleep 1
+	echo 2 > /tmp/titos_starting
+	exec sleep 30
+EOF
+done
+step titos.2 <<- 'EOF'
+	echo "version $(cat VERSION)" >> "$LOG"
+EOF
+export TITOS_CONFIRM_WAIT=2
+run
+unset TITOS_CONFIRM_WAIT
+STOPS_WANT="3 3"
+grep -c "no sign of life for 2 s" "$WORK/t/info.log" >> "$WORK/got"
+expect "update gives signs of life, then hangs: killed twice, the previous version" "titos
+newtito
+newtito
+titos
+version 0.1.0 1 old
+custom-mode off
+2"
+
+# Signs of life for ever (a loop that never gets to the home screen): killed at
+# TITOS_CONFIRM_MAX seconds all the same.
+setup
+package
+update_step
+for i in 1 2 ; do step "newtito.$i" <<- 'EOF'
+	beat=0
+	while : ; do
+		beat=$((beat + 1))
+		echo $beat > /tmp/titos_starting
+		sleep 1
+	done
+EOF
+done
+step titos.2 <<- 'EOF'
+	echo "version $(cat VERSION)" >> "$LOG"
+EOF
+export TITOS_CONFIRM_WAIT=2 TITOS_CONFIRM_MAX=4
+run
+unset TITOS_CONFIRM_WAIT TITOS_CONFIRM_MAX
+STOPS_WANT="3 3"
+grep -c "home screen in 4 s" "$WORK/t/info.log" >> "$WORK/got"
+expect "update gives signs of life for ever: killed at the ceiling, twice, the previous version" "titos
+newtito
+newtito
+titos
+version 0.1.0 1 old
+custom-mode off
+2"
+
 # The same hang, ended by the user (power held: everything dies), twice: the count is on
 # /var/local, so the third start puts the previous version back without trying. (The loop's lock
 # left in /tmp is a dead pid's: taken over, as after a kill.)

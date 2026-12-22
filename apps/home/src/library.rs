@@ -234,6 +234,8 @@ impl Library {
             if entry.file_type().is_dir() {
                 continue;
             }
+            // A long import at the first start of an update isn't a hang (titos.sh watches).
+            crate::update::still_starting();
 
             let path = entry.path();
             let relat = path.strip_prefix(&self.home)
