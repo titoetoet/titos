@@ -726,11 +726,10 @@ impl App {
             sort("Sort by date", Sort::Date),
             sort("Sort by size", Sort::Size),
         ];
-        let trash_items = fs::read_dir(&self.trash_dir).map(|mut d| d.next().is_some()).unwrap_or(false);
         if !self.in_trash() {
             items.push(MenuItem { enabled: self.trash_dir.is_dir(), ..item("trash", "Open Trash", Act::OpenTrash) });
         }
-        items.push(MenuItem { enabled: trash_items, ..item("trash", "Empty Trash", Act::EmptyTrash) });
+        items.push(MenuItem { enabled: files::has_trash(&self.trash_dir), ..item("trash", "Empty Trash", Act::EmptyTrash) });
         items.push(item("refresh", "Refresh screen", Act::RefreshScreen));
         items
     }
@@ -1013,26 +1012,11 @@ impl App {
                 return;
             },
             Ask::Confirm(Act::EmptyTrash, _) => {
-                let mut failed = 0;
-                let mut unreadable = None;
-                match fs::read_dir(&self.trash_dir) {
-                    Ok(entries) => for entry in entries {
-                        let Ok(entry) = entry else { failed += 1; continue };
-                        // Hidden: Titos' Trash library's own files (its books' reading states).
-                        if entry.file_name().to_string_lossy().starts_with('.') {
-                            continue;
-                        }
-                        if files::remove(&entry.path()).is_err() {
-                            failed += 1;
-                        }
-                    },
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                    Err(e) => unreadable = Some(e),
-                }
-                self.notify(match (unreadable, failed) {
-                    (Some(e), _) => format!("Can't read the trash: {}", e),
-                    (None, 0) => "Trash emptied".to_string(),
-                    (None, f) => format!("{} items couldn't be deleted", f),
+                self.notify(match files::empty_trash(&self.trash_dir) {
+                    Ok(0) => "Trash emptied".to_string(),
+                    Ok(1) => "1 item couldn't be deleted: it's still in the Trash".to_string(),
+                    Ok(n) => format!("{} items couldn't be deleted: they're still in the Trash", n),
+                    Err(e) => format!("Can't read the trash: {}", e),
                 });
             },
             Ask::Confirm(_, paths) => {

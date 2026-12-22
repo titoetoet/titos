@@ -437,6 +437,36 @@ pub fn trash(src: &Path, trash_dir: &Path) -> io::Result<PathBuf> {
     Ok(dest)
 }
 
+/// What Titos keeps in the trash, a library of its own (`apps/home/src/library.rs`): the
+/// books' metadata, reading states and covers.
+const TITOS_TRASH: [&str; 4] = [".metadata.json", ".fat32-epoch", ".reading-states", ".thumbnail-previews"];
+
+/// What the user put in the trash, dot names too: all but Titos' own files.
+fn trashed(trash_dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(trash_dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !TITOS_TRASH.iter().any(|n| entry.file_name() == *n) {
+            paths.push(entry.path());
+        }
+    }
+    Ok(paths)
+}
+
+/// Whether there's something to empty.
+pub fn has_trash(trash_dir: &Path) -> bool {
+    trashed(trash_dir).is_ok_and(|t| !t.is_empty())
+}
+
+/// Deletes what's in the trash for good. Returns how many items couldn't be deleted.
+pub fn empty_trash(trash_dir: &Path) -> io::Result<usize> {
+    Ok(trashed(trash_dir)?.iter().filter(|p| remove(p).is_err()).count())
+}
+
 /// Deletes for good.
 pub fn remove(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
@@ -529,6 +559,35 @@ mod tests {
         let mut v = vec!["Part 10", "part 2", "Part 1", "apple"];
         v.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(v, ["apple", "Part 1", "part 2", "Part 10"]);
+    }
+
+    #[test]
+    fn emptying_the_trash() {
+        let root = std::env::temp_dir().join(format!("fm-trash-{}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        let trash = root.join(".trash");
+        // No trash yet.
+        assert!(!has_trash(&trash));
+        assert_eq!(empty_trash(&trash).unwrap(), 0);
+        fs::create_dir_all(trash.join(".reading-states")).unwrap();
+        fs::create_dir_all(trash.join(".thumbnail-previews")).unwrap();
+        fs::write(trash.join(".metadata.json"), "{}").unwrap();
+        fs::write(trash.join(".fat32-epoch"), "").unwrap();
+        assert!(!has_trash(&trash));
+        // Dot names the user threw away go too.
+        fs::create_dir_all(trash.join(".git/objects")).unwrap();
+        fs::write(trash.join(".hidden"), "x").unwrap();
+        fs::write(trash.join("book.epub"), "x").unwrap();
+        assert!(has_trash(&trash));
+        assert_eq!(empty_trash(&trash).unwrap(), 0);
+        let mut left: Vec<_> = fs::read_dir(&trash).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, [".fat32-epoch", ".metadata.json", ".reading-states", ".thumbnail-previews"]);
+        assert!(!has_trash(&trash));
+        // The trash can't be read: an error, not "emptied".
+        fs::write(root.join("file"), "x").unwrap();
+        assert!(empty_trash(&root.join("file")).is_err());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
