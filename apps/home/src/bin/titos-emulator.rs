@@ -315,7 +315,9 @@ fn main() -> Result<(), Error> {
                                 context.display.dims = dims;
                             }
                         }
-                        handle_event(view.as_mut(), &Event::Invalid(path), &tx, &mut bus, &mut rq, &mut context);
+                        // Said: the tap otherwise did nothing at all (and "Opening…" was a lie).
+                        eprintln!("Can't open {}.", path.display());
+                        tx.send(Event::Notify(home::view::reader::cant_open_message(&path))).ok();
                     }
                 },
                 Event::OpenSearch(ref query) => {

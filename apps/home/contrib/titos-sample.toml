@@ -72,9 +72,6 @@ every-dark = 6
 # screen's smaller side.
 edge-width = 0.6
 corner-width = 0.4
-# A swipe into the bottom right corner. Possible values: "toggle-dithered",
-# "toggle-inverted".
-bottom-right-gesture = "toggle-dithered"
 # Where a tap turns the page. "kindle": the left quarter goes back, the rest of the page
 # forward, a band along the top and the bottom shows the bars. "columns": the left fifth
 # back, the right fifth forward, the middle the bars.
