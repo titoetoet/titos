@@ -242,7 +242,7 @@ impl Store {
     /// bytes `load` replaces.
     pub fn load_for_edit(&self, path: &Path) -> Result<String, Error> {
         let bytes = fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
-        String::from_utf8(bytes).map_err(|_| Error::msg(format!("{} isn't UTF-8 text", path.display())))
+        String::from_utf8(bytes).map_err(|_| Error::msg(format!("{} isn't UTF-8 text, it can only be read here", file_name(path))))
     }
 
     /// Writes `text`. A new note (`path` is `None`) is named after its title.

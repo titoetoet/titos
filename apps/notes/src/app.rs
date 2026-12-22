@@ -755,10 +755,11 @@ impl NotesApp {
     fn open_view(&mut self, path: PathBuf, page: usize, rq: &mut RenderQueue, context: &mut Context) {
         self.hide_keyboard();
         self.popup = None;
+        self.confirm = None;
         let text = match self.store.load(&path) {
             Ok(text) => text,
             Err(e) => {
-                eprintln!("{:#}", e);
+                self.notify(format!("Can't open the note: {:#}.", e));
                 return self.open_list(rq);
             },
         };
@@ -769,14 +770,12 @@ impl NotesApp {
 
     fn open_editor(&mut self, path: Option<PathBuf>, rq: &mut RenderQueue, context: &mut Context) {
         self.popup = None;
-        // Unreadable: no empty editor that would save over the note.
+        // Unreadable, or not UTF-8: no editor that would save over the note. It stays in the
+        // viewer.
         let text = match &path {
             Some(p) => match self.store.load_for_edit(p) {
                 Ok(text) => text,
-                Err(e) => {
-                    eprintln!("Can't edit: {:#}.", e);
-                    return self.open_list(rq);
-                },
+                Err(e) => return self.notify(format!("Can't edit: {:#}.", e)),
             },
             None => String::new(),
         };
@@ -820,11 +819,18 @@ impl NotesApp {
     }
 
     /// `--open <path>` (File Manager, through the hand-off): the file in the editor, saved in
-    /// place. One that can't be written where it is is copied into the notes first.
+    /// place. One that can't be written where it is is copied into the notes first; one that
+    /// isn't UTF-8 text opens in the viewer.
     pub fn open_file(&mut self, path: &Path, context: &mut Context) {
         let text = match self.store.load_for_edit(path) {
             Ok(text) => text,
-            Err(e) => return eprintln!("Can't open {}: {:#}.", path.display(), e),
+            Err(e) => {
+                self.notify(format!("Can't edit: {:#}.", e));
+                if self.store.load(path).is_ok() {
+                    self.open_view(path.to_path_buf(), 0, &mut RenderQueue::new(), context);
+                }
+                return;
+            },
         };
         let writable = fs::OpenOptions::new().append(true).open(path).is_ok();
         let path = if writable {
@@ -836,7 +842,8 @@ impl NotesApp {
                     self.stale = true;
                     copy
                 },
-                Err(e) => return eprintln!("Can't copy {} into the notes: {:#}.", path.display(), e),
+                Err(e) => return self.notify(format!("Can't open {}: it's read-only, and can't be copied into the notes: {:#}.",
+                                                     path.display(), e)),
             }
         };
         self.open_editor(Some(path), &mut RenderQueue::new(), context);
@@ -1697,12 +1704,13 @@ impl NotesApp {
                 if let Some(n) = task {
                     let text = markdown::toggle_task(&vs.text, n);
                     let (path, page) = (vs.path.clone(), vs.page);
-                    match self.store.save(Some(&path), &text) {
+                    // Not UTF-8: what's shown has lost some of its bytes, it isn't saved.
+                    match self.store.load_for_edit(&path).and_then(|_| self.store.save(Some(&path), &text)) {
                         Ok(_) => {
                             self.stale = true;
                             self.open_view(path, page, rq, context);
                         },
-                        Err(e) => { hub.send(Event::Notify(format!("Can't save: {}", e))).ok(); },
+                        Err(e) => { hub.send(Event::Notify(format!("Can't save: {}.", e))).ok(); },
                     }
                     return;
                 }
@@ -3126,6 +3134,33 @@ mod tests {
         assert_eq!(b.rescued(), 0);
         let b = Bench::open(b.dir.clone());
         assert!(b.app.confirm.is_none());
+        clean(b);
+    }
+
+    #[test]
+    fn a_note_that_isnt_utf8_stays_in_the_viewer() {
+        let mut b = Bench::new("latin1");
+        let path = b.dir.join("data/old.txt");
+        let bytes = b"caf\xe9\n- [ ] task\n";
+        fs::write(&path, bytes).unwrap();
+        b.app.open_view(path.clone(), 0, &mut RenderQueue::new(), &mut b.context);
+        b.act(Action::Edit);
+        assert!(matches!(b.app.screen, Screen::View(_)));
+        assert_eq!(b.messages().len(), 1);
+        // Ticking a box would save what's shown over it.
+        let y = {
+            let Screen::View(vs) = &b.app.screen else { unreachable!() };
+            let before: i32 = vs.lines.iter().take_while(|l| l.task.is_none()).map(|l| l.height).sum();
+            b.app.regions().body.min.y + b.app.pad() + before + px(10.0)
+        };
+        b.event(Event::Gesture(GestureEvent::Tap(pt!(300, y))));
+        assert_eq!(b.messages().len(), 1);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        // From the File Manager.
+        let mut b = Bench::open(b.dir.clone());
+        b.app.open_file(&path, &mut b.context);
+        assert!(matches!(b.app.screen, Screen::View(_)));
+        assert_eq!(b.messages().len(), 1);
         clean(b);
     }
 }
