@@ -129,7 +129,16 @@ impl KindleFramebuffer {
     // `set_rotation`'s work, leaving `var_info`, `fix_info` and `frame_size` to be put back if
     // it fails.
     fn try_set_rotation(&mut self, n: i8) -> Result<(u32, u32), Error> {
-        let read_rotation = self.var_info.rotate as i8;
+        // What the driver has now, not what was last read from it: another program may have
+        // turned the screen since (Titos, while Audiobooks plays behind it).
+        let current = var_screen_info(&self.file)?;
+        // Already there: nothing to set. Asked for the rotation it had, the loop below
+        // wrote the next one and came back, two real mode sets of the EPDC (Audiobooks,
+        // at each return to the foreground).
+        if current.rotate == n as u32 {
+            return self.adopt_geometry(current);
+        }
+        let read_rotation = current.rotate as i8;
 
         // On the Aura H₂O, the first ioctl call will succeed but have no effect,
         // if (n - m).abs() % 2 == 1, where m is the previously written value.
@@ -154,8 +163,18 @@ impl KindleFramebuffer {
         }
 
         // What the driver took, read back (not what was asked of it).
+        let taken = var_screen_info(&self.file)?;
+        let size = self.adopt_geometry(taken)?;
+
+        println!("Framebuffer rotation: {} -> {}.", n, self.var_info.rotate);
+
+        Ok(size)
+    }
+
+    // Draws from now on with the driver's geometry `var_info`, if it fits what was mapped.
+    fn adopt_geometry(&mut self, var_info: VarScreenInfo) -> Result<(u32, u32), Error> {
         let bits = self.var_info.bits_per_pixel;
-        self.var_info = var_screen_info(&self.file)?;
+        self.var_info = var_info;
         if self.var_info.bits_per_pixel != bits {
             return Err(anyhow::format_err!("the framebuffer's depth changed ({} -> {} bits)", bits, self.var_info.bits_per_pixel));
         }
@@ -165,8 +184,6 @@ impl KindleFramebuffer {
             .ok_or_else(|| anyhow::format_err!("the framebuffer's size overflows"))?;
         // The memory mapped in `new` stays: the new geometry must fit in it.
         self.check_mapping()?;
-
-        println!("Framebuffer rotation: {} -> {}.", n, self.var_info.rotate);
 
         Ok((self.var_info.xres, self.var_info.yres))
     }
