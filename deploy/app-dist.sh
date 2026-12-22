@@ -110,6 +110,7 @@ else
 		-e "s|@RETURN@|$(esc "$RETURN")|g" -e "s|^@ABOUT@\$|$(esc "$about")|" > "dist/$ID.sh"
 fi
 chmod +x "dist/$ID.sh"
+"$ROOT/deploy/check-scripts.sh" dist
 
 $PATCHELF --remove-rpath dist/libs/*
 $STRIP "dist/$ID"

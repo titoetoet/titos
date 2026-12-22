@@ -70,6 +70,8 @@ sed "s|@ICON@|data:image/png;base64,$(base64 -w 0 "$ROOT/system/install/icon.png
 # "<version> <build> <commit>", for the scripts on the Kindle.
 echo "$TITOS_VERSION $TITOS_BUILD $TITOS_GIT" > dist/VERSION
 
+"$ROOT/deploy/check-scripts.sh" dist
+
 $PATCHELF --remove-rpath dist/libs/*
 $STRIP dist/titos dist/titos-rescue
 

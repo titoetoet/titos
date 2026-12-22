@@ -124,5 +124,15 @@ if command -v rsync > /dev/null; then
 	export TITOS_RELEASE_DEST=github:example/none TITOS_PUBLISHED_MANIFEST="$WORK/published.json"
 fi
 
+# ------------------------------------------------------------------ check-scripts.sh
+
+mkdir -p "$WORK/dist/scripts"
+expect "a dist/ without scripts: refused" 1 "No scripts" deploy/check-scripts.sh "$WORK/dist"
+echo 'echo ok' > "$WORK/dist/titos.sh"
+echo 'echo ok' > "$WORK/dist/scripts/z last.sh"
+expect "scripts that parse" 0 "" deploy/check-scripts.sh "$WORK/dist"
+echo 'if true; then echo' > "$WORK/dist/scripts/broken.sh"
+expect "one that doesn't, not the last: refused" 1 "broken.sh doesn't parse" deploy/check-scripts.sh "$WORK/dist"
+
 [ $FAILED = 0 ] && echo "All passed."
 exit $FAILED
