@@ -4793,8 +4793,6 @@ fn match_rect(chunk: &RenderChunk, rects: &[Boundary]) -> Option<Rectangle> {
     result
 }
 
-/// Whether the reading position is to be saved: `turns` pages gone to since it was, the first
-/// of them `elapsed` ago.
 /// How much longer a due save waits: the last page was gone to `since_turn` ago, and the
 /// reader is to have been left alone for `SAVE_QUIET`. `None`: now, which it also is when
 /// `turns` pages have gone by unsaved and that's too many to wait any longer.
@@ -4805,6 +4803,8 @@ fn save_wait(since_turn: Duration, turns: usize) -> Option<Duration> {
     SAVE_QUIET.checked_sub(since_turn).filter(|d| !d.is_zero())
 }
 
+/// Whether the reading position is to be saved: `turns` pages gone to since it was, the first
+/// of them `elapsed` ago.
 fn position_save_due(turns: usize, elapsed: Option<Duration>) -> bool {
     turns >= SAVE_EVERY_PAGES || (turns > 0 && elapsed.is_some_and(|e| e >= SAVE_EVERY))
 }

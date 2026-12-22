@@ -40,6 +40,9 @@ pub const ROLLBACK: &str = "/tmp/titos_rollback";
 pub const RESULT: &str = "/tmp/titos_update_result";
 /// Written by titos.sh after an update, removed once the new Titos is up (in Titos' folder).
 pub const PENDING: &str = ".update-pending";
+/// While an update isn't confirmed ([`PENDING`]), titos.sh kills a Titos that has shown no sign
+/// of life for 3 minutes: this file's content changing is that sign ([`still_starting`]).
+pub const STARTING: &str = "/tmp/titos_starting";
 /// What the last update kept of the version before it (in Titos' folder).
 pub const PREVIOUS: &str = ".prev/.items";
 /// When Titos last looked, the build it was told to skip, and the release being downloaded or
@@ -500,11 +503,30 @@ pub fn previous_version() -> Option<String> {
     })
 }
 
+/// A sign of life while Titos starts, for titos.sh (see [`STARTING`]): called by the thread that
+/// starts Titos, between its slow steps (Wi-Fi turned on; books are imported on a thread, after), so that a start
+/// which takes long isn't taken for one that hangs, and one that hangs still is. Only while an
+/// update is waiting to be confirmed; at most one write a second, on tmpfs.
+pub fn still_starting() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    static BEATS: AtomicU64 = AtomicU64::new(0);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) || !Path::new(PENDING).exists() {
+        return;
+    }
+    *last = Some(Instant::now());
+    fs::write(STARTING, format!("{}\n", BEATS.fetch_add(1, Ordering::Relaxed) + 1)).ok();
+}
+
 /// This Titos got to its home screen: an update that just installed it is good, titos.sh no
 /// longer puts back the version before it after two crashes.
 pub fn confirm_started() {
     if Path::new(PENDING).exists() {
         fs::remove_file(PENDING).ok();
+        fs::remove_file(STARTING).ok();
         println!("Update confirmed: {}.", version::describe());
     }
 }

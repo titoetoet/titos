@@ -265,6 +265,12 @@ file mới thì `ln -f` sang file mới (cùng cách `kindle-dedupe.sh`). Font, 
 đổi ⇒ `.prev` thật sự chỉ tốn ~27 MB (`titos` + `titos-rescue`). Không đủ chỗ cho `.prev` ⇒ vẫn cài,
 không giữ bản cũ, ghi vào log (rollback tự động khi đó không có, chỉ còn rescue screen).
 
+(2026-12-22) `install-update.sh`: còn đủ chỗ mà không cần xoá `.prev` thì giải nén **trước**, giải nén
+xong mới xoá `.prev` cũ (gói hỏng ⇒ vẫn còn bản để quay lại). Chỉ khi thiếu chỗ mới tính tới `.prev`,
+và chỉ tính những file mà **mọi** hard link đều nằm trong `.prev` (`stat -c %h`, như `prev_kb` trong
+`update.rs`): `du -sk` đếm cả file hard link sang bản đang chạy, xoá chúng không giải phóng gì, nên
+trước đây máy gần đầy vẫn qua kiểm tra, mất `.prev` rồi giải nén thất bại.
+
 Cuối cùng chạy `kindle-dedupe.sh` như sau mỗi deploy (nó đi kèm trong `dist/scripts/`).
 
 **Chỗ đặt bản giải nén tạm**: `kindle-install.sh` giải nén vào `/var/tmp` (tmpfs), có thể không đủ
@@ -283,6 +289,17 @@ thi, symlink).
   `kindle-install.sh`), xóa `.update-pending`, ghi `/tmp/titos_update_result` = `rolled-back <ver>`,
   `exec sh ./titos.sh`. Titos cũ đọc cờ đó và báo "Bản 0.4.0 lỗi, đã quay lại 0.3.9", và **bỏ qua
   build đó** khi kiểm tra cập nhật (lưu `skip_build`).
+- (2026-12-22) Không chỉ crash nhanh: mỗi lần mở bản chưa xác nhận được đếm **trước khi mở** trong
+  `.update-starts` (`SỐ VERSION`, nằm trên `/var/local` nên còn sau khi tắt nguồn). Lần mở không tới
+  được khung hình đầu vì crash, vì treo (`titos.sh` tự `kill -9` khi `.update-pending` vẫn còn và
+  Titos **im lặng** `CONFIRM_WAIT` = 180 s, hoặc đã chạy `CONFIRM_MAX` = 900 s: Titos ghi
+  `/tmp/titos_starting` giữa các bước chậm lúc mở — sau khi dựng context, sau khi bật Wi-Fi,
+  `update::still_starting` — nên một lần mở chỉ lâu không bị coi là treo; import sách vừa chép qua USB
+  chạy ở luồng riêng sau khung hình đầu, không tính vào), hay vì người dùng giữ nút nguồn, đều tính; tới lần thứ 2 thì trả bản cũ,
+  kể cả ngay lúc `titos.sh` khởi động sau khi máy bật lại. Lần mở mà Titos tự thoát (USB drive, app,
+  "Stale file handle" của Paperwhite) không tính. Bản đã xác nhận mà vẫn crash: màn hình cứu hộ sau
+  3 lần chạy liên tiếp crash trong vòng 120 s kể từ lúc mở (trước đây "3 lần trong 60 s", nên bản
+  crash 25 s sau mỗi lần mở không bao giờ tới màn hình cứu hộ).
 - Không có `.prev` ⇒ đường cũ: rescue screen. Thêm vào rescue một lựa chọn *Previous version* khi
   `.prev` tồn tại (cho cả trường hợp bản mới chạy nhưng có lỗi người dùng thấy được). Settings cũng
   có nút này.
