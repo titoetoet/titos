@@ -4,7 +4,7 @@ use fxhash::FxHashMap;
 use std::f64;
 use std::time::{Duration, Instant};
 use std::thread;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use crate::unit::mm_to_px;
 use crate::input::{DeviceEvent, FingerStatus, ButtonCode, ButtonStatus};
 use crate::device::CURRENT_DEVICE;
@@ -20,7 +20,31 @@ pub const HOLD_DELAY_LONG: Duration = Duration::from_millis(1333);
 /// The short hold while a `QuickHolds` lives (the reader: a word is selected by a hold).
 pub const HOLD_DELAY_QUICK: Duration = Duration::from_millis(400);
 
+/// A contact landing this close to the edge of the screen and staying there is a thumb
+/// resting on the bezel, not a hold: no `HoldFinger*` for it (and no tap when it lifts).
+pub const EDGE_REST_MM: f32 = 2.0;
+
 static QUICK_HOLDS: AtomicUsize = AtomicUsize::new(0);
+
+// The screen as the touches see it (turned with it), 0 while not known: `input::device_events`
+// says. The emulators don't: no edge there.
+static SCREEN_WIDTH: AtomicU32 = AtomicU32::new(0);
+static SCREEN_HEIGHT: AtomicU32 = AtomicU32::new(0);
+
+/// The size of the screen in the frame of the touch positions, for `EDGE_REST_MM`.
+pub fn set_screen_dims(dims: (u32, u32)) {
+    SCREEN_WIDTH.store(dims.0, Ordering::Relaxed);
+    SCREEN_HEIGHT.store(dims.1, Ordering::Relaxed);
+}
+
+fn at_edge(pt: Point, dims: (u32, u32), margin: f32) -> bool {
+    let (w, h) = (dims.0 as i32, dims.1 as i32);
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let m = margin as i32;
+    pt.x < m || pt.y < m || pt.x >= w - m || pt.y >= h - m
+}
 
 /// While one lives, a finger held `HOLD_DELAY_QUICK` is a short hold, not `HOLD_DELAY_SHORT`:
 /// the reader keeps one, for a word to be selected at once. The long hold doesn't move.
@@ -139,6 +163,9 @@ impl fmt::Display for GestureEvent {
 pub struct TouchState {
     time: f64,
     held: bool,
+    // Resting: held, or still for the time of a hold while other fingers were at work. The
+    // other fingers' gestures don't wait for it to lift.
+    parked: bool,
     positions: Vec<Point>,
 }
 
@@ -154,7 +181,8 @@ where E: From<DeviceEvent> + From<GestureEvent> + Send + 'static {
 // A hold that may come: checked when its time comes, against what happened since.
 #[derive(Debug, Clone, Copy)]
 enum Pending {
-    // A finger down at `position` (at `time`): short hold first, then long.
+    // A finger down at `position` (at `time`): short hold first, then long. With other
+    // fingers down at the short one, the long one only parks it (no hold was sent).
     Finger { id: i32, time: f64, position: Point, long: bool },
     Button { code: ButtonCode, time: f64, long: bool },
 }
@@ -171,6 +199,7 @@ where E: From<DeviceEvent> + From<GestureEvent> + Send + 'static {
     let mut cancelled: Vec<i32> = Vec::new();
     let tap_jitter = mm_to_px(TAP_JITTER_MM, CURRENT_DEVICE.dpi);
     let hold_jitter = mm_to_px(HOLD_JITTER_MM, CURRENT_DEVICE.dpi);
+    let edge_rest = mm_to_px(EDGE_REST_MM, CURRENT_DEVICE.dpi);
 
     loop {
         let evt = match pending.iter().map(|(at, _)| *at).min() {
@@ -188,9 +217,8 @@ where E: From<DeviceEvent> + From<GestureEvent> + Send + 'static {
                     for p in due {
                         match p {
                             Pending::Finger { id, time, position, long } => {
-                                if contacts.len() > 1 || !segments.is_empty() {
-                                    continue;
-                                }
+                                // Alone: the parked contacts (a resting thumb) don't count.
+                                let alone = contacts.iter().all(|(i, c)| *i == id || c.parked);
                                 let Some(ts) = contacts.get_mut(&id) else { continue };
                                 let tp = &ts.positions;
                                 let still = (ts.time - time).abs() < f64::EPSILON
@@ -199,13 +227,31 @@ where E: From<DeviceEvent> + From<GestureEvent> + Send + 'static {
                                 if !still {
                                     continue;
                                 }
-                                if long {
-                                    ty.send(E::from(GestureEvent::HoldFingerLong(position, id))).ok();
-                                } else {
-                                    ts.held = true;
+                                if ts.held {
+                                    // The long hold of a contact whose short one was sent.
+                                    if long && alone && segments.is_empty() {
+                                        ty.send(E::from(GestureEvent::HoldFingerLong(position, id))).ok();
+                                    }
+                                    continue;
+                                }
+                                let dims = (SCREEN_WIDTH.load(Ordering::Relaxed), SCREEN_HEIGHT.load(Ordering::Relaxed));
+                                if !long && !alone {
+                                    // Fingers at work beside it (two fingers held, the pivot
+                                    // of a rotation): looked at again later.
+                                    pending.push((now + HOLD_DELAY_LONG.saturating_sub(hold_delay_short()),
+                                                  Pending::Finger { id, time, position, long: true }));
+                                    continue;
+                                }
+                                // It rests: no tap when it lifts, and the others don't wait.
+                                ts.held = true;
+                                ts.parked = true;
+                                if !long && alone && segments.is_empty() && !at_edge(position, dims, edge_rest) {
                                     ty.send(E::from(GestureEvent::HoldFingerShort(position, id))).ok();
                                     pending.push((now + HOLD_DELAY_LONG.saturating_sub(hold_delay_short()),
                                                   Pending::Finger { id, time, position, long: true }));
+                                }
+                                if !segments.is_empty() && contacts.values().all(|c| c.parked) {
+                                    flush_segments(&mut segments, tap_jitter, ty);
                                 }
                             },
                             Pending::Button { code, time, long } => {
@@ -234,7 +280,7 @@ where E: From<DeviceEvent> + From<GestureEvent> + Send + 'static {
         ty.send(E::from(evt)).ok();
         match evt {
             DeviceEvent::Finger { status: FingerStatus::Down, position, id, time } => {
-                contacts.insert(id, TouchState { time, held: false, positions: vec![position] });
+                contacts.insert(id, TouchState { time, held: false, parked: false, positions: vec![position] });
                 pending.push((Instant::now() + hold_delay_short(), Pending::Finger { id, time, position, long: false }));
             },
             DeviceEvent::Finger { status: FingerStatus::Motion, position, id, .. } => {
@@ -255,107 +301,10 @@ where E: From<DeviceEvent> + From<GestureEvent> + Send + 'static {
                         sg.push(ts.positions);
                     }
                 }
-                if ct.is_empty() && !sg.is_empty() {
-                    let len = sg.len();
-                    if len == 1 {
-                        ty.send(E::from(interpret_segment(&sg.pop().unwrap(), tap_jitter))).ok();
-                    } else if len == 2 {
-                        let ge1 = interpret_segment(&sg.pop().unwrap(), tap_jitter);
-                        let ge2 = interpret_segment(&sg.pop().unwrap(), tap_jitter);
-                        match (ge1, ge2) {
-                            (GestureEvent::Tap(c1), GestureEvent::Tap(c2)) => {
-                                ty.send(E::from(GestureEvent::MultiTap([c1, c2]))).ok();
-                            },
-                            (GestureEvent::Swipe { dir: d1, start: s1, end: e1, .. },
-                             GestureEvent::Swipe { dir: d2, start: s2, end: e2, .. }) if d1 == d2 => {
-                                ty.send(E::from(GestureEvent::MultiSwipe {
-                                    dir: d1,
-                                    starts: [s1, s2],
-                                    ends: [e1, e2],
-                                })).ok();
-                            },
-                            (GestureEvent::Swipe { dir: d1, start: s1, end: e1, .. },
-                             GestureEvent::Swipe { dir: d2, start: s2, end: e2, .. }) if d1 == d2.opposite() => {
-                                let center = (s1 + s2) / 2;
-                                let ds = (s2 - s1).length();
-                                let de = (e2 - e1).length();
-                                let factor = de / ds;
-                                if factor < 1.0 {
-                                    ty.send(E::from(GestureEvent::Pinch {
-                                        axis: d1.axis(),
-                                        center,
-                                        factor,
-                                    })).ok();
-                                } else {
-                                    ty.send(E::from(GestureEvent::Spread {
-                                        axis: d1.axis(),
-                                        center,
-                                        factor,
-                                    })).ok();
-                                }
-                            },
-                            (GestureEvent::SlantedSwipe { dir: d1, start: s1, end: e1, .. },
-                             GestureEvent::SlantedSwipe { dir: d2, start: s2, end: e2, .. }) if d1 == d2.opposite() => {
-                                let center = (s1 + s2) / 2;
-                                let ds = (s2 - s1).length();
-                                let de = (e2 - e1).length();
-                                let factor = de / ds;
-                                if factor < 1.0 {
-                                    ty.send(E::from(GestureEvent::Pinch {
-                                        axis: Axis::Diagonal,
-                                        center,
-                                        factor,
-                                    })).ok();
-                                } else {
-                                    ty.send(E::from(GestureEvent::Spread {
-                                        axis: Axis::Diagonal,
-                                        center,
-                                        factor,
-                                    })).ok();
-                                }
-                            },
-                            (GestureEvent::Arrow { dir: Dir::East, start: s1, end: e1 }, GestureEvent::Arrow { dir: Dir::West, start: s2, end: e2 }) |
-                            (GestureEvent::Arrow { dir: Dir::West, start: s2, end: e2 }, GestureEvent::Arrow { dir: Dir::East, start: s1, end: e1 }) if s1.x < s2.x => {
-                                ty.send(E::from(GestureEvent::Cross((s1+e1+s2+e2)/4))).ok();
-                            },
-                            (GestureEvent::Arrow { dir: Dir::West, start: s1, end: e1 }, GestureEvent::Arrow { dir: Dir::East, start: s2, end: e2 }) |
-                            (GestureEvent::Arrow { dir: Dir::East, start: s2, end: e2 }, GestureEvent::Arrow { dir: Dir::West, start: s1, end: e1 }) if s1.x < s2.x => {
-                                ty.send(E::from(GestureEvent::Diamond((s1+e1+s2+e2)/4))).ok();
-                            },
-                            (GestureEvent::Arrow { dir: d1, start: s1, end: e1 }, GestureEvent::Arrow { dir: d2, start: s2, end: e2 }) if d1 == d2 => {
-                                ty.send(E::from(GestureEvent::MultiArrow {
-                                    dir: d1,
-                                    starts: [s1, s2],
-                                    ends: [e1, e2],
-                                })).ok();
-                            },
-                            (GestureEvent::Corner { dir: d1, start: s1, end: e1 }, GestureEvent::Corner { dir: d2, start: s2, end: e2 }) if d1 == d2 => {
-                                ty.send(E::from(GestureEvent::MultiCorner {
-                                    dir: d1,
-                                    starts: [s1, s2],
-                                    ends: [e1, e2],
-                                })).ok();
-                            },
-                            (GestureEvent::Tap(c), GestureEvent::Swipe { start: s, end: e, .. }) |
-                            (GestureEvent::Swipe { start: s, end: e, .. }, GestureEvent::Tap(c)) |
-                            (GestureEvent::Tap(c), GestureEvent::Arrow { start: s, end: e, .. }) |
-                            (GestureEvent::Arrow { start: s, end: e, .. }, GestureEvent::Tap(c)) |
-                            (GestureEvent::Tap(c), GestureEvent::Corner { start: s, end: e, .. }) |
-                            (GestureEvent::Corner { start: s, end: e, .. }, GestureEvent::Tap(c)) => {
-                                // Angle are positive in the counter clockwise direction.
-                                let angle = ((e - c).angle() - (s - c).angle()).to_degrees();
-                                let quarter_turns = (angle / 90.0).round() as i8;
-                                ty.send(E::from(GestureEvent::Rotate {
-                                    angle,
-                                    quarter_turns,
-                                    center: c,
-                                })).ok();
-                            },
-                            _ => (),
-                        }
-                    } else {
-                        sg.clear();
-                    }
+                // Parked contacts (a thumb resting on the edge) don't hold the others' strokes
+                // back: they're read once every other finger is up.
+                if !sg.is_empty() && ct.values().all(|c| c.parked) {
+                    flush_segments(sg, tap_jitter, ty);
                 }
             },
             DeviceEvent::Button { status: ButtonStatus::Pressed, code, time } => {
@@ -370,6 +319,112 @@ where E: From<DeviceEvent> + From<GestureEvent> + Send + 'static {
             },
             _ => (),
         }
+    }
+}
+
+// What the lifted fingers' strokes (`sg`, emptied) make together: one gesture, a two-finger
+// one, or nothing (three and more).
+fn flush_segments<E>(sg: &mut Vec<Vec<Point>>, tap_jitter: f32, ty: &Sender<E>)
+where E: From<GestureEvent> {
+    let len = sg.len();
+    if len == 1 {
+        ty.send(E::from(interpret_segment(&sg.pop().unwrap(), tap_jitter))).ok();
+    } else if len == 2 {
+        let ge1 = interpret_segment(&sg.pop().unwrap(), tap_jitter);
+        let ge2 = interpret_segment(&sg.pop().unwrap(), tap_jitter);
+        match (ge1, ge2) {
+            (GestureEvent::Tap(c1), GestureEvent::Tap(c2)) => {
+                ty.send(E::from(GestureEvent::MultiTap([c1, c2]))).ok();
+            },
+            (GestureEvent::Swipe { dir: d1, start: s1, end: e1, .. },
+             GestureEvent::Swipe { dir: d2, start: s2, end: e2, .. }) if d1 == d2 => {
+                ty.send(E::from(GestureEvent::MultiSwipe {
+                    dir: d1,
+                    starts: [s1, s2],
+                    ends: [e1, e2],
+                })).ok();
+            },
+            (GestureEvent::Swipe { dir: d1, start: s1, end: e1, .. },
+             GestureEvent::Swipe { dir: d2, start: s2, end: e2, .. }) if d1 == d2.opposite() => {
+                let center = (s1 + s2) / 2;
+                let ds = (s2 - s1).length();
+                let de = (e2 - e1).length();
+                let factor = de / ds;
+                if factor < 1.0 {
+                    ty.send(E::from(GestureEvent::Pinch {
+                        axis: d1.axis(),
+                        center,
+                        factor,
+                    })).ok();
+                } else {
+                    ty.send(E::from(GestureEvent::Spread {
+                        axis: d1.axis(),
+                        center,
+                        factor,
+                    })).ok();
+                }
+            },
+            (GestureEvent::SlantedSwipe { dir: d1, start: s1, end: e1, .. },
+             GestureEvent::SlantedSwipe { dir: d2, start: s2, end: e2, .. }) if d1 == d2.opposite() => {
+                let center = (s1 + s2) / 2;
+                let ds = (s2 - s1).length();
+                let de = (e2 - e1).length();
+                let factor = de / ds;
+                if factor < 1.0 {
+                    ty.send(E::from(GestureEvent::Pinch {
+                        axis: Axis::Diagonal,
+                        center,
+                        factor,
+                    })).ok();
+                } else {
+                    ty.send(E::from(GestureEvent::Spread {
+                        axis: Axis::Diagonal,
+                        center,
+                        factor,
+                    })).ok();
+                }
+            },
+            (GestureEvent::Arrow { dir: Dir::East, start: s1, end: e1 }, GestureEvent::Arrow { dir: Dir::West, start: s2, end: e2 }) |
+            (GestureEvent::Arrow { dir: Dir::West, start: s2, end: e2 }, GestureEvent::Arrow { dir: Dir::East, start: s1, end: e1 }) if s1.x < s2.x => {
+                ty.send(E::from(GestureEvent::Cross((s1+e1+s2+e2)/4))).ok();
+            },
+            (GestureEvent::Arrow { dir: Dir::West, start: s1, end: e1 }, GestureEvent::Arrow { dir: Dir::East, start: s2, end: e2 }) |
+            (GestureEvent::Arrow { dir: Dir::East, start: s2, end: e2 }, GestureEvent::Arrow { dir: Dir::West, start: s1, end: e1 }) if s1.x < s2.x => {
+                ty.send(E::from(GestureEvent::Diamond((s1+e1+s2+e2)/4))).ok();
+            },
+            (GestureEvent::Arrow { dir: d1, start: s1, end: e1 }, GestureEvent::Arrow { dir: d2, start: s2, end: e2 }) if d1 == d2 => {
+                ty.send(E::from(GestureEvent::MultiArrow {
+                    dir: d1,
+                    starts: [s1, s2],
+                    ends: [e1, e2],
+                })).ok();
+            },
+            (GestureEvent::Corner { dir: d1, start: s1, end: e1 }, GestureEvent::Corner { dir: d2, start: s2, end: e2 }) if d1 == d2 => {
+                ty.send(E::from(GestureEvent::MultiCorner {
+                    dir: d1,
+                    starts: [s1, s2],
+                    ends: [e1, e2],
+                })).ok();
+            },
+            (GestureEvent::Tap(c), GestureEvent::Swipe { start: s, end: e, .. }) |
+            (GestureEvent::Swipe { start: s, end: e, .. }, GestureEvent::Tap(c)) |
+            (GestureEvent::Tap(c), GestureEvent::Arrow { start: s, end: e, .. }) |
+            (GestureEvent::Arrow { start: s, end: e, .. }, GestureEvent::Tap(c)) |
+            (GestureEvent::Tap(c), GestureEvent::Corner { start: s, end: e, .. }) |
+            (GestureEvent::Corner { start: s, end: e, .. }, GestureEvent::Tap(c)) => {
+                // Angle are positive in the counter clockwise direction.
+                let angle = ((e - c).angle() - (s - c).angle()).to_degrees();
+                let quarter_turns = (angle / 90.0).round() as i8;
+                ty.send(E::from(GestureEvent::Rotate {
+                    angle,
+                    quarter_turns,
+                    center: c,
+                })).ok();
+            },
+            _ => (),
+        }
+    } else {
+        sg.clear();
     }
 }
 
@@ -543,5 +598,120 @@ mod tests {
                               (finger(FingerStatus::Down, 2.0), 50),
                               (finger(FingerStatus::Up, 2.05), 0)]),
                    vec!["Tap"]);
+    }
+    fn touch(id: i32, status: FingerStatus, x: i32, y: i32) -> DeviceEvent {
+        DeviceEvent::Finger { id, time: 10.0 + id as f64, status, position: pt!(x, y) }
+    }
+
+    // A stroke of finger `id` from `a` to `b`, `wait` ms between its events.
+    fn stroke(id: i32, a: Point, b: Point, wait: u64) -> Vec<(DeviceEvent, u64)> {
+        let mut v = vec![(touch(id, FingerStatus::Down, a.x, a.y), wait)];
+        for i in 1..=4 {
+            v.push((touch(id, FingerStatus::Motion, a.x + (b.x - a.x) * i / 4, a.y + (b.y - a.y) * i / 4), wait));
+        }
+        v.push((touch(id, FingerStatus::Up, b.x, b.y), wait));
+        v
+    }
+
+    fn tap(id: i32, x: i32, y: i32) -> Vec<(DeviceEvent, u64)> {
+        vec![(touch(id, FingerStatus::Down, x, y), 40), (touch(id, FingerStatus::Up, x, y), 40)]
+    }
+
+    // A thumb resting on the screen (it never lifts in these scripts: whatever comes out
+    // didn't wait for it). Each tap beside it is a tap, at once: they used to be queued
+    // until the thumb lifted, then one came late, two made a MultiTap, three nothing.
+    #[test]
+    fn resting_contact_does_not_block_taps() {
+        let mut script = vec![(touch(0, FingerStatus::Down, 300, 1500), 800)];
+        for i in 0..3 {
+            script.extend(tap(1, 600 + 50 * i, 700));
+        }
+        assert_eq!(gestures(&script), vec!["HoldFingerShort", "Tap", "Tap", "Tap"]);
+
+        // A swipe and a hold beside it too.
+        let mut script = vec![(touch(0, FingerStatus::Down, 300, 1500), 800)];
+        script.extend(stroke(1, pt!(900, 700), pt!(300, 700), 20));
+        script.push((touch(1, FingerStatus::Down, 600, 700), 800));
+        script.push((touch(1, FingerStatus::Up, 600, 700), 20));
+        assert_eq!(gestures(&script), vec!["HoldFingerShort", "Swipe", "HoldFingerShort"]);
+    }
+
+    // The thumb landed just before the tap: no hold for it (it wasn't alone), the tap comes
+    // when the thumb has rested for the time of a hold.
+    #[test]
+    fn contact_resting_since_a_tap_is_parked() {
+        let mut script = vec![(touch(0, FingerStatus::Down, 300, 1500), 200)];
+        script.extend(tap(1, 600, 700));
+        script.push((touch(0, FingerStatus::Motion, 301, 1500), 700));
+        script.extend(tap(1, 650, 700));
+        assert_eq!(gestures(&script), vec!["Tap", "Tap"]);
+
+        // A slow swipe beside it, still going when the hold would have come: the thumb is
+        // parked later (`HOLD_DELAY_LONG`), and the swipe comes then.
+        let mut script = vec![(touch(0, FingerStatus::Down, 300, 1500), 300)];
+        script.extend(stroke(1, pt!(900, 700), pt!(300, 700), 100));
+        script.push((touch(0, FingerStatus::Motion, 301, 1500), 700));
+        assert_eq!(gestures(&script), vec!["Swipe"]);
+    }
+
+    // Real two-finger gestures stay what they were, alone and beside a resting thumb.
+    #[test]
+    fn two_finger_gestures_survive() {
+        fn two(a: Vec<(DeviceEvent, u64)>, b: Vec<(DeviceEvent, u64)>) -> Vec<(DeviceEvent, u64)> {
+            a.into_iter().zip(b).flat_map(|(x, y)| [(x.0, 0), y]).collect()
+        }
+        let pinch = || two(stroke(1, pt!(300, 800), pt!(550, 800), 20), stroke(2, pt!(900, 800), pt!(650, 800), 20));
+        let spread = || two(stroke(1, pt!(550, 800), pt!(300, 800), 20), stroke(2, pt!(650, 800), pt!(900, 800), 20));
+        let swipe = || two(stroke(1, pt!(900, 600), pt!(300, 600), 20), stroke(2, pt!(900, 900), pt!(300, 900), 20));
+        // Slow ones: longer than a hold, and than a long one.
+        let slow_pinch = || two(stroke(1, pt!(300, 800), pt!(550, 800), 150), stroke(2, pt!(900, 800), pt!(650, 800), 150));
+        let slow_swipe = || two(stroke(1, pt!(900, 600), pt!(300, 600), 280), stroke(2, pt!(900, 900), pt!(300, 900), 280));
+        // Two fingers tapping, kept down longer than a hold.
+        let two_taps = || vec![(touch(1, FingerStatus::Down, 400, 700), 0), (touch(2, FingerStatus::Down, 700, 700), 800),
+                               (touch(1, FingerStatus::Up, 400, 700), 0), (touch(2, FingerStatus::Up, 700, 700), 20)];
+        // The pivot of a rotation and the finger turning around it.
+        let rotate = || {
+            let mut v = vec![(touch(1, FingerStatus::Down, 600, 800), 20)];
+            v.extend(stroke(2, pt!(900, 800), pt!(900, 400), 20));
+            v.push((touch(1, FingerStatus::Up, 600, 800), 20));
+            v
+        };
+        let cases: [(&str, Box<dyn Fn() -> Vec<(DeviceEvent, u64)>>); 8] = [
+            ("Pinch", Box::new(pinch)), ("Spread", Box::new(spread)), ("MultiSwipe", Box::new(swipe)),
+            ("Pinch", Box::new(slow_pinch)), ("MultiSwipe", Box::new(slow_swipe)),
+            ("MultiTap", Box::new(two_taps)), ("Rotate", Box::new(rotate)), ("Tap", Box::new(|| tap(1, 500, 500))),
+        ];
+        for (name, script) in &cases {
+            assert_eq!(gestures(&script()), vec![name.to_string()], "{} alone", name);
+            let mut with_thumb = vec![(touch(0, FingerStatus::Down, 300, 1500), 800)];
+            with_thumb.extend(script());
+            assert_eq!(gestures(&with_thumb), vec!["HoldFingerShort".to_string(), name.to_string()], "{} beside a thumb", name);
+        }
+    }
+
+    #[test]
+    fn edge_of_the_screen() {
+        let dims = (1264, 1680);
+        assert!(at_edge(pt!(10, 800), dims, 24.0));
+        assert!(at_edge(pt!(1250, 800), dims, 24.0));
+        assert!(at_edge(pt!(600, 5), dims, 24.0));
+        assert!(at_edge(pt!(600, 1670), dims, 24.0));
+        assert!(!at_edge(pt!(30, 800), dims, 24.0));
+        assert!(!at_edge(pt!(600, 1264), dims, 24.0));
+        // Not known (the emulators): no edge.
+        assert!(!at_edge(pt!(0, 0), (0, 0), 24.0));
+    }
+
+    // A thumb resting on the very edge is no hold; taps beside it are taps. (The other
+    // tests' points are far from these edges: the size set here doesn't change them.)
+    #[test]
+    fn resting_on_the_edge_is_no_hold() {
+        set_screen_dims((1264, 1680));
+        let mut script = vec![(touch(0, FingerStatus::Down, 4, 1200), 800)];
+        script.extend(tap(1, 600, 700));
+        script.push((touch(0, FingerStatus::Up, 4, 1200), 20));
+        assert_eq!(gestures(&script), vec!["Tap"]);
+        // A quick tap on the edge is still a tap.
+        assert_eq!(gestures(&tap(0, 4, 1200)), vec!["Tap"]);
     }
 }

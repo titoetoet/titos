@@ -529,6 +529,8 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
     let mut id = 0;
     let mut last_activity = -60;
     let Display { mut dims, mut rotation } = display;
+    // For the gestures: a thumb resting on the edge of the screen is no hold.
+    crate::gesture::set_screen_dims(dims);
     let mut fingers: FxHashMap<i32, Point> = FxHashMap::default();
     let mut packets: FxHashMap<i32, TouchState> = FxHashMap::default();
     let proto = CURRENT_DEVICE.proto;
@@ -741,6 +743,7 @@ pub fn parse_device_events(rx: &Receiver<InputEvent>, ty: &Sender<DeviceEvent>, 
                     if (rotation - next_rotation).abs() % 2 == 1 {
                         mem::swap(&mut dims.0, &mut dims.1);
                     }
+                    crate::gesture::set_screen_dims(dims);
                     rotation = next_rotation;
                     let should_mirror = CURRENT_DEVICE.should_mirror_axes(rotation);
                     mirror_x = should_mirror.0;
