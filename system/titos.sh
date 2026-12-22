@@ -70,8 +70,8 @@ custom_mode() {
 
 # The way back to the Amazon UI, which must not fail and leave the screen as it is. An install
 # older than scripts/kindle/ only has the file on /mnt/us: waited for (up to 5 minutes, the
-# Paperwhite's stale /mnt/us). `off` missing or failing: once more (custom-mode.sh's own advice,
-# with Titos' copy this time). The Amazon UI's job still not started: restart the Kindle. Titos
+# Paperwhite's stale /mnt/us). `off` missing, failing, or done with the Amazon UI's job not
+# started: once more (custom-mode.sh's own advice, with Titos' copy this time). The Amazon UI's job still not started: restart the Kindle. Titos
 # isn't opened by itself at that boot (.amazon-ui-once, read when this script starts), or the
 # restart would end in Titos again.
 custom_mode_off() {
@@ -80,10 +80,14 @@ custom_mode_off() {
 		sleep 2
 		i=$((i + 1))
 	done
-	custom_mode off && return 0
-	echo "--- custom-mode off failed ($?) $(date)" >> info.log
+	# Done only when the Amazon UI's job is started: `off` also says 0 when it has nothing to
+	# turn back on (its list in /var/run gone), whatever is on the screen.
+	custom_mode off
+	status=$?
+	[ $status = 0 ] && amazon_ui_up && return 0
+	echo "--- custom-mode off failed ($status, the Amazon UI $(amazon_ui_up && echo up || echo not up)) $(date)" >> info.log
 	if [ -r "$KIT/custom-mode.sh" ] ; then
-		sh "$KIT/custom-mode.sh" off && return 0
+		sh "$KIT/custom-mode.sh" off && amazon_ui_up && return 0
 	fi
 	# Not all its services are back, but the Amazon UI is: nothing a restart would do better.
 	amazon_ui_up && return 0

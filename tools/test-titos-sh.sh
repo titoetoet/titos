@@ -47,6 +47,23 @@ setup() {
 		EOF
 		chmod +x "$1"
 	}
+	# custom-mode.sh: as the real one, `on` stops the Amazon UI's job and `off` starts it (the
+	# fake initctl reads $WORK/gui); a scenario's step, run after that, may say otherwise.
+	fake_mode() {
+		cat > "$1" <<- EOF
+		#! /bin/sh
+		n=\$(( \$(cat "$WORK/count.$2" 2> /dev/null || echo 0) + 1 ))
+		echo \$n > "$WORK/count.$2"
+		echo "$2 \$*" >> "$LOG"
+		case "\$1" in
+			on) echo stop/waiting > "$WORK/gui" ;;
+			off) echo "start/running, process 1" > "$WORK/gui" ;;
+		esac
+		[ -f "$SCEN/$2.\$n" ] && . "$SCEN/$2.\$n"
+		exit 0
+		EOF
+		chmod +x "$1"
+	}
 	rm -f "$WORK"/count.*
 	fake "$WORK/t/titos" titos
 	fake "$WORK/t/titos-rescue" rescue
@@ -54,7 +71,7 @@ setup() {
 	fake "$WORK/t/apps/files.sh" files
 	fake "$WORK/t/scripts/usb-ssh.sh" usb-ssh
 	fake "$WORK/t/scripts/power-watch.sh" power-watch
-	fake /mnt/us/custom/custom-mode.sh custom-mode
+	fake_mode /mnt/us/custom/custom-mode.sh custom-mode
 	fake "$WORK/bin/lipc-set-prop" lipc-set-prop
 	fake "$WORK/bin/reboot" reboot
 	# df: the real one, unless a scenario says how many KB are free in $WORK/df-free.
@@ -964,7 +981,7 @@ custom-mode off"
 # Titos' own copy of what goes to /mnt/us/custom (scripts/kindle/, in every release).
 kit() {
 	mkdir -p "$WORK/t/scripts/kindle"
-	fake "$WORK/t/scripts/kindle/custom-mode.sh" kit-custom-mode
+	fake_mode "$WORK/t/scripts/kindle/custom-mode.sh" kit-custom-mode
 }
 
 # The folder deleted while the Amazon UI runs: put back from the kit before the Amazon UI stops.
@@ -1000,13 +1017,12 @@ kit-custom-mode off"
 setup
 kit
 step custom-mode.1 <<- 'EOF'
+	echo stop/waiting > "$WORK/gui"
 	exit 1
 EOF
 step kit-custom-mode.1 <<- 'EOF'
-	exit 1
-EOF
-step custom-mode.2 <<- 'EOF'
 	echo stop/waiting > "$WORK/gui"
+	exit 1
 EOF
 run
 [ -e "$WORK/t/.amazon-ui-once" ] && echo "flag written" >> "$LOG"
@@ -1029,6 +1045,39 @@ flag gone
 custom-mode on
 titos
 custom-mode off"
+
+# `off` says it is done but the Amazon UI's job isn't started (nothing in its list to turn back
+# on: exit status 0, the screen as it was): Titos' copy, then a restart. With no copy: a restart.
+setup
+kit
+for f in custom-mode kit-custom-mode ; do step $f.1 <<- 'EOF'
+	echo stop/waiting > "$WORK/gui"
+EOF
+done
+run
+[ -e "$WORK/t/.amazon-ui-once" ] && echo "flag written" >> "$WORK/got"
+expect "custom-mode off says done, no Amazon UI: Titos' copy, then a restart" "titos
+custom-mode off
+kit-custom-mode off
+reboot
+flag written"
+setup
+step custom-mode.1 <<- 'EOF'
+	echo stop/waiting > "$WORK/gui"
+EOF
+run
+expect "custom-mode off says done, no Amazon UI, no copy: a restart" "titos
+custom-mode off
+reboot"
+setup
+kit
+step custom-mode.1 <<- 'EOF'
+	echo stop/waiting > "$WORK/gui"
+EOF
+run
+expect "custom-mode off says done, no Amazon UI: Titos' copy brings it back, no restart" "titos
+custom-mode off
+kit-custom-mode off"
 
 # `off` says it isn't done (a service didn't start again) but the Amazon UI is up: no restart.
 setup
@@ -1137,9 +1186,11 @@ step custom-mode.1 <<- 'EOF'
 	echo stop/waiting > "$WORK/gui"
 EOF
 step custom-mode.2 <<- 'EOF'
+	echo stop/waiting > "$WORK/gui"
 	exit 1
 EOF
 step kit-custom-mode.1 <<- 'EOF'
+	echo stop/waiting > "$WORK/gui"
 	exit 1
 EOF
 run_launcher
@@ -1150,6 +1201,22 @@ custom-mode off
 kit-custom-mode off
 reboot
 flag written"
+
+# ...and `off` saying done with the Amazon UI not up: the same restart.
+setup
+kit
+launcher
+echo start/running > "$WORK/gui"
+for f in custom-mode.2 kit-custom-mode.1 ; do step $f <<- 'EOF'
+	echo stop/waiting > "$WORK/gui"
+EOF
+done
+run_launcher
+expect "launcher: custom-mode off says done, no Amazon UI: Titos' copy, then a restart" "custom-mode on
+demo
+custom-mode off
+kit-custom-mode off
+reboot"
 
 # --- Opening at startup asked for from the drive (TITOS_AUTOSTART_ON / _OFF at the top of /mnt/us):
 # the way to turn it on on the Paperwhite 12, where the installer leaves it off.

@@ -39,6 +39,11 @@ custom_mode() {
 	return 127
 }
 
+# The Amazon UI's job is started (it may still be on its way up).
+amazon_ui_up() {
+	initctl status lab126_gui 2> /dev/null | grep -q 'start/'
+}
+
 # The way back to the Amazon UI, which must not fail and leave the screen as it is (as in
 # titos.sh). Without Titos' copy the file on /mnt/us is waited for (up to 5 minutes). `off`
 # missing or failing: once more, with Titos' copy. The Amazon UI's job still not started: the
@@ -50,12 +55,16 @@ custom_mode_off() {
 		sleep 2
 		i=$((i + 1))
 	done
-	custom_mode off && return 0
-	echo "--- custom-mode off failed ($?) $(date)" >> info.log
+	# Done only when the Amazon UI's job is started: `off` also says 0 when it has nothing to
+	# turn back on, whatever is on the screen.
+	custom_mode off
+	status=$?
+	[ $status = 0 ] && amazon_ui_up && return 0
+	echo "--- custom-mode off failed ($status, the Amazon UI $(amazon_ui_up && echo up || echo not up)) $(date)" >> info.log
 	if [ -r "$KIT_CUSTOM_MODE" ] ; then
-		sh "$KIT_CUSTOM_MODE" off && return 0
+		sh "$KIT_CUSTOM_MODE" off && amazon_ui_up && return 0
 	fi
-	initctl status lab126_gui 2> /dev/null | grep -q 'start/' && return 0
+	amazon_ui_up && return 0
 	echo "--- the Amazon UI isn't coming back: restarting the Kindle $(date)" >> info.log
 	[ -d "${AMAZON_ONCE%/*}" ] && : > "$AMAZON_ONCE"
 	sync
