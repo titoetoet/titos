@@ -4795,15 +4795,6 @@ fn match_rect(chunk: &RenderChunk, rects: &[Boundary]) -> Option<Rectangle> {
 
 /// Whether the reading position is to be saved: `turns` pages gone to since it was, the first
 /// of them `elapsed` ago.
-/// What's said when the book at `path` (in its library) can't be opened: the file is gone or
-/// can't be read, or it has no page. The main loop says it: there is no reader to.
-pub fn cant_open_message(path: &Path) -> String {
-    match path.file_name() {
-        Some(name) => format!("Can't open {}.", name.to_string_lossy()),
-        None => "Can't open this book.".to_string(),
-    }
-}
-
 /// How much longer a due save waits: the last page was gone to `since_turn` ago, and the
 /// reader is to have been left alone for `SAVE_QUIET`. `None`: now, which it also is when
 /// `turns` pages have gone by unsaved and that's too many to wait any longer.
@@ -4915,12 +4906,6 @@ mod tests {
         // The page's end unknown: the later bookmarks aren't on it (they were all removed).
         assert_eq!(bookmarks_on_page(&bookmarks, 100, None), vec![100]);
         assert_eq!(bookmarks_on_page(&bookmarks, 120, None), Vec::<usize>::new());
-    }
-
-    #[test]
-    fn a_book_that_cannot_be_opened_is_named() {
-        assert_eq!(cant_open_message(Path::new("Novels/Dune.epub")), "Can't open Dune.epub.");
-        assert_eq!(cant_open_message(Path::new("")), "Can't open this book.");
     }
 
     #[test]

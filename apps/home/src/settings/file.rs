@@ -15,6 +15,7 @@ use crate::warmth_schedule::WarmthSchedule;
 use crate::night_schedule::NightSchedule;
 use super::{Settings, ButtonScheme, RotationLock, FinishedAction, ButtonHoldSettings,
             ParagraphBreakerSettings, RefreshRatePair, TapZones, RefreshRateSettings, ReaderSettings, HomeSettings, HomeLayout,
+            LibraryStyle,
             LibrarySettings, ImportSettings, BatterySettings, Intermissions, LightPreset};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,6 +145,10 @@ pub struct Home {
     pub date_format: String,
     /// The index of the library shown, in `libraries`.
     pub library: usize,
+    /// The Library screen: "covers" or "list" (its own switch writes it).
+    pub library_style: LibraryStyle,
+    /// Fetch the feeds every few hours without being asked (the Feed's menu has the switch).
+    pub feeds_auto_refresh: bool,
     /// In bytes.
     pub trash_size_limit: u64,
     /// The Kindle's name, on the Wibu banner in place of "Titos"; empty: "Titos".
@@ -230,6 +235,8 @@ impl From<Settings> for TitosToml {
                 time_format: s.time_format,
                 date_format: s.date_format,
                 library: s.selected_library,
+                library_style: s.home.library_style,
+                feeds_auto_refresh: s.home.feeds_auto_refresh,
                 trash_size_limit: s.home.max_trash_size,
                 name: s.home.name,
                 libraries: s.libraries,
@@ -264,7 +271,8 @@ impl From<TitosToml> for Settings {
                 frontlight_levels: LightLevels { intensity: p.intensity, warmth: p.warmth },
             }).collect(),
             home: HomeSettings { layout: t.home.layout, picture: ui::titos_file::moved_picture(&t.home.picture), max_trash_size: t.home.trash_size_limit,
-                                 name: t.home.name.trim().to_string() },
+                                 name: t.home.name.trim().to_string(), library_style: t.home.library_style,
+                                 feeds_auto_refresh: t.home.feeds_auto_refresh },
             reader: ReaderSettings {
                 finished: r.finished,
                 strip_width: r.touch.edge_width,
@@ -499,6 +507,17 @@ warmth = 16.666666
         let sample: toml::Table = toml::from_str(include_str!("../../contrib/titos-sample.toml")).unwrap();
         let defaults: toml::Table = toml::from_str(&toml::to_string(&Settings::default()).unwrap()).unwrap();
         assert_eq!(sample, defaults);
+    }
+
+    #[test]
+    fn the_library_style_is_kept() {
+        let mut s = Settings::default();
+        assert_eq!(s.home.library_style, LibraryStyle::Covers);
+        s.home.library_style = LibraryStyle::List;
+        let text = toml::to_string(&s).unwrap();
+        assert!(text.contains("library-style = \"list\""));
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.home.library_style, LibraryStyle::List);
     }
 
     #[test]
