@@ -183,6 +183,15 @@ for s in deploy/titos-package.sh apps/home/dist.sh apps/home/build.sh "deploy/ap
 	# shellcheck disable=SC2086
 	expect "CARGO_BUILD_TARGET_DIR set: ${s#*/} refuses" 1 "CARGO_TARGET_DIR is set" env CARGO_BUILD_TARGET_DIR="$WORK/elsewhere" $s
 done
+# A cargo config can redirect the build as well: cargo is told where, every time.
+printf '#! /bin/sh\necho "cargo $*" >> "%s"\n' "$WORK/cargo.log" > "$WORK/bin/cargo"
+chmod +x "$WORK/bin/cargo"
+mkdir -p libs && touch libs/libharfbuzz.so
+expect "build.sh builds" 0 "" apps/home/build.sh
+expect "app-dist.sh --build builds" 0 "" deploy/app-dist.sh --build notes
+expect "… every cargo call into this checkout's target/" 0 "3 3" sh -c \
+	'echo "$(wc -l < "$1") $(grep -c -- "^cargo zigbuild --target-dir $2/target " "$1")"' - "$WORK/cargo.log" "$R"
+rm -rf "$WORK/bin/cargo" "$WORK/cargo.log" libs
 mkdir "$WORK/elsewhere"
 ln -s "$WORK/elsewhere" target
 for s in deploy/titos-package.sh apps/home/dist.sh apps/home/build.sh "deploy/app-dist.sh notes"; do
