@@ -2481,6 +2481,14 @@ impl Home {
         self.chapters.clear();
         self.chapter_requests.clear();
         self.rebuild(hub, rq, context);
+        // A library whose database was set aside (now, or at a start the import didn't
+        // outlast) starts empty: its books are listed again, as at Titos' start.
+        if context.library.db_set_aside {
+            for message in startup_notices(context) {
+                hub.send(Event::Notify(message)).ok();
+            }
+            import_in_background(hub, context);
+        }
     }
 
     fn reseed(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {

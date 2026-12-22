@@ -18,6 +18,15 @@ use crate::helpers::{Fingerprint, Fp, save_json, load_json, IsHidden};
 
 pub const METADATA_FILENAME: &str = ".metadata.json";
 pub const FAT32_EPOCH_FILENAME: &str = ".fat32-epoch";
+/// Beside a database that was set aside, until the one that replaces it is saved: the
+/// library is to be listed again, at this start or at one after it.
+const REBUILD_MARKER: &str = ".metadata.rebuild";
+/// What a background import has found so far (the books without their reading states): an
+/// import that's cut short (Titos quits for an app) goes on from it at the next start.
+const PROGRESS_FILENAME: &str = ".metadata.partial.json";
+/// New books between two saves of an import's progress, and the longest between them.
+const PROGRESS_EVERY: usize = 25;
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
 pub const READING_STATES_DIRNAME: &str = ".reading-states";
 /// In the reading states' folder: those of books no longer in the library, kept in case they
 /// come back.
@@ -57,6 +66,21 @@ pub struct Library {
     pending_ops: Option<Vec<DiskOp>>,
     /// Books are gone since the last sweep of the files kept for them (`sweep`).
     removed: bool,
+    /// An import is over and its books are in the database: once that's saved, the marks of
+    /// an import to be done (`REBUILD_MARKER`, `PROGRESS_FILENAME`) go.
+    progress_done: bool,
+    /// The copy an import runs on: its progress, saved now and then.
+    checkpoint: Option<Checkpoint>,
+    /// The copy an import runs on: the books whose reading state came out of the orphans.
+    restored: Vec<Fp>,
+}
+
+struct Checkpoint {
+    path: PathBuf,
+    every: usize,
+    pending: usize,
+    last: std::time::Instant,
+    written: bool,
 }
 
 /// A change to the files kept beside the books (reading states, previews, covers) that an
@@ -95,6 +119,8 @@ pub struct Imported {
     /// no longer match the files).
     ops: Vec<DiskOp>,
     removed: bool,
+    /// The books whose reading state comes out of the orphans (one of `ops` moves its file).
+    restored: Vec<Fp>,
 }
 
 /// What became of a background import's result.
@@ -110,16 +136,39 @@ pub enum ImportOutcome {
 }
 
 impl ImportJob {
+    /// The progress saved every `every` new books (`PROGRESS_EVERY` otherwise).
+    pub fn checkpoint_every(mut self, every: usize) -> ImportJob {
+        if let Some(checkpoint) = self.shadow.checkpoint.as_mut() {
+            checkpoint.every = every.max(1);
+        }
+        self
+    }
+
     /// Walks the library's folders (see `Library::import`). `announce` is told how many new
     /// books there are, if any, before they're read.
     pub fn run(mut self, settings: &ImportSettings, announce: &mut dyn FnMut(usize)) -> Imported {
         // The library's as the copy was made: the import counts as an edit of its own.
         let edits = self.shadow.edits;
+        // What an import that was cut short had found: not read again.
+        let seeded = self.shadow.seed_progress();
         self.shadow.import_with(settings, announce);
+        let mut kept = false;
+        for fp in seeded {
+            let Some(relat) = self.shadow.db.get(&fp).map(|info| info.file.path.clone()) else { continue };
+            kept = true;
+            if let Some(reader) = self.shadow.found_reader_info(fp, &relat) {
+                self.shadow.db[&fp].reader = Some(reader);
+            }
+        }
+        // A long import that got this far is whole on disk, should its result not be taken.
+        if self.shadow.checkpoint.as_ref().is_some_and(|c| c.written && c.pending > 0) {
+            self.shadow.save_progress();
+        }
         Imported {
             home: self.shadow.home,
             edits,
-            changed: self.shadow.has_db_changed,
+            changed: self.shadow.has_db_changed || kept,
+            restored: self.shadow.restored,
             db: self.shadow.db,
             refingerprinted: self.shadow.refingerprinted,
             ops: self.shadow.pending_ops.unwrap_or_default(),
@@ -207,6 +256,9 @@ impl Library {
                 DbFile::Damaged => {
                     db_set_aside = true;
                     db_keep = !set_db_aside(&path);
+                    if !db_keep {
+                        fs::write(home.as_ref().join(REBUILD_MARKER), b"").ok();
+                    }
                 },
                 // An error while reading it says nothing of what it holds: the books are
                 // listed for this session, the file stays.
@@ -214,6 +266,11 @@ impl Library {
                     db_set_aside = true;
                     db_keep = true;
                 },
+            }
+            // Set aside at a start before this one, and not listed again since (Titos quit
+            // before the import was over): still to be done, whatever `import.at-start` says.
+            if home.as_ref().join(REBUILD_MARKER).exists() {
+                db_set_aside = true;
             }
         }
 
@@ -232,7 +289,7 @@ impl Library {
             if let Some(fp) = path.file_stem().and_then(|v| v.to_str())
                                   .and_then(|v| Fp::from_str(v).ok()) {
                 // With an empty database (set aside): read when the import finds the books.
-                if db_set_aside {
+                if mode == LibraryMode::Database && db.is_empty() {
                     continue;
                 }
                 if let Ok(reader_info) = load_json(path).map_err(|e| eprintln!("Can't load reading state: {:#}.", e)) {
@@ -277,8 +334,10 @@ impl Library {
             paths,
             reading_states,
             modified_reading_states: FxHashSet::default(),
-            // An empty database in place of the one set aside: written even if nothing is found.
-            has_db_changed: db_set_aside,
+            // Nothing is written in place of a database that was set aside before the books
+            // are listed again (`import_settled`): saved empty at a sleep or a quit while the
+            // import ran, it was a valid database at the next start, with no book in it.
+            has_db_changed: false,
             db_keep,
             fat32_epoch,
             sort_method,
@@ -290,6 +349,9 @@ impl Library {
             blank_opens: FxHashSet::default(),
             pending_ops: None,
             removed: false,
+            progress_done: false,
+            checkpoint: None,
+            restored: Vec::new(),
         })
     }
 
@@ -429,6 +491,15 @@ impl Library {
                 blank_opens: FxHashSet::default(),
                 pending_ops: Some(Vec::new()),
                 removed: false,
+                progress_done: false,
+                checkpoint: Some(Checkpoint {
+                    path: self.home.join(PROGRESS_FILENAME),
+                    every: PROGRESS_EVERY,
+                    pending: 0,
+                    last: std::time::Instant::now(),
+                    written: false,
+                }),
+                restored: Vec::new(),
             },
         })
     }
@@ -441,6 +512,7 @@ impl Library {
             return ImportOutcome::Stale;
         }
         if !imported.changed {
+            self.import_settled();
             return ImportOutcome::Unchanged;
         }
         // The files first, now that the result is taken: the reading states of the books
@@ -454,12 +526,15 @@ impl Library {
             if let Some(mine) = old.swap_remove(was.get(&fp).unwrap_or(&fp)) {
                 info.reader = mine.reader;
                 info.favorite = mine.favorite;
-            } else if info.reader.is_some() {
-                // A book that's back, with the reading state that was set aside for it:
-                // saved under its name whatever became of the file's move.
-                self.modified_reading_states.insert(fp);
             }
             self.db.insert(fp, info);
+        }
+        // A book that's back, with the reading state that was set aside for it: saved under
+        // its name if the file couldn't be moved back.
+        for fp in imported.restored {
+            if self.db.get(&fp).is_some_and(|info| info.reader.is_some()) && !self.reading_state_path(fp).exists() {
+                self.modified_reading_states.insert(fp);
+            }
         }
         self.refingerprinted = imported.refingerprinted.clone();
         self.settle_refingerprinted();
@@ -476,6 +551,7 @@ impl Library {
         self.paths = self.db.iter().map(|(fp, info)| (info.file.path.clone(), *fp)).collect();
         self.has_db_changed = true;
         self.edits += 1;
+        self.import_settled();
         ImportOutcome::Merged
     }
 
@@ -576,6 +652,13 @@ impl Library {
                     let Some(info) = self.new_entry(path, relat, &md, fp, settings) else { continue };
                     self.db.insert(fp, info);
                     self.paths.insert(relat.to_path_buf(), fp);
+                    // Reading a book's metadata is the slow part: what's found so far is kept.
+                    if let Some(checkpoint) = self.checkpoint.as_mut() {
+                        checkpoint.pending += 1;
+                        if checkpoint.pending >= checkpoint.every || checkpoint.last.elapsed() >= PROGRESS_INTERVAL {
+                            self.save_progress();
+                        }
+                    }
                 }
 
                 self.has_db_changed = true;
@@ -609,6 +692,7 @@ impl Library {
             if self.removed {
                 self.sweep();
             }
+            self.import_settled();
         }
 
         // `has_db_changed` says, until here, whether this import changed anything.
@@ -704,6 +788,12 @@ impl Library {
         if settings.metadata_kinds.contains(&info.file.kind) {
             extract_metadata_from_document(&self.home, &mut info);
         }
+        info.reader = self.found_reader_info(fp, relat);
+        Some(info)
+    }
+
+    /// The reading state there is for a book the database didn't have.
+    fn found_reader_info(&mut self, fp: Fp, relat: &Path) -> Option<ReaderInfo> {
         // A book that was here before: its reading state, set aside, is back.
         let orphan = self.home.join(READING_STATES_DIRNAME).join(ORPHANS_DIRNAME)
                          .join(format!("{}.json", fp));
@@ -711,11 +801,12 @@ impl Library {
             match load_json::<ReaderInfo, _>(&orphan) {
                 Ok(reader_info) => {
                     println!("Reading state back for {}.", relat.display());
-                    info.reader = Some(reader_info);
                     // If its file can't be moved back, it's written anew by the next flush.
                     if !self.disk(DiskOp::Rename(orphan, self.reading_state_path(fp))) {
                         self.modified_reading_states.insert(fp);
                     }
+                    self.restored.push(fp);
+                    return Some(reader_info);
                 },
                 Err(e) => eprintln!("Can't load reading state: {:#}.", e),
             }
@@ -723,10 +814,53 @@ impl Library {
         // A book the database didn't have, with a reading state all the same (the
         // database was set aside and is being filled again): its position, its
         // highlights and its notes are its own, not to be saved over as a new book's.
-        if info.reader.is_none() {
-            info.reader = self.saved_reader_info(fp);
+        self.saved_reader_info(fp)
+    }
+
+    /// The import is over, its books are the database's: a database that was set aside has
+    /// its replacement, to be saved; the marks of an import to be done go with that save.
+    fn import_settled(&mut self) {
+        if self.db_set_aside {
+            self.db_set_aside = false;
+            self.has_db_changed = true;
         }
-        Some(info)
+        self.progress_done = true;
+    }
+
+    /// The books an import that was cut short had found (`PROGRESS_FILENAME`), put in this
+    /// copy as if the database had them: the import checks them as any other (gone, moved)
+    /// and doesn't read them again. Their fingerprints.
+    fn seed_progress(&mut self) -> Vec<Fp> {
+        let path = self.home.join(PROGRESS_FILENAME);
+        if !path.exists() {
+            return Vec::new();
+        }
+        let Ok(found) = load_json::<IndexMap<Fp, Info, FxBuildHasher>, _>(&path)
+                                 .map_err(|e| eprintln!("Can't load the import's progress: {:#}.", e)) else {
+            return Vec::new();
+        };
+        let mut seeded = Vec::new();
+        for (fp, mut info) in found {
+            if self.db.contains_key(&fp) || self.paths.contains_key(&info.file.path) {
+                continue;
+            }
+            info.reader = None;
+            self.paths.insert(info.file.path.clone(), fp);
+            self.db.insert(fp, info);
+            seeded.push(fp);
+        }
+        seeded
+    }
+
+    fn save_progress(&mut self) {
+        let Some(mut checkpoint) = self.checkpoint.take() else { return };
+        match save_json(&self.db, &checkpoint.path) {
+            Ok(()) => checkpoint.written = true,
+            Err(e) => eprintln!("Can't save the import's progress: {:#}.", e),
+        }
+        checkpoint.pending = 0;
+        checkpoint.last = std::time::Instant::now();
+        self.checkpoint = Some(checkpoint);
     }
 
     /// The reading state on disk for `fp`, if there's one that can be read.
@@ -1382,12 +1516,19 @@ impl Library {
 
         self.modified_reading_states = failed;
 
-        // Never over a database that couldn't be read or set aside (`db_keep`).
-        if self.has_db_changed && !self.db_keep {
+        // Never over a database that couldn't be read or set aside (`db_keep`), and not
+        // before the books of one that was set aside are listed again (`db_set_aside`).
+        if self.has_db_changed && !self.db_keep && !self.db_set_aside {
             match save_json(&self.db, self.home.join(METADATA_FILENAME)) {
                 Ok(()) => self.has_db_changed = false,
                 Err(e) => eprintln!("Can't save database: {:#}.", e),
             }
+        }
+        // The import's books are saved: nothing is left to be done again at the next start.
+        if self.progress_done && !self.has_db_changed && !self.db_keep {
+            self.progress_done = false;
+            fs::remove_file(self.home.join(PROGRESS_FILENAME)).ok();
+            fs::remove_file(self.home.join(REBUILD_MARKER)).ok();
         }
     }
 
@@ -1730,6 +1871,71 @@ mod tests {
         fs::write(home.join("notes.txt"), "not a book at all").unwrap();
         assert!(library.entry_for_file(&home.join("notes.txt"), &import_settings()).is_none());
         assert!(library.entry_for_file(Path::new("/nonexistent/x.epub"), &import_settings()).is_none());
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn a_database_set_aside_is_rebuilt_even_over_several_starts() {
+        use super::ImportOutcome;
+        let home = fresh_home("db-rebuild-durable");
+        fs::write(home.join("a.epub"), "AAAA").unwrap();
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        library.import(&import_settings());
+        library.sync_reader_info("a.epub", &marked(42));
+        library.flush();
+        let db = home.join(super::METADATA_FILENAME);
+        fs::write(&db, "{ \"cut").unwrap();
+
+        // Set aside; Titos sleeps or quits for an app while the import runs: the empty
+        // database isn't saved in the place of the one that was damaged.
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        assert!(library.db_set_aside);
+        let found = library.import_job().unwrap().run(&import_settings(), &mut |_| ());
+        library.flush();
+        drop(found);
+        assert!(!db.exists(), "an empty database was saved before its books were listed again");
+        // The next start still knows the books are to be listed again.
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        assert!(library.db_set_aside && library.db.is_empty());
+        let found = library.import_job().unwrap().run(&import_settings(), &mut |_| ());
+        assert_eq!(library.finish_import(found), ImportOutcome::Merged);
+        assert!(!library.db_set_aside);
+        library.flush();
+        let again = Library::new(&home, LibraryMode::Database).unwrap();
+        assert!(!again.db_set_aside && again.db.len() == 1);
+        assert!(again.db[0].reader.as_ref().is_some_and(|r| r.bookmarks.contains(&42)));
+        assert!(!home.join(super::REBUILD_MARKER).exists());
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn an_import_cut_short_goes_on_at_the_next_start() {
+        use super::ImportOutcome;
+        let home = fresh_home("import-progress");
+        for (name, text) in [("a.epub", "A"), ("b.epub", "BB"), ("c.epub", "CCC")] {
+            fs::write(home.join(name), text).unwrap();
+        }
+        let library = Library::new(&home, LibraryMode::Database).unwrap();
+        let mut announced = Vec::new();
+        let found = library.import_job().unwrap().checkpoint_every(1).run(&import_settings(), &mut |n| announced.push(n));
+        assert_eq!(announced, [3]);
+        // Titos quits for an app before the result is taken.
+        drop(found);
+        drop(library);
+        assert!(home.join(super::PROGRESS_FILENAME).exists());
+        assert!(!home.join(super::METADATA_FILENAME).exists());
+
+        // One of the books is gone meanwhile. The others aren't read again.
+        fs::remove_file(home.join("c.epub")).unwrap();
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        let mut announced = Vec::new();
+        let found = library.import_job().unwrap().run(&import_settings(), &mut |n| announced.push(n));
+        assert!(announced.is_empty(), "the books found before were read again");
+        assert_eq!(library.finish_import(found), ImportOutcome::Merged);
+        assert_eq!(library.db.len(), 2);
+        library.flush();
+        assert!(!home.join(super::PROGRESS_FILENAME).exists());
+        assert_eq!(Library::new(&home, LibraryMode::Database).unwrap().db.len(), 2);
         fs::remove_dir_all(&home).ok();
     }
 
