@@ -103,7 +103,25 @@ elif pidof titos > /dev/null ; then
 	touch /tmp/titos_deploy
 	# shellcheck disable=SC2046
 	kill $(pidof titos)
-	while pidof titos > /dev/null ; do sleep 1 ; done
+	# Waited for, but not for ever (as deploy/kindle-install.sh does): a Titos that hangs doesn't
+	# hear TERM, and this script sat here with the screen as it was. KILL after 20 s; still there
+	# 5 s later: given up, and the flag goes, or titos.sh would take Titos' next quit (the menu
+	# "Amazon UI") for a deploy and not bring the Amazon UI back.
+	QUIT_WAIT=${TITOS_QUIT_WAIT:-20}
+	i=0
+	while pidof titos > /dev/null ; do
+		i=$((i + 1))
+		if [ "$i" -eq "$QUIT_WAIT" ] ; then
+			echo "Titos hasn't quit after $QUIT_WAIT s: KILL."
+			# shellcheck disable=SC2046
+			kill -9 $(pidof titos) 2> /dev/null
+		elif [ "$i" -ge $((QUIT_WAIT + 5)) ] ; then
+			rm -f /tmp/titos_deploy
+			echo "Titos doesn't quit: not starting @NAME@."
+			exit 1
+		fi
+		sleep 1
+	done
 elif [ "$RETURN" != titos ] && initctl status lab126_gui 2> /dev/null | grep -q 'start/' ; then
 	RETURN_TO=amazon
 fi

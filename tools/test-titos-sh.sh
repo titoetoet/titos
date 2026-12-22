@@ -891,4 +891,103 @@ unset TITOS_CUSTOM_WAIT
 expect "no custom-mode.sh at all: restart" "titos
 reboot"
 
+# --- An app's launcher (system/app-launcher.sh, the template: here "demo", Titos' folder moved to
+# the test's). pidof and pgrep are fakes: the real ones see the host's processes, and the
+# launcher kills what pidof names.
+
+launcher() {
+	mkdir -p "$WORK/app"
+	sed -e 's/@ID@/demo/g' -e 's/@NAME@/Demo/g' -e 's/@LIGHT@/0/' -e 's/@RETURN@/back/' -e '/^@[A-Z]*@$/d' \
+		-e "s|/var/local/titos|$WORK/t|g" "$ROOT/system/app-launcher.sh" > "$WORK/app/demo.sh"
+	fake "$WORK/app/demo" demo
+	# titos.sh, started when the app quits: only said.
+	fake "$WORK/t/titos.sh" titos.sh
+	cat > "$WORK/bin/pidof" <<- 'EOF'
+	#! /bin/sh
+	[ "$1" = titos ] && pid=$(cat "$WORK/titos.pid" 2> /dev/null) && kill -0 "$pid" 2> /dev/null && echo "$pid" && exit 0
+	exit 1
+	EOF
+	printf '#! /bin/sh\nexit 1\n' > "$WORK/bin/pgrep"
+	chmod +x "$WORK/bin/pidof" "$WORK/bin/pgrep"
+	rm -f "$WORK/titos.pid"
+}
+
+# A Titos that doesn't hear TERM (hung). $1 "zombie": nor is it gone after KILL (never reaped,
+# so its pid stays: what a process stuck in the kernel looks like to pidof).
+hung_titos() {
+	if [ "$1" = zombie ] ; then
+		sh -c 'sleep 60 & echo $! > "$WORK/titos.pid"; exec sleep 61' > /dev/null 2>&1 &
+	else
+		sh -c 'trap "" TERM; sleep 60 & echo $! > "$WORK/titos.pid"; wait' > /dev/null 2>&1 &
+	fi
+	HOLDER=$!
+	while [ ! -s "$WORK/titos.pid" ] ; do sleep 1 ; done
+}
+
+run_launcher() {
+	LAUNCHER_STATUS=0
+	(cd "$WORK/app" && PATH="$WORK/bin:$PATH" timeout 60 sh ./demo.sh > /dev/null 2>&1) || LAUNCHER_STATUS=$?
+	grep -v -e '^lipc-set-prop' "$LOG" | sed 's/ *$//' > "$WORK/got" || true
+	# No watchers here.
+	STOPS="1 1"
+}
+
+setup
+launcher
+hung_titos
+export TITOS_QUIT_WAIT=2
+run_launcher
+[ -e /tmp/titos_deploy ] && echo "titos_deploy kept for titos.sh" >> "$WORK/got"
+expect "launcher: Titos doesn't hear TERM: KILL, then the app" "demo
+titos.sh
+titos_deploy kept for titos.sh"
+
+setup
+launcher
+hung_titos zombie
+run_launcher
+unset TITOS_QUIT_WAIT
+kill "$HOLDER" 2> /dev/null
+echo "status $LAUNCHER_STATUS" >> "$WORK/got"
+[ -e /tmp/titos_deploy ] || echo "titos_deploy gone" >> "$WORK/got"
+expect "launcher: Titos never quits: given up, /tmp/titos_deploy cleared" "status 1
+titos_deploy gone"
+
+# From the Amazon UI, /mnt/us/custom deleted: Titos' copy of custom-mode.sh, both ways.
+setup
+kit
+launcher
+find /mnt/us/custom -delete
+echo start/running > "$WORK/gui"
+step kit-custom-mode.1 <<- 'EOF'
+	echo stop/waiting > "$WORK/gui"
+EOF
+run_launcher
+expect "launcher from the Amazon UI, /mnt/us/custom deleted: Titos' copy, on and off" "kit-custom-mode on
+demo
+kit-custom-mode off"
+
+# ...and `off` failing with the Amazon UI not up: a restart, Titos not opened at that boot.
+setup
+kit
+launcher
+echo start/running > "$WORK/gui"
+step custom-mode.1 <<- 'EOF'
+	echo stop/waiting > "$WORK/gui"
+EOF
+step custom-mode.2 <<- 'EOF'
+	exit 1
+EOF
+step kit-custom-mode.1 <<- 'EOF'
+	exit 1
+EOF
+run_launcher
+[ -e "$WORK/t/.amazon-ui-once" ] && echo "flag written" >> "$WORK/got"
+expect "launcher: custom-mode off fails, no Amazon UI: restart" "custom-mode on
+demo
+custom-mode off
+kit-custom-mode off
+reboot
+flag written"
+
 exit $FAILED
