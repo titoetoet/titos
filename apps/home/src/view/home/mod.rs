@@ -303,7 +303,7 @@ pub fn unsaved_reading_notice(context: &mut Context) -> Option<String> {
 /// One import at a time: asked for while one runs (an outdated result, another library
 /// chosen), it starts when that one ends (`Action::ImportAgain`), on the library as it is then.
 pub fn import_in_background(hub: &Hub, context: &Context) {
-    if !IMPORT_GATE.enter() {
+    if !IMPORT_GATE.enter(context.library.db_set_aside) {
         return;
     }
     set_shown_library(&context.library.home);
@@ -347,11 +347,10 @@ pub fn import_in_background(hub: &Hub, context: &Context) {
 /// the shown one's (two libraries set on one folder in `titos.toml`: the thread found Home's
 /// library among "the others", left it to Home and asked for another import, every time).
 fn other_libraries(libraries: &[crate::settings::LibrarySettings], selected: usize, shown: &Path) -> Vec<(PathBuf, LibraryMode)> {
-    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let mut seen = vec![real(shown)];
+    let mut seen = vec![resolved(shown)];
     let mut others = Vec::new();
     for (index, library) in libraries.iter().enumerate() {
-        let path = real(&library.path);
+        let path = resolved(&library.path);
         if index == selected || seen.contains(&path) {
             continue;
         }
@@ -377,24 +376,28 @@ struct GateState {
     running: bool,
     /// Another import was asked for while this one runs.
     again: bool,
+    /// That one rebuilds a database that was set aside: started however long the chain is.
+    rebuild: bool,
     /// The imports in a row that were each asked for during the one before.
     chain: u8,
 }
 
 impl ImportGate {
     const fn new() -> ImportGate {
-        ImportGate { state: Mutex::new(GateState { running: false, again: false, chain: 0 }) }
+        ImportGate { state: Mutex::new(GateState { running: false, again: false, rebuild: false, chain: 0 }) }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, GateState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Whether an import may start. If one is running, it's noted that another is wanted.
-    fn enter(&self) -> bool {
+    /// Whether an import may start. If one is running, it's noted that another is wanted, and
+    /// whether it's to rebuild a database: nothing is saved before that one is taken.
+    fn enter(&self, rebuild: bool) -> bool {
         let mut state = self.state();
         if state.running {
             state.again = true;
+            state.rebuild |= rebuild;
             return false;
         }
         state.running = true;
@@ -414,8 +417,9 @@ impl ImportGate {
     fn leave(&self) -> bool {
         let mut state = self.state();
         state.running = false;
-        if std::mem::take(&mut state.again) && state.chain < IMPORT_CHAIN_MAX {
-            state.chain += 1;
+        let rebuild = std::mem::take(&mut state.rebuild);
+        if std::mem::take(&mut state.again) && (rebuild || state.chain < IMPORT_CHAIN_MAX) {
+            state.chain = state.chain.saturating_add(1);
             return true;
         }
         state.chain = 0;
@@ -432,32 +436,62 @@ impl ImportGate {
 static IMPORT_GATE: ImportGate = ImportGate::new();
 
 lazy_static! {
-    /// The folder of the library Home shows (`context.library`). Held by the import thread
-    /// while it saves one of the others: Home doesn't load a library that's being written.
-    static ref SHOWN_LIBRARY: Mutex<Option<PathBuf>> = Mutex::new(None);
+    /// The library Home shows (`context.library`). Held by the import thread while it saves one
+    /// of the others: Home doesn't load a library that's being written.
+    static ref SHOWN_LIBRARY: Mutex<ShownLibrary> = Mutex::new(ShownLibrary::default());
+}
+
+#[derive(Default)]
+struct ShownLibrary {
+    /// Its folder, resolved (two paths may name one folder).
+    home: Option<PathBuf>,
+    /// How many times Home came to each library: one it came to and left while the import
+    /// thread walked its folders isn't as that thread read it.
+    visits: FxHashMap<PathBuf, u64>,
+}
+
+impl ShownLibrary {
+    fn set(&mut self, home: &Path) {
+        let home = resolved(home);
+        if self.home.as_ref() != Some(&home) {
+            *self.visits.entry(home.clone()).or_default() += 1;
+            self.home = Some(home);
+        }
+    }
+
+    /// `None`: Home shows it. Otherwise how many times it did (`visits`).
+    fn left(&self, home: &Path) -> Option<u64> {
+        let home = resolved(home);
+        (self.home.as_ref() != Some(&home)).then(|| self.visits.get(&home).copied().unwrap_or(0))
+    }
+}
+
+fn resolved(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn shown_library() -> std::sync::MutexGuard<'static, ShownLibrary> {
+    SHOWN_LIBRARY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn set_shown_library(home: &Path) {
-    *SHOWN_LIBRARY.lock().unwrap_or_else(|e| e.into_inner()) = Some(home.to_path_buf());
+    shown_library().set(home);
 }
 
 /// Imports a library that isn't the one shown, on the import thread, and saves it. Not if
-/// Home shows it, or loaded it while its folders were walked (`during` is the walk's
+/// Home shows it, or came to it while its folders were walked (`during` is the walk's
 /// `announce`): two `Library` on one folder would save over each other. The walk changes no
 /// file (`ImportJob`), so dropping its result leaves the library as Home loaded it.
 /// Whether the library was dealt with (`false`: it's Home's now, to be imported there).
 fn import_shelved(path: &Path, mode: LibraryMode, settings: &crate::settings::ImportSettings,
                   during: &mut dyn FnMut(usize)) -> bool {
-    let shown = |path: &Path| SHOWN_LIBRARY.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(path);
-    if shown(path) {
-        return false;
-    }
+    let Some(visits) = shown_library().left(path) else { return false };
     let Ok(mut library) = Library::new(path, mode).map_err(|e| eprintln!("{:#?}", e)) else { return true };
     let Some(job) = library.import_job() else { return true };
     let found = job.run(settings, during);
     // Held until the library is saved.
-    let shown = SHOWN_LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
-    if shown.as_deref() == Some(path) {
+    let shown = shown_library();
+    if shown.left(path) != Some(visits) {
         return false;
     }
     library.finish_import(found);
@@ -2554,13 +2588,15 @@ impl Home {
                 fs::create_dir(&trash_path)?;
             }
             let mut trash = open_trash(trash_path, &context.settings.import)?;
+            let before: FxHashSet<PathBuf> = trash.paths.keys().cloned().collect();
             context.library.move_to(path, &mut trash)?;
-            let (mut files, _) = trash.list(&trash.home, None, false);
+            let (files, _) = trash.list(&trash.home, None, false);
             let mut size = files.iter().map(|info| info.file.size).sum::<u64>();
             if size > context.settings.home.max_trash_size {
-                sort(&mut files, SortMethod::Added, true);
-                while size > context.settings.home.max_trash_size {
-                    let info = files.pop().unwrap();
+                for info in erased_first(files, &before) {
+                    if size <= context.settings.home.max_trash_size {
+                        break;
+                    }
                     if let Err(e) = trash.remove(&info.file.path) {
                         eprintln!("Can't erase {}: {:#}", info.file.path.display(), e);
                         break;
@@ -2615,7 +2651,7 @@ impl Home {
         }
         let library_settings = context.settings.libraries[index].clone();
         // Not while the import thread saves it; and from here on that thread leaves it alone.
-        let mut shown = SHOWN_LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shown = shown_library();
         let library = match Library::new(&library_settings.path, library_settings.mode) {
             Ok(library) => library,
             Err(e) => {
@@ -2623,9 +2659,10 @@ impl Home {
                 return;
             },
         };
-        *shown = Some(library.home.clone());
-        drop(shown);
+        // The one left is saved before that thread may read it.
         context.library.flush();
+        shown.set(&library.home);
+        drop(shown);
         context.library = library;
         context.settings.selected_library = index;
         self.sort_method = library_settings.sort_method;
@@ -2743,7 +2780,14 @@ fn make_cover(job: &CoverJob) {
     }
 }
 
-/// The files and folders in the trash, its library's own files (hidden) left out.
+/// The books of a trash that's over its limit, in the order they're erased: the oldest first,
+/// and never one that wasn't there `before` (the book just moved to it).
+fn erased_first(mut files: Vec<Info>, before: &FxHashSet<PathBuf>) -> Vec<Info> {
+    files.retain(|info| before.contains(&info.file.path));
+    sort(&mut files, SortMethod::Added, false);
+    files
+}
+
 /// The trash's library. No import ever runs on it (a hidden folder, not one of the settings'
 /// libraries), so a database of its own that was damaged and set aside is listed again here,
 /// from the files: left empty, the trash forgot every book but the one just moved to it, and
@@ -2754,10 +2798,18 @@ fn open_trash(path: PathBuf, settings: &crate::settings::ImportSettings) -> Resu
         // Only what the limit needs (the files, their sizes): no book is opened for its title.
         let settings = crate::settings::ImportSettings { metadata_kinds: Default::default(), ..settings.clone() };
         trash.import(&settings);
+        // Listed now, not added now: as old as their files, for the order they're erased in.
+        let home = trash.home.clone();
+        for info in trash.db.values_mut() {
+            if let Ok(time) = home.join(&info.file.path).metadata().and_then(|md| md.modified()) {
+                info.added = chrono::DateTime::<chrono::Local>::from(time).naive_local();
+            }
+        }
     }
     Ok(trash)
 }
 
+/// The files and folders in the trash, its library's own files (hidden) left out.
 fn trash_files(trash: &Path) -> impl Iterator<Item = PathBuf> {
     fs::read_dir(trash).into_iter().flatten().flatten()
         .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
@@ -3660,18 +3712,31 @@ mod tests {
     }
 
     #[test]
+    fn the_book_just_deleted_isnt_the_first_erased() {
+        let book = |name: &str, day: u32| Info {
+            file: crate::metadata::FileInfo { path: PathBuf::from(name), .. Default::default() },
+            added: chrono::NaiveDate::from_ymd_opt(2026, 1, day).unwrap().and_hms_opt(0, 0, 0).unwrap(),
+            .. Default::default()
+        };
+        let before = ["new.epub", "old.epub"].map(PathBuf::from).into_iter().collect();
+        let order: Vec<PathBuf> = erased_first(vec![book("new.epub", 20), book("deleted.epub", 1), book("old.epub", 10)], &before)
+            .into_iter().map(|info| info.file.path).collect();
+        assert_eq!(order, ["old.epub", "new.epub"].map(PathBuf::from));
+    }
+
+    #[test]
     fn one_import_at_a_time() {
         let gate = ImportGate::new();
-        assert!(gate.enter());
+        assert!(gate.enter(false));
         // Asked for while it runs (an outdated result): not a second thread, noted.
-        assert!(!gate.enter());
-        assert!(!gate.enter());
+        assert!(!gate.enter(false));
+        assert!(!gate.enter(false));
         assert!(gate.leave(), "the import asked for meanwhile is forgotten");
         // Nothing asked for meanwhile: nothing to start.
-        assert!(gate.enter());
+        assert!(gate.enter(false));
         assert!(!gate.leave());
         // The import thread came upon the library Home shows now.
-        assert!(gate.enter());
+        assert!(gate.enter(false));
         gate.ask_again();
         assert!(gate.leave());
     }
@@ -3696,7 +3761,7 @@ mod tests {
         let gate = ImportGate::new();
         let mut started = 0;
         for _ in 0..50 {
-            assert!(gate.enter());
+            assert!(gate.enter(false));
             gate.ask_again();
             if !gate.leave() {
                 break;
@@ -3704,11 +3769,19 @@ mod tests {
             started += 1;
         }
         assert_eq!(started, IMPORT_CHAIN_MAX, "an import that asks for another never stops");
+        // A database to rebuild isn't dropped for the length of the chain.
+        for _ in 0..10 {
+            assert!(gate.enter(false));
+            assert!(!gate.enter(true));
+            assert!(gate.leave());
+        }
+        assert!(gate.enter(false));
+        assert!(!gate.leave());
         // The chain is over, not the imports: the next request is served, and its follow-up.
-        assert!(gate.enter());
-        assert!(!gate.enter());
+        assert!(gate.enter(false));
+        assert!(!gate.enter(false));
         assert!(gate.leave());
-        assert!(gate.enter());
+        assert!(gate.enter(false));
         assert!(!gate.leave());
     }
 
@@ -3756,7 +3829,7 @@ mod tests {
             let gate = gate.clone();
             thread::spawn(move || {
                 for _ in 0..200_000 {
-                    if gate.enter() {
+                    if gate.enter(false) {
                         gate.leave();
                     }
                 }
@@ -3788,8 +3861,14 @@ mod tests {
         // Home switches to the other one while its folders are walked: not saved from here.
         assert!(!import_shelved(&other, LibraryMode::Database, &settings, &mut |_| set_shown_library(&other)));
         assert!(!db(&other).exists(), "a library Home has loaded was saved by the import thread");
-        // Left alone by Home: imported and saved.
+        // Home came to it and left it meanwhile: it may have changed, not saved either.
         set_shown_library(&shown);
+        assert!(!import_shelved(&other, LibraryMode::Database, &settings, &mut |_| {
+            set_shown_library(&other);
+            set_shown_library(&shown);
+        }));
+        assert!(!db(&other).exists(), "a library Home changed meanwhile was saved over");
+        // Left alone by Home: imported and saved.
         assert!(import_shelved(&other, LibraryMode::Database, &settings, &mut |_| ()));
         assert!(db(&other).exists());
         fs::remove_dir_all(&root).ok();

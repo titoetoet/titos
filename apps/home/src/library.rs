@@ -107,6 +107,13 @@ impl DiskOp {
     }
 }
 
+/// Where a library's `edits` start: apart for each one loaded, so that an import started for a
+/// library that was left and loaded again since isn't taken for this one's.
+fn first_edit() -> u64 {
+    static LOADED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    LOADED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32
+}
+
 /// What a reading state holds that a reader would miss: its marks (bookmarks, highlights,
 /// notes), then whether it has a position at all. `None`: a blank one (a book just opened).
 fn state_weight(reader: &ReaderInfo) -> Option<usize> {
@@ -117,8 +124,9 @@ fn state_weight(reader: &ReaderInfo) -> Option<usize> {
 /// Moves a reading state to the name its book has now. There may be one already (an import
 /// that was cut short after its files and before its database did this once; a reader opened
 /// since on the book as the old database has it wrote the other): the one that has content
-/// stays, of two the one with more marks (the moved one if they have as many), and the other
-/// is set aside with the orphans, not deleted. Only a blank state is dropped.
+/// stays, of two the one with more marks (if they have as many, the moved one, unless it comes
+/// out of the orphans: that's the older one), and the other is set aside with the orphans under
+/// a name of its own, not deleted. Only a blank state is dropped.
 /// Whether there's a state under the new name.
 fn rename_state(from: &Path, to: &Path) -> bool {
     if !from.exists() {
@@ -128,27 +136,34 @@ fn rename_state(from: &Path, to: &Path) -> bool {
         return fs::rename(from, to).is_ok();
     }
     let weight = |path: &Path| load_json::<ReaderInfo, _>(path).ok().map(|reader| state_weight(&reader));
+    let orphan = |path: &Path| path.parent().and_then(|dir| dir.file_name()).is_some_and(|n| n == ORPHANS_DIRNAME);
     let set_aside = |path: &Path| {
-        let Some((dir, name)) = path.parent().zip(path.file_name()) else { return false };
-        if dir.file_name().is_some_and(|n| n == ORPHANS_DIRNAME) {
-            return true;
-        }
-        let orphans = dir.join(ORPHANS_DIRNAME);
+        let Some((dir, stem)) = path.parent().zip(path.file_stem()) else { return false };
+        let orphans = if orphan(path) { dir.to_path_buf() } else { dir.join(ORPHANS_DIRNAME) };
         fs::create_dir_all(&orphans).ok();
-        fs::rename(path, orphans.join(name)).is_ok()
+        // Never onto one that's there: it may be another state of the same book, even `from`.
+        let stem = stem.to_string_lossy();
+        let free = std::iter::once(format!("{}.json", stem))
+            .chain((1..).map(|n| format!("{}-{}.json", stem, n)))
+            .map(|name| orphans.join(name)).find(|p| !p.exists());
+        free.is_some_and(|free| fs::rename(path, free).is_ok())
     };
     match (weight(from), weight(to)) {
         // Nothing in the one to move: the one that's there is the book's.
         (Some(None), _) => { fs::remove_file(from).ok(); true },
         // It can't be read, the other is there: kept aside, in case.
-        (None, _) => { set_aside(from); true },
-        // Nothing (that can be read) in the one that's there.
-        (Some(Some(_)), Some(None)) | (Some(Some(_)), None) => fs::rename(from, to).is_ok(),
+        (None, _) => { if !orphan(from) { set_aside(from); } true },
+        // Nothing in the one that's there.
+        (Some(Some(_)), Some(None)) => fs::rename(from, to).is_ok(),
+        // Nothing that can be read.
+        (Some(Some(_)), None) => set_aside(to) && fs::rename(from, to).is_ok(),
         (Some(Some(moved)), Some(Some(there))) => {
-            if moved >= there {
+            if moved > there || (moved == there && !orphan(from)) {
                 set_aside(to) && fs::rename(from, to).is_ok()
             } else {
-                set_aside(from);
+                if !orphan(from) {
+                    set_aside(from);
+                }
                 true
             }
         },
@@ -399,7 +414,7 @@ impl Library {
             reverse_order: sort_method.reverse_order(),
             show_hidden: false,
             db_set_aside,
-            edits: 0,
+            edits: first_edit(),
             refingerprinted: Vec::new(),
             blank_opens: FxHashSet::default(),
             refused: Vec::new(),
@@ -816,7 +831,7 @@ impl Library {
                 if path.parent() == Some(reading_states_dir.as_path())
                    && path.extension().is_some_and(|e| e == "json") {
                     fs::create_dir_all(&orphans_dir).ok();
-                    if fs::rename(&path, orphans_dir.join(entry.file_name())).is_ok() {
+                    if rename_state(&path, &orphans_dir.join(entry.file_name())) {
                         continue;
                     }
                     eprintln!("Can't set aside the reading state {}.", path.display());
@@ -869,6 +884,12 @@ impl Library {
         if orphan.exists() {
             match load_json::<ReaderInfo, _>(&orphan) {
                 Ok(reader_info) => {
+                    // The book has another one, that says as much or more: that one is its own
+                    // (as `rename_state` has it), and what a reader is to be given.
+                    if let Some(saved) = self.saved_reader_info(fp)
+                                             .filter(|saved| state_weight(saved) >= state_weight(&reader_info)) {
+                        return Some(saved);
+                    }
                     println!("Reading state back for {}.", relat.display());
                     // If its file can't be moved back, it's written anew by the next flush.
                     if !self.disk(DiskOp::RenameState(orphan, self.reading_state_path(fp))) {
@@ -2163,6 +2184,59 @@ mod tests {
     }
 
     #[test]
+    fn an_orphan_never_takes_the_place_of_a_state_that_says_more() {
+        use super::{load_json, save_json};
+        use crate::helpers::Fingerprint;
+        // The marks of the state set aside, and of the one the book has: which is the book's.
+        for (aside, own, kept) in [(3, 1, 3), (1, 3, 3), (0, 0, 0)] {
+            for background in [false, true] {
+                let home = fresh_home(&format!("orphan-pair-{}-{}-{}", aside, own, background));
+                let state = |page: usize, marks: usize| {
+                    let mut reader = marked(page);
+                    reader.bookmarks = (0..marks).collect();
+                    reader
+                };
+                let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+                let book = home.join("a.epub");
+                fs::write(&book, "AAAA").unwrap();
+                let fp = book.metadata().unwrap().fingerprint(library.fat32_epoch).unwrap();
+                let path = library.reading_state_path(fp);
+                let orphans = path.with_file_name(super::ORPHANS_DIRNAME);
+                fs::create_dir_all(&orphans).unwrap();
+                save_json(&state(100, aside), orphans.join(path.file_name().unwrap())).unwrap();
+                save_json(&state(200, own), &path).unwrap();
+                if background {
+                    let found = library.import_job().unwrap().run(&import_settings(), &mut |_| ());
+                    library.finish_import(found);
+                } else {
+                    library.import(&import_settings());
+                }
+                let case = format!("{} aside, {} own, background: {}", aside, own, background);
+                let page = if aside > own { 100 } else { 200 };
+                let is_kept = |r: &ReaderInfo| r.bookmarks.len() == kept && r.current_page == page;
+                // In memory as on disk, and the other one isn't lost.
+                assert!(library.db[&fp].reader.as_ref().is_some_and(is_kept), "{}", case);
+                assert!(is_kept(&load_json::<ReaderInfo, _>(&path).unwrap()), "{}", case);
+                let left: Vec<usize> = fs::read_dir(&orphans).unwrap().flatten()
+                    .map(|e| load_json::<ReaderInfo, _>(e.path()).unwrap().current_page).collect();
+                assert_eq!(left, [300 - page], "{}", case);
+                fs::remove_dir_all(&home).ok();
+            }
+        }
+    }
+
+    #[test]
+    fn an_import_from_before_a_library_was_loaded_again_is_stale() {
+        let home = fresh_home("loaded-again");
+        fs::write(home.join("a.epub"), "AAAA").unwrap();
+        let library = Library::new(&home, LibraryMode::Database).unwrap();
+        let found = library.import_job().unwrap().run(&import_settings(), &mut |_| ());
+        let mut again = Library::new(&home, LibraryMode::Database).unwrap();
+        assert_eq!(again.finish_import(found), super::ImportOutcome::Stale);
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
     fn of_two_reading_states_the_one_that_says_more_stays() {
         let home = fresh_home("rename-state");
         let (from, to) = (home.join("1.json"), home.join("2.json"));
@@ -2191,7 +2265,8 @@ mod tests {
         // One that can't be read is kept aside too.
         fs::write(&from, "{ cut sho").unwrap();
         assert!(super::rename_state(&from, &to) && page(&to) == Some(7));
-        assert!(orphan("1.json").exists() && !from.exists());
+        assert!(orphan("1-1.json").exists() && !from.exists());
+        assert_eq!(page(&orphan("1.json")), Some(3));
         fs::remove_dir_all(&home).ok();
     }
 
