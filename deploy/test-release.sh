@@ -288,6 +288,35 @@ rm -r "$WORK/kindle/lock"
 touch "$WORK/kindle/broken"
 expect "Titos that doesn't start: said" 0 "WARNING: Titos didn't start" start
 
+# ------------------------------------------------------------------ titos-deploy.sh (ssh faked)
+
+# ssh and scp write down what they were asked; ssh fails where $WORK/ssh-fail names a word of it.
+cat > "$WORK/bin/ssh" << EOF
+#! /bin/sh
+cat > /dev/null
+echo "ssh \$*" >> "$WORK/ssh.log"
+for w in \$(cat "$WORK/ssh-fail" 2> /dev/null); do
+	case "\$*" in *\$w*) exit 7 ;; esac
+done
+exit 0
+EOF
+printf '#! /bin/sh\necho "scp $*" >> "%s"\n' "$WORK/ssh.log" > "$WORK/bin/scp"
+chmod +x "$WORK/bin/ssh" "$WORK/bin/scp"
+export KINDLE_HOST=kindle.invalid KINDLE_APP_DIR=/var/local/titos
+dist 1702 hard
+steps() { sed -n 's/^ssh kindle.invalid sh \([^ ]*\).*/\1/p' "$WORK/ssh.log" | sed 's|.*/||' | tr '\n' ' '; rm -f "$WORK/ssh.log"; }
+expect "deploy" 0 "" deploy/titos-deploy.sh
+expect "… install, post-update, start" 0 "kindle-install.sh post-update.sh -s " steps
+echo kindle-install > "$WORK/ssh-fail"
+expect "the install fails: its status" 1 "failed at the install, status 7" deploy/titos-deploy.sh
+expect "… Titos started again, nothing else" 0 "kindle-install.sh -s " steps
+echo post-update > "$WORK/ssh-fail"
+expect "post-update.sh fails: its status" 1 "failed at post-update.sh" deploy/titos-deploy.sh
+expect "… Titos started again, then the links" 0 "kindle-install.sh post-update.sh -s -s " steps
+echo "kindle-install -s" > "$WORK/ssh-fail"
+expect "the Kindle gone after the install began: said how to start Titos" 1 "setsid sh /var/local/titos/titos.sh" deploy/titos-deploy.sh
+rm -f "$WORK/ssh-fail" "$WORK/ssh.log"
+
 # ------------------------------------------------------------------ check-scripts.sh
 
 mkdir -p "$WORK/dist/scripts"

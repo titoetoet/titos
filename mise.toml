@@ -143,34 +143,13 @@ ssh "$KINDLE_HOST" sh -s "$KINDLE_APP_DIR" < deploy/titos-start.sh
 
 [tasks."titos:deploy"]
 description = "Chép apps/home/dist/ sang Kindle qua SSH rồi mở lại Titos"
-dir = "apps/home"
 # titos:smoke: không deploy khi lật trang, chọn chữ, Look Up hay Explain hỏng trên giả lập.
 depends = ["titos:dist", "titos:smoke"]
 # Deploy tách hard-link font/thư viện của app này: nối lại (deploy/kindle-dedupe.sh).
 depends_post = ["kindle:dedupe"]
-# Kindle không có rsync: gửi bằng tar qua SSH cho deploy/kindle-install.sh: khóa deploy, kiểm tra
-# chỗ trên /var/local trước khi dừng Titos, chép bản mới cạnh bản cũ trong lúc Titos vẫn chạy, rồi
-# mới dừng Titos và đổi tên (lỗi thì trả lại bản cũ). Hỏng giữa chừng: Titos vẫn là bản cũ, đủ mục.
-# Titos phải dừng trước khi đổi: thay thư viện/font mà Titos đang map thì nó chết vì "Bus error"
-# (màn hình e-ink vẫn giữ hình cũ nên trông như còn chạy mà không nhận chạm).
-# /tmp/titos_deploy (script tạo) báo cho titos.sh đừng bật lại UI Amazon khi Titos dừng.
-# titos.toml (và Settings.toml.old), .metadata.json, info.log trên máy không bị đụng tới.
-# apps/: chỉ thay launcher của Titos; launcher các deploy khác thêm vào (audiobooks.sh…) vẫn còn.
-# Khác rsync --delete: file thừa của bản cũ (nằm ngoài các mục của dist/) không bị xoá.
-run = '''
-set -e
-# Tar vào file trước, không qua pipe: sh không có pipefail, tar hỏng giữa chừng sẽ không ai biết.
-tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
-tar -C dist -cf "$tmp" --exclude titos.toml --exclude Settings.toml --exclude Settings.toml.old --exclude .metadata.json --exclude info.log .
-scp -q ../../deploy/kindle-install.sh "$KINDLE_HOST:/var/tmp/"
-ssh "$KINDLE_HOST" sh /var/tmp/kindle-install.sh "$KINDLE_APP_DIR" titos apps < "$tmp"
-# Dọn những gì bản cũ để lại (launcher Primitive Browser, bố cục bàn phím Plato…): cùng script
-# mà bản cập nhật chạy (system/scripts/post-update.sh).
-ssh "$KINDLE_HOST" sh "$KINDLE_APP_DIR/scripts/post-update.sh" "$KINDLE_APP_DIR"
-# Mở lại Titos (deploy vừa dừng nó; để vậy thì màn hình trông như bị treo).
-ssh "$KINDLE_HOST" sh -s "$KINDLE_APP_DIR" < ../../deploy/titos-start.sh
-'''
+# deploy/titos-deploy.sh: tar qua SSH cho deploy/kindle-install.sh, post-update.sh, rồi mở lại Titos
+# dù bước nào hỏng (Titos bị dừng mà không mở lại thì màn hình trông như bị treo).
+run = "deploy/titos-deploy.sh"
 
 [tasks."titos:release"]
 description = "Kiểm tra, đóng gói và ký bản phát hành Titos + các app (tar.gz, chữ ký minisign, latest.json) vào target/titos-release/"
