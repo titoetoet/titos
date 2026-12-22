@@ -48,7 +48,9 @@ const ARTICLES_VERSION: u32 = 2;
 const FULL_CONTENT_LEN: usize = 1500;
 
 /// A larger feed, picture or page is refused: several are downloaded at once, in memory.
-const MAX_FEED_SIZE: u64 = 2 << 20;
+/// A feed with its articles in full is a few MB, inflated (which is what counts here): refused, none
+/// of its articles would show.
+const MAX_FEED_SIZE: u64 = 8 << 20;
 const MAX_IMAGE_SIZE: u64 = 3 << 20;
 pub const MAX_PAGE_SIZE: u64 = 5 << 20;
 /// A picture of more pixels isn't decoded for its thumbnail: a few MB can hold a huge one
