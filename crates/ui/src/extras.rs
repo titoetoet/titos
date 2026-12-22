@@ -23,6 +23,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -417,7 +418,11 @@ pub fn install(places: &Places, pack: &Pack) -> Result<Installed, String> {
     let downloads = places.downloads();
     fs::create_dir_all(&downloads).map_err(|e| format!("Can't create {}: {}.", downloads.display(), e))?;
     check_room(pack, free_space(&downloads))?;
-    let archive = downloads.join(format!("{}.tar.gz", pack.id));
+    sweep(&downloads);
+    // A name of its own: the same pack asked for twice (two themes needing a font) mustn't
+    // write over the download being unpacked.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let archive = downloads.join(format!("{}-{}-{}.tar.gz", pack.id, std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let status = Command::new("curl")
         .args(["-fsSL", "--retry", "3", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60",
                "--proto", "=https,http", "--max-filesize", &pack.size.to_string(), "-o"])
@@ -435,6 +440,16 @@ pub fn install(places: &Places, pack: &Pack) -> Result<Installed, String> {
     let result = install_archive(places, pack, &archive);
     fs::remove_file(&archive).ok();
     result
+}
+
+/// Takes away downloads cut off by a restart: none still being written is an hour old.
+fn sweep(downloads: &Path) {
+    let old = |m: fs::Metadata| m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a.as_secs() > 3600);
+    for entry in fs::read_dir(downloads).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().ends_with(".tar.gz") && entry.metadata().is_ok_and(old) {
+            fs::remove_file(entry.path()).ok();
+        }
+    }
 }
 
 /// Bytes a user's program can still write on the file system of `path` (none: unknown).
@@ -455,32 +470,33 @@ fn check_room(pack: &Pack, free: Option<u64>) -> Result<(), String> {
     }
 }
 
-/// The length and sha256 of a file, read a piece at a time.
-fn digest(path: &Path) -> io::Result<(u64, String)> {
-    let mut file = File::open(path)?;
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0u8; 64 * 1024];
-    let mut length = 0u64;
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buffer[..n]);
-        length += n as u64;
+/// Hashes and counts what is read through it.
+struct Hashed<R> {
+    inner: R,
+    hash: Sha256,
+    length: u64,
+}
+
+impl<R: Read> Read for Hashed<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buffer)?;
+        self.hash.update(&buffer[..n]);
+        self.length += n as u64;
+        Ok(n)
     }
-    Ok((length, hash.finalize().iter().map(|b| format!("{:02x}", b)).collect()))
 }
 
 /// Installs a downloaded archive of `pack`: checked against the catalog first.
 pub fn install_archive(places: &Places, pack: &Pack, archive: &Path) -> Result<Installed, String> {
+    let file = File::open(archive).map_err(|e| format!("Can't read the download: {}.", e))?;
+    install_open(places, pack, file)
+}
+
+fn install_open(places: &Places, pack: &Pack, archive: File) -> Result<Installed, String> {
     let _one_at_a_time = lock();
-    let (length, sum) = digest(archive).map_err(|e| format!("Can't read the download: {}.", e))?;
+    let length = archive.metadata().map_err(|e| format!("Can't read the download: {}.", e))?.len();
     if length != pack.size {
         return Err(format!("The download has {} bytes, not {}.", length, pack.size));
-    }
-    if sum != pack.sha256.to_lowercase() {
-        return Err("The download is damaged (sha256): not installed.".to_string());
     }
     // Unpacked next to where it goes (same file system), then moved in.
     let stage = places.state.join("stage").join(&pack.id);
@@ -493,8 +509,8 @@ pub fn install_archive(places: &Places, pack: &Pack, archive: &Path) -> Result<I
     result
 }
 
-fn install_staged(places: &Places, pack: &Pack, archive: &Path, stage: &Path) -> Result<Installed, String> {
-    let files = unpack(archive, pack.kind, stage)?;
+fn install_staged(places: &Places, pack: &Pack, archive: File, stage: &Path) -> Result<Installed, String> {
+    let files = unpack_checked(archive, pack, stage)?;
     if files.is_empty() {
         return Err(format!("{} has nothing in it.", pack.name));
     }
@@ -614,12 +630,30 @@ fn is_picture_path(path: &Path) -> bool {
         && matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg")
 }
 
+/// [`unpack`], with the sha256 taken from the very bytes unpacked, to the end of the file:
+/// what's staged is only used when they are the ones the catalog names.
+fn unpack_checked(archive: File, pack: &Pack, stage: &Path) -> Result<Vec<String>, String> {
+    let hashed = Hashed { inner: archive, hash: Sha256::new(), length: 0 };
+    let mut gz = flate2::read::GzDecoder::new(io::BufReader::new(hashed));
+    let files = unpack(&mut gz, pack.kind, stage);
+    // The rest of the gzip stream (its checksum), then whatever follows it.
+    let whole = io::copy(&mut gz, &mut io::sink());
+    let mut rest = gz.into_inner();
+    io::copy(&mut rest, &mut io::sink()).map_err(|e| format!("Can't read the download: {}.", e))?;
+    let hashed = rest.into_inner();
+    let sum: String = hashed.hash.finalize().iter().map(|b| format!("{:02x}", b)).collect();
+    if hashed.length != pack.size || sum != pack.sha256.to_lowercase() {
+        return Err("The download is damaged (sha256): not installed.".to_string());
+    }
+    let files = files?;
+    whole.map_err(|e| format!("Bad pack: {}.", e))?;
+    Ok(files)
+}
+
 /// The files of a pack's archive (`files/…` in a .tar.gz), checked: plain files only, paths
 /// that stay in their folder, the kinds of files the pack's kind may bring, within the sizes.
 /// Written into `stage` one at a time (never the whole pack in memory): their names.
-fn unpack(archive: &Path, kind: ExtraKind, stage: &Path) -> Result<Vec<String>, String> {
-    let file = File::open(archive).map_err(|e| format!("Can't read the download: {}.", e))?;
-    let gz = flate2::read::GzDecoder::new(io::BufReader::new(file));
+fn unpack(gz: &mut impl Read, kind: ExtraKind, stage: &Path) -> Result<Vec<String>, String> {
     let mut archive = tar::Archive::new(gz);
     let mut files = std::collections::BTreeSet::new();
     let mut total = 0u64;
@@ -940,6 +974,59 @@ mod tests {
         assert!(check_room(&Pack { unpacked: 0, ..pack.clone() }, Some(20_000_000)).is_err());
         assert!(check_room(&pack, None).is_ok());
         assert!(free_space(&p.state).is_some_and(|f| f > 0));
+    }
+
+    #[test]
+    fn what_is_unpacked_is_what_was_hashed() {
+        let p = places("swap");
+        let data = archive(&[("files/ui-wifi.svg", b"<svg>signed</svg>")]);
+        let (pack, path) = pack_for(&p, "x", ExtraKind::Icons, "1", &data);
+        let open = File::open(&path).unwrap();
+        // Written over once open, as a second download did: same length, other bytes.
+        let mut other = data.clone();
+        *other.last_mut().unwrap() ^= 1;
+        fs::write(&path, &other).unwrap();
+        assert!(install_open(&p, &pack, open).unwrap_err().contains("damaged"));
+        assert!(!p.icons.join("x").exists() && !p.state.join("stage").exists());
+        // Bytes after the archive count too.
+        let mut longer = data.clone();
+        longer.extend(b"more");
+        fs::write(&path, &longer).unwrap();
+        let pack = Pack { size: longer.len() as u64, ..pack };
+        assert!(install_archive(&p, &pack, &path).unwrap_err().contains("damaged"));
+        assert!(!p.icons.join("x").exists());
+    }
+
+    #[test]
+    fn the_same_pack_downloaded_twice_at_once() {
+        use std::net::TcpListener;
+        let p = places("same");
+        let data = archive(&[("files/ui-wifi.svg", b"<svg/>")]);
+        let (mut pack, _) = pack_for(&p, "cats", ExtraKind::Icons, "1", &data);
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        pack.url = format!("http://{}/cats.tar.gz", server.local_addr().unwrap());
+        // Both downloads are under way before either ends.
+        let served = std::thread::spawn(move || {
+            let mut clients: Vec<_> = (0..2).map(|_| {
+                let mut client = server.accept().unwrap().0;
+                let _ = client.read(&mut [0; 4096]).unwrap();
+                write!(client, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len()).unwrap();
+                client.write_all(&data[..10]).unwrap();
+                client
+            }).collect();
+            for client in &mut clients {
+                client.write_all(&data[10..]).unwrap();
+            }
+        });
+        let both: Vec<_> = (0..2).map(|_| {
+            let (p, pack) = (p.clone(), pack.clone());
+            std::thread::spawn(move || install(&p, &pack))
+        }).collect();
+        for t in both {
+            t.join().unwrap().unwrap();
+        }
+        served.join().unwrap();
+        assert_eq!(fs::read_dir(p.downloads()).unwrap().count(), 0);
     }
 
     #[test]
