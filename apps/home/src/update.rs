@@ -556,6 +556,8 @@ pub fn outcome_message(o: &Outcome) -> String {
 #[derive(Debug, Clone)]
 pub enum UpdateEvent {
     Checked { auto: bool, result: Result<Option<Available>, String> },
+    /// Wi-Fi is there: go on with the download that Titos quitting cut off.
+    Resume,
     Downloaded(Result<Ready, String>),
     /// Checked again, right before the install.
     Verified(Result<Ready, String>),
@@ -630,9 +632,8 @@ impl Updater {
         if self.busy {
             return;
         }
-        if let Some(a) = self.unfinished.take() {
-            println!("Going on with the download of Titos {}.", a.name());
-            self.spawn_download(a, true, hub);
+        if self.unfinished.is_some() {
+            hub.send(Event::SoftwareUpdate(UpdateEvent::Resume)).ok();
         } else if due(&context.settings.update, self.woke) {
             self.spawn_check(true, hub, context);
         }
@@ -760,6 +761,19 @@ impl Updater {
                 notify(format!("Downloading Titos {} ({}): Titos stays usable meanwhile.", a.name(), a.size_mb()));
                 change_state(|s| s.pending = Some(Pending { release: a.clone(), signature: None, told: 0 }));
                 self.spawn_download(a, false, hub);
+            },
+            Event::SoftwareUpdate(UpdateEvent::Resume) => {
+                // Low: it stays for the next time Wi-Fi comes on.
+                if self.busy || Self::battery_low(context) {
+                    return false;
+                }
+                let Some(a) = self.unfinished.take() else { return false };
+                if let Err(e) = check_space(&a) {
+                    eprintln!("Update: {}", e);
+                    return false;
+                }
+                println!("Going on with the download of Titos {}.", a.name());
+                self.spawn_download(a, true, hub);
             },
             Event::SoftwareUpdate(UpdateEvent::Downloaded(result)) => {
                 self.busy = false;
