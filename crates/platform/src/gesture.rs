@@ -178,6 +178,13 @@ where E: From<DeviceEvent> + From<GestureEvent> + Send + 'static {
     ry
 }
 
+/// As `gesture_events`, straight into `ty` (an app's hub): no thread in between to pass
+/// every event on.
+pub fn gesture_events_into<E>(rx: Receiver<DeviceEvent>, ty: Sender<E>)
+where E: From<DeviceEvent> + From<GestureEvent> + Send + 'static {
+    thread::spawn(move || parse_gesture_events(&rx, &ty));
+}
+
 // A hold that may come: checked when its time comes, against what happened since.
 #[derive(Debug, Clone, Copy)]
 enum Pending {

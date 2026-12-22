@@ -26,8 +26,8 @@ use crate::context::Context;
 use crate::font::Fonts;
 use crate::framebuffer::{Framebuffer, KindleFramebuffer, UpdateMode};
 use crate::frontlight::{Frontlight, LightLevels};
-use crate::gesture::gesture_events;
-use crate::input::{device_events, display_rotate_event, raw_events, DeviceEvent};
+use crate::gesture::gesture_events_into;
+use crate::input::{device_events, display_rotate_event, raw_events, DeviceEvent, FingerStatus};
 use crate::kindle;
 use crate::lightsensor::LightSensor;
 use crate::notification::Notification;
@@ -227,6 +227,42 @@ fn forward<T: Send + 'static>(rx: Receiver<T>, tx: &Sender<Event>, wrap: fn(T) -
     });
 }
 
+/// Queues `evt` behind `pending`. A finger's move takes the place of the move of the same
+/// finger still waiting at the end of the queue (other fingers' moves between them or not):
+/// when the loop is behind (a slow draw), the views get where the finger is, not every
+/// point it went through. Never across another kind of event: their order stays. (The
+/// gesture recognizer, ahead of the loop, still gets every point.)
+fn enqueue(pending: &mut VecDeque<Event>, evt: Event) -> bool {
+    if let Event::Device(DeviceEvent::Finger { status: FingerStatus::Motion, id, .. }) = evt {
+        for queued in pending.iter_mut().rev() {
+            match queued {
+                Event::Device(DeviceEvent::Finger { status: FingerStatus::Motion, id: other, .. }) => {
+                    if *other == id {
+                        *queued = evt;
+                        return false;
+                    }
+                },
+                _ => break,
+            }
+        }
+    }
+    pending.push_back(evt);
+    true
+}
+
+/// The next event of the loop: everything that waits in `rx` is taken at once (`enqueue`).
+fn next_event(rx: &Receiver<Event>, pending: &mut VecDeque<Event>, dropped: &mut usize) -> Option<Event> {
+    if pending.is_empty() {
+        pending.push_back(rx.recv().ok()?);
+    }
+    while let Ok(evt) = rx.try_recv() {
+        if !enqueue(pending, evt) {
+            *dropped += 1;
+        }
+    }
+    pending.pop_front()
+}
+
 fn clock_ticks(tx: &Sender<Event>) {
     let tx = tx.clone();
     thread::spawn(move || loop {
@@ -276,10 +312,9 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
     if let Some(path) = inputs.accelerometer {
         kindle::accelerometer_events(path, raw_sender.clone());
     }
-    let touch_screen = gesture_events(device_events(raw_receiver, context.display, context.button_scheme));
-
     let (tx, rx) = mpsc::channel();
-    forward(touch_screen, &tx, |evt| evt);
+    // The gestures' thread sends straight into the hub.
+    gesture_events_into(device_events(raw_receiver, context.display, context.button_scheme), tx.clone());
     forward(kindle::system_events(), &tx, Event::Device);
     forward(termination, &tx, Event::Device);
     clock_ticks(&tx);
@@ -303,8 +338,15 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
     let mut unread: Vec<String> = Vec::new();
     println!("{} is running.", spec.name);
 
-    while let Ok(evt) = rx.recv() {
+    // What waits behind the event being handled, and how many moves were folded (trace).
+    let mut pending = VecDeque::new();
+    let mut folded = 0;
+    while let Some(evt) = next_event(&rx, &mut pending, &mut folded) {
         let started = Instant::now();
+        if trace && folded > 0 {
+            eprintln!("    {} finger moves folded, {} events waiting", folded, pending.len());
+        }
+        folded = 0;
         if trace && !matches!(evt, Event::ClockTick | Event::Device(DeviceEvent::Finger { .. }) | Event::Device(DeviceEvent::UserActivity)) {
             let mut line = format!("{:?}", evt);
             line.truncate(line.char_indices().nth(120).map_or(line.len(), |(i, _)| i));
@@ -447,7 +489,7 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
 
     let (tx, rx) = mpsc::channel();
     let (ty, ry) = mpsc::channel();
-    forward(gesture_events(ry), &tx, |evt| evt);
+    gesture_events_into(ry, tx.clone());
     clock_ticks(&tx);
 
     let (script_tx, script_rx) = mpsc::channel::<ScriptCommand>();
@@ -546,6 +588,7 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gesture::GestureEvent;
 
     #[test]
     fn rotation_lock() {
@@ -558,6 +601,41 @@ mod tests {
         assert!(rotation_allowed(None, 3, true));
         assert!(!rotation_allowed(Some("portrait"), 1, true));
         assert!(!rotation_allowed(Some("landscape"), 1, true));
+    }
+
+    fn moved(id: i32, x: i32) -> Event {
+        Event::Device(DeviceEvent::Finger { id, time: 0.0, status: FingerStatus::Motion, position: pt!(x, 0) })
+    }
+
+    fn summary(pending: &VecDeque<Event>) -> Vec<String> {
+        pending.iter().map(|e| match e {
+            Event::Device(DeviceEvent::Finger { id, status, position, .. }) => format!("{} {:?} {}", id, status, position.x),
+            Event::Gesture(_) => "gesture".to_string(),
+            other => format!("{:?}", other),
+        }).collect()
+    }
+
+    // Only the last waiting move of each finger is kept, in its place; a move never jumps
+    // over a lift, a landing or a gesture.
+    #[test]
+    fn waiting_moves_are_folded() {
+        let (tx, rx) = mpsc::channel();
+        let up = Event::Device(DeviceEvent::Finger { id: 0, time: 0.0, status: FingerStatus::Up, position: pt!(30, 0) });
+        for evt in [moved(0, 10), moved(1, 100), moved(0, 20), moved(1, 110), moved(0, 30), up,
+                    Event::Gesture(GestureEvent::Tap(pt!(30, 0))), moved(1, 120), Event::ClockTick, moved(1, 130), moved(1, 140)] {
+            tx.send(evt).unwrap();
+        }
+        let (mut pending, mut dropped) = (VecDeque::new(), 0);
+        let first = next_event(&rx, &mut pending, &mut dropped).unwrap();
+        pending.push_front(first);
+        assert_eq!(summary(&pending), ["0 Motion 30", "1 Motion 110", "0 Up 30", "gesture", "1 Motion 120", "ClockTick", "1 Motion 140"]);
+        assert_eq!(dropped, 4);
+        // Nothing waiting: the loop blocks on the channel, and ends with it.
+        pending.clear();
+        tx.send(moved(0, 1)).unwrap();
+        assert!(next_event(&rx, &mut pending, &mut dropped).is_some());
+        drop(tx);
+        assert!(next_event(&rx, &mut pending, &mut dropped).is_none());
     }
 
     #[test]
