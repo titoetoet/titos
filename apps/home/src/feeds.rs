@@ -874,9 +874,8 @@ pub(crate) fn parse_tag(input: &str) -> (Element, bool, usize) {
                         value = decode_entities(&input[start..i]).into_owned();
                     }
                 }
-                if key.is_empty() {
-                    i += 1;
-                } else {
+                // No name (`="x"`): dropped. `i` is past its `=` already, on a character boundary.
+                if !key.is_empty() {
                     elem.attrs.push((key, value));
                 }
             },
@@ -1438,6 +1437,40 @@ mod tests {
         assert_eq!(sanitize_html(html),
                    "<p>One</p><p>Two \u{a0}<br/>three<div>x<span>y</span></div>\
                     <ul><li>a</li><li>b</li></ul><a href=\"/l?a=1&amp;b=2\">l</a></p>");
+    }
+
+    #[test]
+    fn malformed_attributes() {
+        // An attribute without a name, right before a letter of several bytes.
+        let (elem, _, len) = parse_tag("<a =\"x\"é>");
+        assert_eq!((elem.attrs, len), (vec![("é".to_string(), String::new())], "<a =\"x\"é>".len()));
+        // Nor does it take the tag's end with it.
+        assert_eq!(sanitize_html("<p =\"x\">Một</p><p =>Hai</p>"), "<p>Một</p><p>Hai</p>");
+        assert_eq!(sanitize_html("<a ==\"x\"é href='/ộ'>đ</a>"), "<a href=\"/ộ\">đ</a>");
+    }
+
+    /// Any soup of these pieces: nothing panics, and the tags' lengths stay in the text.
+    #[test]
+    fn tag_soup() {
+        const PIECES: &[&str] = &["<", ">", "/", "=", "\"", "'", " ", "a", "é", "ộ", "\u{1f600}", "<a", "<img", "src", "&", ";",
+                                  "&#x1ed9;", "<!--", "-->", "<![CDATA[", "]]>", "</", "<?", "<!", "<font", "</font>", "İ"];
+        let mut seed: u32 = 1;
+        for _ in 0..2_000 {
+            let mut soup = String::new();
+            for _ in 0..12 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                soup.push_str(PIECES[(seed >> 16) as usize % PIECES.len()]);
+            }
+            sanitize_html(&soup);
+            parse_xml(&soup);
+            first_img(&soup);
+            google_news_summary(&soup, "a");
+            hnrss_summary(&soup);
+            crate::readable::article(&soup, "https://example.com/");
+            for (i, _) in soup.match_indices('<') {
+                assert!(soup[i..].is_char_boundary(parse_tag(&soup[i..]).2), "{}", soup);
+            }
+        }
     }
 
     #[test]
