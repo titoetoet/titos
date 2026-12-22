@@ -3556,7 +3556,7 @@ mod tests {
         assert!(layout_has_content(&layout("[[row]]\nheight = 400\nblocks = [{ kind = \"library\" }]\n"), area));
         // Room alone, a row taller than the screen allows.
         assert!(!layout_has_content(&layout("[[row]]\nheight = 400\nblocks = [{ kind = \"space\" }]\n"), area));
-        assert!(!layout_has_content(&layout("[[row]]\nheight = \"rest\"\nmin-height = 4000\nblocks = [{ kind = \"library\" }]\n"), area));
+        assert!(!layout_has_content(&layout("[[row]]\nheight = \"rest\"\nmin-height = 2000\nblocks = [{ kind = \"library\" }]\n"), area));
         // The same row on a screen with no room for it.
         assert!(!layout_has_content(&layout("[[row]]\nheight = 400\nmin-height = 400\nblocks = [{ kind = \"library\" }]\n"),
                                     rect![0, 60, 1264, 300]));
