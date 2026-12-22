@@ -287,6 +287,30 @@ pub fn date(time: Option<SystemTime>) -> String {
         .unwrap_or_else(|| "—".to_string())
 }
 
+// ------------------------------------------------------------------ Protected files
+
+/// In the home (`/mnt/us`), what the Kindle needs to start Titos and to be reached: the
+/// jailbreak's SSH, the scripts run at boot, the Amazon UI's launchers.
+const PROTECTED: [&str; 5] = ["jobman", "custom", "Applications", "emergency.sh", "DISABLE_LAUNCHER"];
+
+/// Whether `path` can't be moved, renamed or deleted here: everything outside `home` (the
+/// system, the apps and their data in `/var/local`), `home` itself, and [`PROTECTED`] with
+/// what's in them. Where the entry really is decides: links and `..` on the way are followed,
+/// but not a link that `path` itself is (moving or deleting it leaves its target alone).
+/// Protected too when that can't be told.
+pub fn is_protected(path: &Path, home: &Path) -> bool {
+    // No name (`/`, `a/..`).
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return true };
+    let (Ok(parent), Ok(home)) = (parent.canonicalize(), home.canonicalize()) else { return true };
+    let real = parent.join(name);
+    let Ok(inside) = real.strip_prefix(&home) else { return true };
+    match inside.components().next() {
+        // `/mnt/us` is FAT: `Emergency.sh` is `emergency.sh`.
+        Some(first) => PROTECTED.iter().any(|p| first.as_os_str().eq_ignore_ascii_case(p)),
+        None => true,
+    }
+}
+
 // ------------------------------------------------------------------ Operations
 
 /// A name that's free in `dir`: `name`, else "name (2).ext", "name (3).ext"…
@@ -505,6 +529,60 @@ mod tests {
         let mut v = vec!["Part 10", "part 2", "Part 1", "apple"];
         v.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(v, ["apple", "Part 1", "part 2", "Part 10"]);
+    }
+
+    #[test]
+    fn protected() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("fm-protected-{}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        let (home, local) = (root.join("mnt/us"), root.join("var/local"));
+        for dir in [home.join("documents/custom"), home.join("jobman/ssh"), home.join("custom"), home.join("Applications/Titos"),
+                    local.join("titos"), local.join("notes")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(home.join("emergency.sh"), "x").unwrap();
+        let protected = |p: PathBuf| is_protected(&p, &home);
+
+        // The user's own.
+        assert!(!protected(home.join("documents")));
+        assert!(!protected(home.join("documents/a.epub")));
+        assert!(!protected(home.join("custom fonts")));
+        // Only at the top of the home.
+        assert!(!protected(home.join("documents/custom")));
+        assert!(!protected(home.join("documents/emergency.sh")));
+        // The list, what's inside, and in any case.
+        for name in ["jobman", "custom", "Applications", "emergency.sh", "DISABLE_LAUNCHER", "Emergency.SH", "CUSTOM"] {
+            assert!(protected(home.join(name)), "{}", name);
+        }
+        assert!(protected(home.join("jobman/ssh")));
+        assert!(protected(home.join("Applications/Titos/titos.sh")));
+        // The home itself, what holds it, and the rest of the system.
+        for p in [home.clone(), root.join("mnt"), local.join("titos"), local.join("notes/a.md"), local.clone(),
+                  PathBuf::from("/"), PathBuf::from("/etc/passwd"), PathBuf::from("/var/local/titos")] {
+            assert!(protected(p.clone()), "{}", p.display());
+        }
+        // A sibling whose name starts the same.
+        fs::create_dir_all(root.join("mnt/us2")).unwrap();
+        assert!(protected(root.join("mnt/us2/a")));
+        // `..`
+        assert!(protected(home.join("documents/../jobman")));
+        assert!(protected(home.join("documents/../../../var/local/titos")));
+        assert!(protected(home.join("documents/..")));
+        assert!(!protected(local.join("../../mnt/us/documents/a.epub")));
+        // Links: what they lead to is protected, the link itself isn't.
+        symlink(&local, home.join("documents/link")).unwrap();
+        symlink(home.join("jobman"), home.join("documents/ssh")).unwrap();
+        assert!(protected(home.join("documents/link/titos")));
+        assert!(protected(home.join("documents/ssh/ssh")));
+        assert!(!protected(home.join("documents/link")));
+        // The home reached through a link.
+        symlink(&home, root.join("us")).unwrap();
+        assert!(!is_protected(&root.join("us/documents"), &home));
+        assert!(is_protected(&home.join("jobman"), &root.join("us")));
+        // A folder that's gone.
+        assert!(protected(home.join("missing/a")));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
