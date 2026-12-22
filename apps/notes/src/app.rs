@@ -94,6 +94,8 @@ enum Filter {
 enum ConfirmKind {
     Trash,
     DeleteForever,
+    // Every note of the trash (no path).
+    EmptyTrash,
     // The last of `rescues`: opened in the editor.
     Restore,
 }
@@ -125,6 +127,7 @@ enum Action {
     Trash(usize),
     Restore(usize),
     DeleteForever(usize),
+    EmptyTrash,
     // The editor's.
     Format(Fmt),
     EditorMore,
@@ -154,14 +157,17 @@ enum Fmt {
 type Popup = Menu<Action>;
 type Confirm = Dialog<(PathBuf, ConfirmKind)>;
 
-/// Asks before moving the note titled `title` to the trash, or deleting it.
+/// Asks before moving the note titled `title` to the trash, deleting or restoring it (or what
+/// `title` says, for the whole trash).
 fn confirm(path: PathBuf, title: &str, kind: ConfirmKind) -> Confirm {
     let (question, verb) = match kind {
         ConfirmKind::Trash => ("Move to the trash?", "Move"),
         ConfirmKind::DeleteForever => ("Delete forever?", "Delete"),
         ConfirmKind::Restore => ("Restore an unsaved note?", "Restore"),
+        ConfirmKind::EmptyTrash => ("Empty the trash?", "Empty"),
     };
-    Dialog::new(question, format!("“{}”", title), verb, (path, kind))
+    let message = if kind == ConfirmKind::EmptyTrash { title.to_string() } else { format!("“{}”", title) };
+    Dialog::new(question, message, verb, (path, kind))
 }
 
 // The cards of a page.
@@ -285,7 +291,9 @@ pub struct NotesApp {
     rescue_dirs: Vec<PathBuf>,
     rescues: Vec<Rescue>,
     active: Vec<Note>,
+    // Read when the trash is shown (`Tab::Trash`), else only counted.
     trashed: Vec<Note>,
+    trash_count: usize,
     screen: Screen,
     tab: Tab,
     filter: Filter,
@@ -358,6 +366,7 @@ impl NotesApp {
             rescue_dirs,
             active: Vec::new(),
             trashed: Vec::new(),
+            trash_count: 0,
             screen: Screen::List(ListState { query: None }),
             tab: Tab::All,
             filter: Filter::All,
@@ -619,9 +628,11 @@ impl NotesApp {
             _ => ("arrow-left", Action::Back),
         };
         let items = match &self.screen {
-            Screen::List(_) if searching || self.tab != Tab::All => Vec::new(),
+            Screen::List(_) if searching => Vec::new(),
+            Screen::List(_) if self.tab == Tab::Trash && self.trashed.is_empty() => Vec::new(),
+            Screen::List(_) if self.tab == Tab::Trash => vec![(HeaderItem::Chip { label: "Empty trash", active: false }, Action::EmptyTrash)],
             Screen::List(_) => vec![(HeaderItem::Icon("plus"), Action::New),
-                                    (HeaderItem::Badge("trash", self.trashed.len()), Action::Tab(Tab::Trash))],
+                                    (HeaderItem::Badge("trash", self.trash_count), Action::Tab(Tab::Trash))],
             Screen::View(_) => vec![(HeaderItem::Icon("clock"), Action::RemindViewing), (HeaderItem::Icon("edit"), Action::Edit),
                                     (HeaderItem::Icon("trash"), Action::Delete)],
             Screen::Edit(_) => vec![(HeaderItem::Icon("more"), Action::EditorMore), (HeaderItem::Icon("check"), Action::Done)],
@@ -700,13 +711,18 @@ impl NotesApp {
         if std::env::var_os("NOTES_TRACE").is_some() {
             eprintln!("    listed {} notes in {:.1} ms", self.active.len(), started.elapsed().as_secs_f64() * 1000.0);
         }
-        self.trashed = self.store.list(Folder::Trash);
+        self.load_trash();
         if !self.filters().contains(&self.filter) {
             self.filter = Filter::All;
         }
         if matches!(self.screen, Screen::List(_)) {
             self.page = self.page.min(self.grid_pages().len() - 1);
         }
+    }
+
+    fn load_trash(&mut self) {
+        self.trashed = if self.tab == Tab::Trash { self.store.list(Folder::Trash) } else { Vec::new() };
+        self.trash_count = if self.tab == Tab::Trash { self.trashed.len() } else { self.store.trash_count() };
     }
 
     fn show_keyboard(&mut self, _context: &mut Context) {
@@ -1067,6 +1083,7 @@ impl NotesApp {
 
     fn set_tab(&mut self, tab: Tab, rq: &mut RenderQueue) {
         self.tab = tab;
+        self.load_trash();
         self.page = 0;
         if let Screen::List(ls) = &mut self.screen {
             ls.query = None;
@@ -1097,6 +1114,7 @@ impl NotesApp {
                         let result = match kind {
                             ConfirmKind::Trash => self.store.move_to(&path, Folder::Trash).map(|_| ()),
                             ConfirmKind::DeleteForever => self.store.delete_forever(&path),
+                            ConfirmKind::EmptyTrash => self.store.empty_trash(),
                             ConfirmKind::Restore => Ok(()),
                         };
                         // A note in the trash reminds of nothing. Not again when it's deleted for
@@ -1225,6 +1243,14 @@ impl NotesApp {
                 let kind = if action == Action::Trash(i) { ConfirmKind::Trash } else { ConfirmKind::DeleteForever };
                 self.confirm = Some(confirm(note.path.clone(), &note.title, kind));
                 self.hide_keyboard();
+                self.full_refresh(rq);
+            },
+            Action::EmptyTrash => {
+                let message = match self.trash_count {
+                    1 => "The note in it is deleted forever.".to_string(),
+                    n => format!("The {} notes in it are deleted forever.", n),
+                };
+                self.confirm = Some(confirm(PathBuf::new(), &message, ConfirmKind::EmptyTrash));
                 self.full_refresh(rq);
             },
             Action::Format(f) => {
@@ -3161,6 +3187,29 @@ mod tests {
         b.app.open_file(&path, &mut b.context);
         assert!(matches!(b.app.screen, Screen::View(_)));
         assert_eq!(b.messages().len(), 1);
+        clean(b);
+    }
+
+    #[test]
+    fn the_trash_is_read_when_shown_and_emptied_when_asked() {
+        let mut b = Bench::new("trash");
+        for (name, text) in [("a.md", "A"), ("b.md", "B"), (".trash/c.md", "C"), (".trash/d.md", "D")] {
+            fs::create_dir_all(b.dir.join("data/.trash")).unwrap();
+            fs::write(b.dir.join("data").join(name), text).unwrap();
+        }
+        b.app.reload_notes();
+        assert_eq!((b.app.active.len(), b.app.trashed.len(), b.app.trash_count), (2, 0, 2));
+        b.act(Action::Tab(Tab::Trash));
+        assert_eq!(b.app.trashed.len(), 2);
+        b.act(Action::EmptyTrash);
+        b.act(Action::Confirm(false));
+        assert_eq!(b.app.trashed.len(), 2);
+        b.act(Action::EmptyTrash);
+        b.act(Action::Confirm(true));
+        assert_eq!((b.app.trashed.len(), b.app.trash_count), (0, 0));
+        assert_eq!(b.app.store.trash_count(), 0);
+        b.act(Action::Tab(Tab::All));
+        assert_eq!(b.app.active.len(), 2);
         clean(b);
     }
 }

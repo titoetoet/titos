@@ -146,6 +146,12 @@ fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// A Markdown or text file, not a hidden one.
+fn is_note_file(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
+    !file_name(path).starts_with('.') && ext.is_some_and(|e| EXTENSIONS.contains(&e.as_str())) && path.is_file()
+}
+
 pub struct Store {
     pub dir: PathBuf,
 }
@@ -187,6 +193,22 @@ impl Store {
         if changed { self.write_pinned(&set) } else { Ok(()) }
     }
 
+    /// The files of the trash, not read: to count them, or delete them all.
+    fn trash_files(&self) -> Vec<PathBuf> {
+        fs::read_dir(self.folder_dir(Folder::Trash)).into_iter().flatten().flatten()
+            .map(|e| e.path()).filter(|p| is_note_file(p)).collect()
+    }
+
+    /// How many notes are in the trash.
+    pub fn trash_count(&self) -> usize {
+        self.trash_files().len()
+    }
+
+    /// Deletes every note of the trash for good.
+    pub fn empty_trash(&self) -> Result<(), Error> {
+        self.trash_files().iter().try_for_each(|path| self.delete_forever(path))
+    }
+
     /// The notes of `folder`, most recently modified first.
     pub fn list(&self, folder: Folder) -> Vec<Note> {
         let mut notes = Vec::new();
@@ -204,11 +226,7 @@ impl Store {
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || !path.is_file() {
-                continue;
-            }
-            let ext = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
-            if !ext.is_some_and(|e| EXTENSIONS.contains(&e.as_str())) {
+            if !is_note_file(&path) {
                 continue;
             }
             let text = match fs::read(&path) {
@@ -428,6 +446,13 @@ mod tests {
         assert!(dir.join(TRASH_DIRNAME).join("di-cho.md").exists());
         store.delete_forever(&trashed).unwrap();
         assert!(store.list(Folder::Trash).is_empty());
+        store.move_to(&b, Folder::Trash).unwrap();
+        let c = store.save(None, "# Ba").unwrap();
+        fs::write(dir.join(TRASH_DIRNAME).join("photo.png"), b"").unwrap();
+        assert_eq!(store.trash_count(), 1);
+        store.empty_trash().unwrap();
+        assert_eq!(store.trash_count(), 0);
+        assert!(c.exists() && dir.join(TRASH_DIRNAME).join("photo.png").exists(), "only the trash's notes");
         fs::remove_dir_all(&dir).unwrap();
     }
 
