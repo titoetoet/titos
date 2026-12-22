@@ -131,6 +131,8 @@ time-format = "%-I:%M %p"
 date-format = "%A, %B %-d, %Y"
 # The library shown: its index in [[home.libraries]], from 0.
 library = 0
+# The Library screen's books: "covers" or "list" (its own switch writes it).
+library-style = "covers"
 # The trash's size limit, in bytes: past it, the oldest books in it are deleted.
 trash-size-limit = 33_554_432
 

@@ -343,6 +343,17 @@ pub struct HomeSettings {
     /// The Kindle's name (`home.name`), written by the Wibu banner in place of "Titos"
     /// (the logo stays); empty: "Titos".
     pub name: String,
+    /// How the Library screen shows the books (`home.library-style`), as last chosen there.
+    pub library_style: LibraryStyle,
+}
+
+/// The Library screen's books: their covers, or a list.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LibraryStyle {
+    #[default]
+    Covers,
+    List,
 }
 
 
@@ -550,6 +561,7 @@ impl Default for HomeSettings {
             picture: "titos:".to_string(),
             max_trash_size: 32 * (1 << 20),
             name: String::new(),
+            library_style: LibraryStyle::Covers,
         }
     }
 }

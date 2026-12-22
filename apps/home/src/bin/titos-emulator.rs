@@ -337,6 +337,18 @@ fn main() -> Result<(), Error> {
                     // It paints itself whole: nothing of the screen below stays.
                     rq.add(RenderData::new(view.id(), context.fb.rect(), UpdateMode::Gui));
                 },
+                // On the Kindle, Titos quits for the app and starts again after it (`app.rs`):
+                // here Home only writes down where it is, as it does there, for the next run.
+                Event::Select(EntryId::LaunchApp(ref name)) => {
+                    let home = view.downcast_ref::<Home>()
+                                   .or_else(|| history.first().and_then(|view| view.downcast_ref::<Home>()));
+                    if let Some(home) = home {
+                        home.save_resume_state();
+                    }
+                    eprintln!("Hand-off: {}", name);
+                    let notif = Notification::new("Apps run on the Kindle only.".to_string(), &tx, &mut rq, &mut context);
+                    view.children_mut().push(Box::new(notif) as Box<dyn View>);
+                },
                 // On the Kindle, Titos hands the note to Notes (`app.rs`).
                 Event::Select(EntryId::OpenNote(ref path)) => {
                     eprintln!("Hand-off: notes --open {}", path.display());

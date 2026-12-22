@@ -111,6 +111,16 @@ fn schedule_task(id: TaskId, event: Event, delay: Duration, hub: &Sender<Event>,
     });
 }
 
+/// Titos quits for an app and starts again once the app quits: Home, shown or under a book,
+/// writes down where it is for that start (`Home::save_resume_state`).
+fn remember_home(view: &dyn View, history: &[HistoryItem]) {
+    let home = view.downcast_ref::<Home>()
+                   .or_else(|| history.first().and_then(|item| item.view.downcast_ref::<Home>()));
+    if let Some(home) = home {
+        home.save_resume_state();
+    }
+}
+
 // Send `Back` to every open view: the reader saves its state when it gets it.
 fn close_views(view: &mut dyn View, history: &mut Vec<HistoryItem>, context: &mut Context) {
     let (tx, _rx) = mpsc::channel();
@@ -1078,12 +1088,14 @@ pub fn run() -> Result<(), Error> {
                 break;
             },
             Event::Select(EntryId::LaunchApp(ref name)) => {
+                remember_home(view.as_ref(), &history);
                 close_views(view.as_mut(), &mut history, &mut context);
                 exit_status = ExitStatus::LaunchApp(name.clone(), Vec::new());
                 break;
             },
             // Global search: a note opens in Notes.
             Event::Select(EntryId::OpenNote(ref path)) => {
+                remember_home(view.as_ref(), &history);
                 close_views(view.as_mut(), &mut history, &mut context);
                 exit_status = ExitStatus::LaunchApp("notes".to_string(),
                                                     vec!["--open".to_string(), path.to_string_lossy().into_owned()]);

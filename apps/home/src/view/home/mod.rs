@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use fxhash::{FxHashMap, FxHashSet};
 use lazy_static::lazy_static;
 use anyhow::Error;
+use serde::{Serialize, Deserialize};
+use crate::settings::LibraryStyle;
 use crate::library::{Library, Imported, ImportOutcome};
 use crate::framebuffer::{Framebuffer, UpdateMode};
 use crate::metadata::{Info, SortMethod, BookQuery, SimpleStatus, sort};
@@ -80,7 +82,8 @@ lazy_static! {
 }
 
 /// What the bottom navigation selects.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Mode {
     /// Continue reading card + library.
     Home,
@@ -93,7 +96,8 @@ pub enum Mode {
 }
 
 /// What the side navigation selects.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Section {
     Library,
     Collections,
@@ -107,7 +111,8 @@ pub enum Section {
 }
 
 /// Status filter of the library grid.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Tab {
     All,
     Reading,
@@ -302,6 +307,59 @@ pub fn finish_import(result: &ImportResult, hub: &Hub, context: &mut Context) ->
     }
 }
 
+/// Where Home was when Titos quit for an app (`Home::save_resume_state`), for the Titos that
+/// starts once the app quits: Titos doesn't stay behind the apps, so without it every app
+/// brought the reader back to the first page of Home. Read once and removed (`Resume::take`):
+/// a start after anything else is on Home. On a tmpfs: gone with a reboot, no write to the flash.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+struct Resume {
+    mode: Mode,
+    section: Section,
+    library_section: Section,
+    tab: Tab,
+    page: usize,
+    /// The folder shown (Files, Collections).
+    directory: PathBuf,
+    feed_tab: FeedTab,
+    feed_category: Option<String>,
+    feed_page: usize,
+    /// The search bar's text, when it was up with results.
+    query: Option<String>,
+}
+
+impl Default for Resume {
+    fn default() -> Self {
+        Resume { mode: Mode::Home, section: Section::Library, library_section: Section::Library, tab: Tab::All,
+                 page: 0, directory: PathBuf::new(), feed_tab: FeedTab::Today, feed_category: None, feed_page: 0,
+                 query: None }
+    }
+}
+
+#[cfg(not(feature = "emulator"))]
+const RESUME_FILE: &str = "/tmp/titos_home_state.json";
+// In the run folder: several emulators may run at once.
+#[cfg(feature = "emulator")]
+const RESUME_FILE: &str = "titos-home-state.json";
+
+impl Resume {
+    fn save_to(&self, path: &Path) {
+        let saved = serde_json::to_string(self).map_err(Error::from)
+            .and_then(|text| fs::write(path, text).map_err(Error::from));
+        if let Err(e) = saved {
+            eprintln!("Can't write {}: {:#}.", path.display(), e);
+        }
+    }
+
+    /// The state saved at `path`, which is removed: it's for one start. Nothing when it
+    /// can't be read (then Home starts as it always did).
+    fn take_from(path: &Path) -> Option<Resume> {
+        let text = fs::read_to_string(path).ok()?;
+        fs::remove_file(path).ok();
+        serde_json::from_str(&text).map_err(|e| eprintln!("Can't read {}: {}.", path.display(), e)).ok()
+    }
+}
+
 /// An item of the library grid.
 #[derive(Debug, Clone)]
 pub enum Entry {
@@ -372,6 +430,58 @@ pub struct Home {
 }
 
 impl Home {
+    /// Remembers where Home is, for the Titos that starts after the app Titos is quitting
+    /// for (`Resume`).
+    pub fn save_resume_state(&self) {
+        self.resume().save_to(Path::new(RESUME_FILE));
+    }
+
+    fn resume(&self) -> Resume {
+        // The bar with a search that gave results; one being typed is dropped.
+        let query = (self.search_visible && (self.query.is_some() || self.feed_query.is_some()))
+            .then(|| self.query_text.clone());
+        Resume {
+            mode: self.mode,
+            section: self.section,
+            library_section: self.library_section,
+            tab: self.tab,
+            page: self.current_page,
+            directory: self.current_directory.clone(),
+            feed_tab: self.feed_tab,
+            feed_category: self.feed_category.clone(),
+            feed_page: self.feed_page,
+            query,
+        }
+    }
+
+    /// Back where `resume` was taken, before the first `rebuild` (which keeps the pages
+    /// within what there is now: books may have been removed since).
+    fn restore(&mut self, resume: Resume, context: &Context) {
+        self.mode = resume.mode;
+        self.section = resume.section;
+        self.library_section = resume.library_section;
+        self.tab = resume.tab;
+        self.current_page = resume.page;
+        // A folder of this library (another one may have been chosen in Settings).
+        if resume.directory.starts_with(&context.library.home) {
+            self.current_directory = resume.directory;
+        }
+        self.feed_tab = resume.feed_tab;
+        self.feed_category = resume.feed_category;
+        self.feed_page = resume.feed_page;
+        if let Some(text) = resume.query.filter(|text| !text.trim().is_empty()) {
+            if self.mode == Mode::Feeds {
+                self.feed_query = Some(fold(text.trim()));
+            } else {
+                self.query = BookQuery::new(&text);
+            }
+            self.search_visible = self.query.is_some() || self.feed_query.is_some();
+            if self.search_visible {
+                self.query_text = text;
+            }
+        }
+    }
+
     pub fn new(rect: Rectangle, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) -> Result<Home, Error> {
         let selected_library = context.settings.selected_library;
         let sort_method = context.settings.libraries[selected_library].sort_method;
@@ -393,7 +503,10 @@ impl Home {
             query_text: String::new(),
             sort_method,
             reverse_order,
-            library_style: PanelStyle::Grid,
+            library_style: match context.settings.home.library_style {
+                LibraryStyle::Covers => PanelStyle::Grid,
+                LibraryStyle::List => PanelStyle::List,
+            },
             current_directory: context.library.home.clone(),
             entries: Vec::new(),
             current_page: 0,
@@ -420,10 +533,18 @@ impl Home {
             shelf_seed: context.rng.next_u64(),
         };
 
+        // Back from an app: where Home was left, unless the app's bottom bar asked for Home
+        // or the Feed (`ui::open_titos`, below).
+        let open_mode = crate::view::ui::take_titos_open_mode();
+        let resume = Resume::take_from(Path::new(RESUME_FILE));
+        if let Some(resume) = resume.filter(|_| !matches!(open_mode, Some(NAV_HOME) | Some(NAV_FEEDS))) {
+            home.restore(resume, context);
+        }
+
         home.rebuild(hub, &mut RenderQueue::new(), context);
         rq.add(RenderData::new(home.id, rect, UpdateMode::Full));
         // An app's bottom bar asked for a tab before quitting (`ui::open_titos`).
-        match crate::view::ui::take_titos_open_mode() {
+        match open_mode {
             Some(NAV_FEEDS) => { hub.send(Event::Home(Action::Mode(Mode::Feeds))).ok(); },
             Some(NAV_APPS) => {
                 let nav = rect![rect.min.x, rect.max.y - px(NAV_HEIGHT), rect.max.x, rect.max.y];
@@ -782,6 +903,8 @@ impl Home {
             return;
         }
         self.library_style = style;
+        // A preference, kept in `titos.toml` (it used to be forgotten at every restart).
+        context.settings.home.library_style = if style == PanelStyle::List { LibraryStyle::List } else { LibraryStyle::Covers };
         // The same books stay in view: the page that holds the first one.
         let first = self.page_indices(self.current_page).first().copied().unwrap_or(0);
         if let Some(index) = self.panel_index() {
@@ -2866,4 +2989,35 @@ fn remembered_feeds_fetch() -> Option<i64> {
 
 #[cfg(feature = "emulator")]
 fn remember_feeds_fetch(_now: i64) {
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn where_home_was_is_read_once() {
+        let dir = std::env::temp_dir().join(format!("titos-home-resume-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        // No file (a cold start): nothing to restore.
+        assert_eq!(Resume::take_from(&path), None);
+        let resume = Resume { mode: Mode::Library, library_section: Section::History, tab: Tab::Reading, page: 3,
+                              directory: PathBuf::from("/mnt/us/documents/Novels"), feed_tab: FeedTab::Saved,
+                              feed_category: Some("Tech".to_string()), feed_page: 2,
+                              query: Some("'a Nguyễn".to_string()), ..Default::default() };
+        resume.save_to(&path);
+        assert_eq!(Resume::take_from(&path), Some(resume));
+        // For one start only.
+        assert!(!path.exists());
+        assert_eq!(Resume::take_from(&path), None);
+        // A file from a version with other fields, or cut short: Home as it always started.
+        fs::write(&path, r#"{"mode":"feeds","some-new-field":1}"#).unwrap();
+        assert_eq!(Resume::take_from(&path), Some(Resume { mode: Mode::Feeds, ..Default::default() }));
+        fs::write(&path, r#"{"mode":"libr"#).unwrap();
+        assert_eq!(Resume::take_from(&path), None);
+        assert!(!path.exists());
+        fs::remove_dir_all(&dir).ok();
+    }
 }
