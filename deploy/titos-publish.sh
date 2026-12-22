@@ -30,6 +30,11 @@ FILES=
 for p in "$@"; do
 	[ -f "$p.minisig" ] || { echo "Missing the signature of $p." >&2; exit 1; }
 	FILES="$FILES $p $p.minisig"
+	# Made with TITOS_RELEASE_DIRTY=1: not what is on main.
+	case $DEST in
+		github:*) python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["trial"] is not False)' "${p%.tar.gz}.json" 2> /dev/null ||
+			{ echo "$p is a trial package (TITOS_RELEASE_DIRTY=1), or not made by titos-package.sh: not for GitHub." >&2; exit 1; } ;;
+	esac
 done
 echo "Platforms: $(python3 -I -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1]))["packages"]))' "$MANIFEST")"
 

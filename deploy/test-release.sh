@@ -7,9 +7,11 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/titos-release-test.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 FAILED=0
+# Run by hand, not by mise: its shim finds no minisign outside this repository.
+M=$(cd "$ROOT" && mise which minisign 2> /dev/null) && PATH=$(dirname "$M"):$PATH
 # Nothing of the caller's settings (mise.toml points at the real key and repository).
 unset TITOS_RELEASE_DIRTY TITOS_RELEASE_OUT TITOS_RELEASE_DIST TITOS_RELEASE_APPS TITOS_RELEASE_CHANNEL \
-	TITOS_RELEASE_NOTES TITOS_PUBLISHED_MANIFEST TITOS_PUBLISH_FIRST TITOS_SIGN_KEY KINDLE_TARGET
+	TITOS_RELEASE_NOTES TITOS_PUBLISHED_MANIFEST TITOS_PUBLISH_FIRST TITOS_SIGN_KEY TITOS_SIGN_PUB KINDLE_TARGET
 export TITOS_RELEASE_DEST=github:example/none
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
@@ -47,7 +49,8 @@ git reset -q --hard HEAD~1
 # The remote-tracking branch is stale too: only a fetch can tell.
 git update-ref refs/remotes/origin/main HEAD
 expect "behind main, not fetched: refused" 1 "1 commits behind, 0 ahead" deploy/release-guard.sh
-expect "behind main: titos-release.sh refuses" 1 "isn't origin/main" deploy/titos-release.sh
+expect "behind main: titos-release.sh refuses" 1 "isn't origin/main" env TITOS_SIGN_KEY="$ROOT/deploy/titos-update.pub" deploy/titos-release.sh
+expect "no key: titos-release.sh refuses" 1 "no minisign secret key" deploy/titos-release.sh
 expect "behind main, TITOS_RELEASE_DIRTY=1: goes on" 0 "Not for a release" env TITOS_RELEASE_DIRTY=1 deploy/release-guard.sh
 git remote set-url origin "$WORK/gone.git"
 expect "main can't be fetched: refused" 1 "Can't fetch origin/main" deploy/release-guard.sh
@@ -71,6 +74,7 @@ release() { # BUILD: a finished release of it in $O
 	for p in oasis2 oasis3; do
 		echo "$p" > "$O/titos-0.1.0-b$1-$p.tar.gz"
 		echo sig > "$O/titos-0.1.0-b$1-$p.tar.gz.minisig"
+		echo '{"trial": false}' > "$O/titos-0.1.0-b$1-$p.json"
 	done
 	echo "{\"build\": $1, \"packages\": {\"oasis2\": {}, \"oasis3\": {}}}" > "$O/latest.json"
 }
@@ -123,6 +127,94 @@ if command -v rsync > /dev/null; then
 	expect "rsync, a higher build" 0 "Published: build 1664" deploy/titos-publish.sh
 	export TITOS_RELEASE_DEST=github:example/none TITOS_PUBLISHED_MANIFEST="$WORK/published.json"
 fi
+
+# ------------------------------------------------------------------ titos-package.sh, titos-sign.sh
+
+# As much of the tree as they read: one app, and dist/ folders whose binaries are an ELF header.
+mkdir -p system/applications apps/notes/contrib apps/multicall/src
+cp "$ROOT/system/kpm-app.sh" system/
+cp "$ROOT/system/applications/notes.sh" system/applications/
+cp "$ROOT/apps/notes/contrib/app.conf" "$ROOT/apps/notes/contrib/titos-app.sh" apps/notes/contrib/
+echo '    ("notes", notes_main::main),' > apps/multicall/src/main.rs
+printf 'dist/\n' > .gitignore
+git add . && git commit -q -m tree && git push -q origin main
+dist() { # BUILD hard|soft [GIT]
+	rm -rf apps/home/dist apps/notes/dist
+	mkdir -p apps/home/dist/scripts apps/home/dist/apps apps/home/dist/libs apps/notes/dist/libs
+	python3 -I - "$2" apps/home/dist/titos apps/notes/dist/notes <<'EOF'
+import os, struct, sys
+flags = 0x05000400 if sys.argv[1] == "hard" else 0x05000200
+for path in sys.argv[2:]:
+    head = bytearray(b"\x7fELF\x01\x01\x01".ljust(52, b"\0"))
+    struct.pack_into("<HH", head, 16, 2, 40)
+    struct.pack_into("<I", head, 36, flags)
+    open(path, "wb").write(bytes(head) + path.encode())
+    os.chmod(path, 0o755)
+EOF
+	echo lib > apps/home/dist/libs/libz.so.1
+	echo lib > apps/notes/dist/libs/libz.so.1
+	echo mine > apps/home/dist/titos.toml
+	echo "0.1.0 $1 ${3:-$(git rev-parse --short HEAD)}" > apps/home/dist/VERSION
+	touch -d '1 minute ago' apps/home/dist/VERSION
+}
+json() { python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$1" "$2"; }
+
+minisign -G -W -p "$WORK/test.pub" -s "$WORK/test.key" > /dev/null
+minisign -G -W -p "$WORK/other.pub" -s "$WORK/other.key" > /dev/null
+export TITOS_SIGN_PUB=$WORK/test.pub TITOS_RELEASE_NOTES="Một dòng \"cho\" người dùng"
+A=titos-0.1.0-b1700-oasis3 B=titos-0.1.0-b1700-oasis2
+rm -rf "$O"
+
+dist 1700 soft
+expect "soft-float binaries in the hard-float package: refused" 1 "soft-float" deploy/titos-package.sh
+dist 1700 hard 0badc0de
+expect "dist/ of another commit: refused" 1 "not from HEAD" deploy/titos-package.sh
+dist 1700 hard "$(git rev-parse --short HEAD)-dirty"
+expect "dist/ with uncommitted changes: refused" 1 "uncommitted changes" deploy/titos-package.sh
+dist 1700 hard
+expect "package, without a key" 0 "Packaged Titos 0.1.0 build 1700" deploy/titos-package.sh
+expect "… not signed, no manifest" 0 "" sh -c '[ -f "$1.tar.gz" ] && [ -f "$1.json" ] && ! [ -e "$1.tar.gz.minisig" ] && ! [ -e "${1%/*}/latest.json" ]' - "$O/$A"
+expect "… not published either" 1 "Missing the" deploy/titos-publish.sh
+expect "… Titos and the app in it, not the Kindle's settings" 0 "titos/apps/notes.sh" sh -c '
+	tar -tzf "$1" | tee "$1.list"; grep -qx notes/notes "$1.list" && ! grep -q titos.toml "$1.list"; s=$?; rm "$1.list"; exit $s' - "$O/$A.tar.gz"
+expect "sign without a key: refused" 1 "TITOS_SIGN_KEY" deploy/titos-sign.sh
+expect "sign with a key Titos doesn't know: refused" 1 "its signature isn't one for" env TITOS_SIGN_KEY="$WORK/other.key" deploy/titos-sign.sh
+expect "… no manifest" 1 "" test -e "$O/latest.json"
+rm -f "$O/$A.tar.gz.minisig"
+export TITOS_SIGN_KEY=$WORK/test.key
+expect "sign" 0 "Signed Titos 0.1.0 build 1700" deploy/titos-sign.sh
+expect "… the signature says platform, build, version" 0 "titos oasis3 1700 0.1.0" minisign -V -Q -p "$WORK/test.pub" -m "$O/$A.tar.gz"
+expect "… the manifest" 0 "['build', 'min_build', 'notes', 'packages', 'version'] 1700 ['oasis3'] $A.tar.gz $A.tar.gz.minisig" \
+	json "$O/latest.json" '" ".join(map(str, [sorted(m), m["build"], list(m["packages"]), m["packages"]["oasis3"]["url"], m["packages"]["oasis3"]["minisig"]]))'
+expect "… the notes as given" 0 "$TITOS_RELEASE_NOTES" json "$O/latest.json" 'm["notes"]'
+expect "… the package's size and sha256" 0 "$(stat -c %s "$O/$A.tar.gz") $(sha256sum "$O/$A.tar.gz" | cut -d ' ' -f 1)" \
+	json "$O/latest.json" '"%d %s" % (m["packages"]["oasis3"]["size"], m["packages"]["oasis3"]["sha256"])'
+cp "$O/$A.tar.gz.minisig" "$WORK/first.minisig"
+
+dist 1700 soft
+expect "the other platform, same build (titos-release.sh)" 0 "for: oasis2 oasis3" env KINDLE_TARGET=armv7-unknown-linux-gnueabi deploy/titos-release.sh
+expect "… both in the manifest" 0 "['oasis2', 'oasis3']" json "$O/latest.json" 'list(m["packages"])'
+expect "… the first one's signature stays" 0 "" cmp "$WORK/first.minisig" "$O/$A.tar.gz.minisig"
+published 1699
+expect "… published" 0 "Published v0.1.0-b1700" deploy/titos-publish.sh
+expect "… both packages, signed" 0 "$B.tar.gz $O/$B.tar.gz.minisig $O/$A.tar.gz $O/$A.tar.gz.minisig" cat "$WORK/gh.log"
+rm -f "$WORK/gh.log"
+
+# As in CI: packaged, handed over, then signed.
+rm "$O"/*.minisig
+printf x >> "$O/$B.tar.gz"
+expect "a package changed since it was made: refused" 1 "isn't the file that was packaged" deploy/titos-sign.sh
+expect "… nothing signed" 1 "" test -e "$O/$A.tar.gz.minisig"
+
+git commit -q --allow-empty -m next && git push -q origin main
+dist 1701 hard
+expect "the next build" 0 "Signed Titos 0.1.0 build 1701" deploy/titos-release.sh
+expect "… nothing left of the last one" 1 "" sh -c 'ls "$1" | grep b1700' - "$O"
+git commit -q --allow-empty -m unpushed
+dist 1702 hard
+expect "trial build" 0 "Signed" env TITOS_RELEASE_DIRTY=1 deploy/titos-release.sh
+expect "… not for GitHub" 1 "trial package" deploy/titos-publish.sh
+no_gh "refused packages"
 
 # ------------------------------------------------------------------ fetch.sh
 

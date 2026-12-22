@@ -12,9 +12,7 @@ PATCHELF=${PATCHELF:-patchelf}
 # shellcheck disable=SC1091
 . "$ROOT/deploy/target.sh"
 
-[ -d "$A/resources" ] || "$ROOT/deploy/plato-download.sh" "$A" 'resources/*'
-[ -d "$A/hyphenation-patterns" ] || "$ROOT/deploy/plato-download.sh" "$A" 'hyphenation-patterns/*'
-[ -d "$A/fonts/fallback" ] || "$ROOT/tools/fetch-fallback-fonts.sh"
+"$ROOT/deploy/assets.sh"
 
 # The version Titos shows and updates compare (apps/home/src/version.rs, docs/titos/UPDATE.md §3):
 # the build number is the commit count plus 1574 (TITOS_BUILD set: that one, to try an update on
