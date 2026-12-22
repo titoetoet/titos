@@ -75,6 +75,12 @@ const BACK_CHIP_TURNS: u8 = 3;
 /// only when the reader goes away: a crash or a kill in between loses a few pages at most.
 const SAVE_EVERY_PAGES: usize = 8;
 const SAVE_EVERY: Duration = Duration::from_secs(120);
+/// Titos: a search stops at this many matches ("First N results"): a common word matched on
+/// every page, each match an event for the main loop and boxes kept for good.
+const MAX_SEARCH_RESULTS: usize = 500;
+/// Titos: the search lets go of the book this long after each page: a page turn waiting for
+/// the book gets it then, where the search took it again at once, page after page.
+const SEARCH_PAUSE: Duration = Duration::from_millis(1);
 const RECT_DIST_JITTER: f32 = 24.0;
 // Titos: how far from a word a tap still selects it (the gaps between paragraphs show the bars).
 const TAP_WORD_JITTER: f32 = 6.0;
@@ -269,6 +275,8 @@ struct Search {
     running: Arc<AtomicBool>,
     current_page: usize,
     results_count: usize,
+    /// Titos: stopped at `MAX_SEARCH_RESULTS`.
+    capped: bool,
 }
 
 // Titos: searches' and layouts' ids, across readers.
@@ -287,6 +295,7 @@ impl Default for Search {
             running: Arc::new(AtomicBool::new(true)),
             current_page: 0,
             results_count: 0,
+            capped: false,
         }
     }
 }
@@ -1236,6 +1245,10 @@ impl Reader {
             ReadingAction::MarginWidth(mw) => self.set_margin_width(mw, hub, rq, context),
             ReadingAction::TextAlign(align) => self.set_text_align(align, hub, rq, context),
             ReadingAction::Weight(weight) => {
+                // As the other setters: the book isn't given another layout under a search.
+                if self.search_busy(hub) {
+                    return;
+                }
                 if let Some(ref mut r) = self.info.reader {
                     r.text_weight = Some(weight).filter(|&w| w != DEFAULT_TEXT_WEIGHT);
                 }
@@ -1306,7 +1319,7 @@ impl Reader {
             return;
         }
         context.settings.reader.ignore_document_css = !enabled;
-        self.relayout(context);
+        self.relayout(hub, context);
         self.clear_cache();
         self.text.clear();
         self.update(None, hub, rq, context);
@@ -1340,7 +1353,7 @@ impl Reader {
             r.text_weight = None;
             r.contrast_theme = None;
         }
-        self.relayout(context);
+        self.relayout(hub, context);
         self.update_tone();
         self.clear_cache();
         self.text.clear();
@@ -1353,13 +1366,13 @@ impl Reader {
         if self.search.is_none() {
             return;
         }
-        let (count, current_page, pages_count) = {
+        let (count, capped, current_page, pages_count) = {
             let s = self.search.as_ref().unwrap();
-            (s.results_count, s.current_page, s.highlights.len())
+            (s.results_count, s.capped, s.current_page, s.highlights.len())
         };
         if let Some(index) = locate::<ResultsBar>(self) {
             let results_bar = self.child_mut(index).downcast_mut::<ResultsBar>().unwrap();
-            results_bar.update_results_label(count, rq);
+            results_bar.update_results_label(count, capped, rq);
             results_bar.update_page_label(current_page, pages_count, rq);
             results_bar.update_icons(current_page, pages_count, rq);
         }
@@ -1516,60 +1529,63 @@ impl Reader {
             let mut started = false;
             // Titos: around once, no more: a book whose pages can't be found no longer loops.
             let mut wrapped = false;
+            let mut sent = 0;
 
-            loop {
-                if !running.load(AtomicOrdering::Relaxed) {
-                    break;
-                }
+            while running.load(AtomicOrdering::Relaxed) && sent < MAX_SEARCH_RESULTS {
+                // Titos: the book is held for one page's words only, not while they're
+                // searched, and let go between pages (`SEARCH_PAUSE`).
+                let page = {
+                    let mut doc = doc2.lock().unwrap();
+                    match loc.resolve(doc.as_mut()) {
+                        Some(location) => Some((location, doc.page_words(location))),
+                        None if wrapped || doc.failed() => break,
+                        None => {
+                            wrapped = true;
+                            loc = match search_direction {
+                                LinearDir::Forward => Step::At(0),
+                                LinearDir::Backward => Step::At(doc.end().saturating_sub(1)),
+                            };
+                            None
+                        },
+                    }
+                };
 
-                let mut doc = doc2.lock().unwrap();
-                let mut text = String::new();
-                let mut rects = BTreeMap::new();
-
-                if let Some(location) = loc.resolve(doc.as_mut()) {
+                if let Some((location, words)) = page {
                     if location == current_page && started {
                         break;
                     }
-                    let words = doc.page_words(location);
-                    {
-                        for word in &words {
-                            if !running.load(AtomicOrdering::Relaxed) {
-                                break;
-                            }
-                            if text.ends_with('\u{00AD}') {
-                                text.pop();
-                            } else if !text.ends_with('-') && !text.is_empty() {
-                                text.push_str(ws);
-                            }
-                            rects.insert(text.len(), word.rect);
-                            text += &word.text;
+                    let mut text = String::new();
+                    let mut rects = BTreeMap::new();
+                    for word in &words {
+                        if text.ends_with('\u{00AD}') {
+                            text.pop();
+                        } else if !text.ends_with('-') && !text.is_empty() {
+                            text.push_str(ws);
                         }
-                        for m in query.find_iter(&text) {
-                            if let Some((first, _)) = rects.range(..= m.start()).next_back() {
-                                let mut match_rects = Vec::new();
-                                for (_, rect) in rects.range(*first .. m.end()) {
-                                    match_rects.push(*rect);
-                                }
-                                hub2.send(Event::SearchResult(id, location, match_rects)).ok();
+                        rects.insert(text.len(), word.rect);
+                        text += &word.text;
+                    }
+                    for m in query.find_iter(&text) {
+                        if sent >= MAX_SEARCH_RESULTS {
+                            break;
+                        }
+                        if let Some((first, _)) = rects.range(..= m.start()).next_back() {
+                            let mut match_rects = Vec::new();
+                            for (_, rect) in rects.range(*first .. m.end()) {
+                                match_rects.push(*rect);
                             }
+                            hub2.send(Event::SearchResult(id, location, match_rects)).ok();
+                            sent += 1;
                         }
                     }
                     loc = match search_direction {
                         LinearDir::Forward => Step::Next(location),
                         LinearDir::Backward => Step::Previous(location),
                     };
-                } else {
-                    if wrapped || doc.failed() {
-                        break;
-                    }
-                    wrapped = true;
-                    loc = match search_direction {
-                        LinearDir::Forward => Step::At(0),
-                        LinearDir::Backward => Step::At(doc.end().saturating_sub(1)),
-                    };
                 }
 
                 started = true;
+                thread::sleep(SEARCH_PAUSE);
             }
 
             running.store(false, AtomicOrdering::Relaxed);
@@ -1705,7 +1721,7 @@ impl Reader {
 
             if let Some(ref s) = self.search {
                 let results_bar = ResultsBar::new(rect, s.current_page,
-                                                  s.highlights.len(), s.results_count,
+                                                  s.highlights.len(), s.results_count, s.capped,
                                                   !s.running.load(AtomicOrdering::Relaxed));
                 self.children.insert(index, Box::new(results_bar) as Box<dyn View>);
                 let separator = Filler::new(sp_rect, BLACK);
@@ -1871,7 +1887,8 @@ impl Reader {
                                                             self.rect.max.x,
                                                             bottom - small_height - small_thickness],
                                                       s.current_page, s.highlights.len(),
-                                                      s.results_count, !s.running.load(AtomicOrdering::Relaxed));
+                                                      s.results_count, s.capped,
+                                                      !s.running.load(AtomicOrdering::Relaxed));
                     self.children.insert(index, Box::new(results_bar) as Box<dyn View>);
                     index += 1;
 
@@ -2285,8 +2302,15 @@ impl Reader {
     /// The book's layout as its reading settings say, at the reader's size.
     // Lays the book out again with the settings in force, on the page holding where the
     // reader was.
-    fn relayout(&mut self, context: &Context) {
+    fn relayout(&mut self, hub: &Hub, context: &Context) {
         *self.resolved_toc.get_mut() = None;
+        // Titos: a search's matches are boxes on the pages as they were, and its pages may be
+        // no page's start any more: the search goes (its bars too, as its close button does).
+        if let Some(s) = self.search.take() {
+            s.running.store(false, AtomicOrdering::Relaxed);
+            hub.send(Event::Close(ViewId::SearchBar)).ok();
+            hub.send(Event::Notify("Search closed: the pages changed.".to_string())).ok();
+        }
         if let Some(bl) = self.bilingual.as_mut() {
             bl.reset();
         }
@@ -2350,7 +2374,7 @@ impl Reader {
                 return;
             }
         }
-        self.relayout(context);
+        self.relayout(hub, context);
         self.text.clear();
         self.clear_cache();
         self.update(Some(UpdateMode::Full), hub, rq, context);
@@ -2446,7 +2470,7 @@ impl Reader {
             r.font_size = Some(font_size);
         }
 
-        self.relayout(context);
+        self.relayout(hub, context);
 
         self.clear_cache();
         self.text.clear();
@@ -2464,7 +2488,7 @@ impl Reader {
             r.text_align = Some(text_align);
         }
 
-        self.relayout(context);
+        self.relayout(hub, context);
 
         self.clear_cache();
         self.text.clear();
@@ -2482,7 +2506,7 @@ impl Reader {
             r.font_family = Some(font_family.to_string());
         }
 
-        self.relayout(context);
+        self.relayout(hub, context);
 
         self.clear_cache();
         self.text.clear();
@@ -2500,7 +2524,7 @@ impl Reader {
             r.line_height = Some(line_height);
         }
 
-        self.relayout(context);
+        self.relayout(hub, context);
 
         self.clear_cache();
         self.text.clear();
@@ -2517,7 +2541,7 @@ impl Reader {
         if let Some(ref mut r) = self.info.reader {
             r.margin_width = Some(width);
         }
-        self.relayout(context);
+        self.relayout(hub, context);
 
         self.text.clear();
         self.clear_cache();
@@ -3020,16 +3044,7 @@ impl Reader {
         for chunk in &self.chunks {
             if let Some(groups) = self.search.as_ref().and_then(|s| s.highlights.get(&chunk.location)) {
                 for rects in groups {
-                    let mut rect_opt: Option<Rectangle> = None;
-                    for rect in rects {
-                        let rect = (*rect * chunk.scale).to_rect() - chunk.frame.min + chunk.position;
-                        if let Some(ref mut r) = rect_opt {
-                            r.absorb(&rect);
-                        } else {
-                            rect_opt = Some(rect);
-                        }
-                    }
-                    if let Some(rect) = rect_opt {
+                    if let Some(rect) = match_rect(chunk, rects) {
                         rq.add(RenderData::new(self.id, rect, UpdateMode::Gui));
                     }
                 }
@@ -4096,20 +4111,21 @@ impl Reader {
                 true
             },
             Event::SearchResult(id, location, ref rects) => {
-                if self.search.as_ref().is_none_or(|s| s.id != id) {
+                // Not an earlier search's, nor more than the search keeps.
+                let Some(s) = self.search.as_mut().filter(|s| s.id == id && s.results_count < MAX_SEARCH_RESULTS) else {
                     return true;
+                };
+
+                let pages_count = s.highlights.len();
+                s.highlights.entry(location).or_insert_with(Vec::new).push(rects.clone());
+                s.results_count += 1;
+                let results_count = s.results_count;
+                if results_count > 1 && location <= self.current_page && s.highlights.len() > pages_count {
+                    s.current_page += 1;
                 }
-
-                let mut results_count = 0;
-
-                if let Some(ref mut s) = self.search {
-                    let pages_count = s.highlights.len();
-                    s.highlights.entry(location).or_insert_with(Vec::new).push(rects.clone());
-                    s.results_count += 1;
-                    results_count = s.results_count;
-                    if results_count > 1 && location <= self.current_page && s.highlights.len() > pages_count {
-                        s.current_page += 1;
-                    }
+                if results_count >= MAX_SEARCH_RESULTS {
+                    s.capped = true;
+                    s.running.store(false, AtomicOrdering::Relaxed);
                 }
 
                 self.update_results_bar(rq);
@@ -4122,7 +4138,13 @@ impl Reader {
                                                   hub, rq, context);
                     self.children.push(Box::new(notif) as Box<dyn View>);
                 } else if location == self.current_page {
-                    self.update(None, hub, rq, context);
+                    // Titos: the match's box alone: the whole page was laid out for it and
+                    // drawn again, once per match on it.
+                    for chunk in self.chunks.iter().filter(|c| c.location == location) {
+                        if let Some(rect) = match_rect(chunk, rects) {
+                            rq.add(RenderData::new(self.id, rect, UpdateMode::Gui));
+                        }
+                    }
                 }
 
                 true
@@ -4716,7 +4738,7 @@ impl View for Reader {
 
         self.rect = rect;
 
-        self.relayout(context);
+        self.relayout(hub, context);
         self.text.clear();
 
         self.clear_cache();
@@ -4774,6 +4796,19 @@ impl Drop for Reader {
             slot.put(path, settings, doc);
         }
     }
+}
+
+/// Where a search match (the boxes of its words on the page) is on the screen.
+fn match_rect(chunk: &RenderChunk, rects: &[Boundary]) -> Option<Rectangle> {
+    let mut result: Option<Rectangle> = None;
+    for rect in rects {
+        let rect = (*rect * chunk.scale).to_rect() - chunk.frame.min + chunk.position;
+        match result {
+            Some(ref mut r) => r.absorb(&rect),
+            None => result = Some(rect),
+        }
+    }
+    result
 }
 
 /// Whether the reading position is to be saved: `turns` pages gone to since it was, the first
