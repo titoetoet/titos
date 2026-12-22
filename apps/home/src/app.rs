@@ -5,7 +5,7 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
-use home::anyhow::{Error, Context as ResultExt, format_err};
+use home::anyhow::{Error, Context as ResultExt};
 use home::chrono::{Local, Timelike};
 use home::framebuffer::{Framebuffer, KindleFramebuffer, UpdateMode};
 use home::view::{View, Event, EntryId, EntryKind, ViewId, RenderData, RenderQueue, UpdateData};
@@ -71,8 +71,11 @@ struct HistoryItem {
 fn build_context(fb: Box<dyn Framebuffer>) -> Result<Context, Error> {
     let mut settings = load_settings()?;
 
+    // An empty list (a file edited by hand) mustn't keep Titos from starting: the Kindle's
+    // documents, as without a file.
     if settings.libraries.is_empty() {
-        return Err(format_err!("no libraries found"));
+        eprintln!("No libraries in the settings: the default one.");
+        settings.libraries = home::settings::Settings::default().libraries;
     }
 
     if settings.selected_library >= settings.libraries.len() {
@@ -284,7 +287,8 @@ pub fn run() -> Result<(), Error> {
     // wifid connects by itself: Titos may start online.
     context.online = context.settings.wifi && kindle::lipc::wifi_connected();
 
-    if context.settings.import.startup_trigger {
+    // A database that was set aside is filled again, whatever `at-start` says.
+    if context.settings.import.startup_trigger || context.library.db_set_aside {
         context.batch_import();
     }
 
@@ -383,6 +387,9 @@ pub fn run() -> Result<(), Error> {
         tx.send(Event::Home(HomeAction::FeedsCheck)).ok();
     }
     let mut confirmed = false;
+    for msg in home::view::home::startup_notices(&context) {
+        tx.send(Event::Notify(msg)).ok();
+    }
 
     schedule_task(TaskId::CheckBattery, Event::CheckBattery,
                   BATTERY_REFRESH_INTERVAL, &tx, &mut tasks);

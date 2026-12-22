@@ -232,6 +232,16 @@ fn queue_pop(queue: &(Mutex<ThumbQueue>, Condvar)) -> Option<Item> {
     }
 }
 
+/// What went wrong while Titos started and was worked around, for the screen: a settings file
+/// or a library database that was damaged (`settings::load_settings`, `Library::new`).
+pub fn startup_notices(context: &Context) -> Vec<String> {
+    let mut notices: Vec<String> = crate::settings::take_load_notice().into_iter().collect();
+    if context.library.db_set_aside {
+        notices.push("The library's index was damaged: the books are listed again.".to_string());
+    }
+    notices
+}
+
 /// An item of the library grid.
 #[derive(Debug, Clone)]
 pub enum Entry {

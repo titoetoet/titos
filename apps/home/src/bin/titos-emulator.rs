@@ -48,7 +48,10 @@ const DEFAULT_ROTATION: i8 = 0;
 
 
 pub fn build_context(fb: Box<dyn Framebuffer>) -> Result<Context, Error> {
-    let settings = load_settings()?;
+    let mut settings = load_settings()?;
+    if settings.selected_library >= settings.libraries.len() {
+        settings.selected_library = 0;
+    }
     let library_settings = &settings.libraries[settings.selected_library];
     let library = Library::new(&library_settings.path, library_settings.mode)?;
 
@@ -94,7 +97,7 @@ fn main() -> Result<(), Error> {
 
     let mut context = build_context(Box::new(SdlFramebuffer::new(fb)))?;
 
-    if context.settings.import.startup_trigger {
+    if context.settings.import.startup_trigger || context.library.db_set_aside {
         context.batch_import();
     }
 
@@ -141,6 +144,9 @@ fn main() -> Result<(), Error> {
                                                         context.fb.rect().height());
 
     let mut bus = VecDeque::with_capacity(4);
+    for msg in home::view::home::startup_notices(&context) {
+        tx.send(Event::Notify(msg)).ok();
+    }
 
     // `TITOS_HANDOFF=<file>` (a hand-off for Titos) or `--open <book>`: as on the Kindle.
     open_path::open_requested(&tx, &context);

@@ -35,6 +35,18 @@ pub struct Library {
     pub sort_method: SortMethod,
     pub reverse_order: bool,
     pub show_hidden: bool,
+    /// The database couldn't be read when the library was loaded: it was set aside
+    /// (`.metadata.json.bad`) and the library starts empty, for an import to fill again.
+    pub db_set_aside: bool,
+}
+
+/// Moves a database that can't be read out of the way, as `.metadata.json.bad` (the one
+/// before it, if any, is replaced): what it held can still be looked at by hand.
+fn set_db_aside(path: &Path) {
+    let aside = path.with_file_name(format!("{}.bad", METADATA_FILENAME));
+    if let Err(e) = fs::rename(path, &aside) {
+        eprintln!("Can't set {} aside: {:#}.", path.display(), e);
+    }
 }
 
 impl Library {
@@ -47,14 +59,19 @@ impl Library {
 
         let path = home.as_ref().join(METADATA_FILENAME);
         let mut db;
+        let mut db_set_aside = false;
         if mode == LibraryMode::Database {
             match load_json::<IndexMap<Fp, Info, FxBuildHasher>, _>(&path) {
                 Err(e) => {
+                    // A database cut short by a power loss, or otherwise damaged, mustn't keep
+                    // Titos from starting: the books are still there, an import lists them again
+                    // (their reading states are files of their own, found again by fingerprint).
                     if e.downcast_ref::<IoError>().map(|e| e.kind()) != Some(ErrorKind::NotFound) {
-                        bail!(e);
-                    } else {
-                        db = IndexMap::with_capacity_and_hasher(0, FxBuildHasher::default());
+                        eprintln!("Can't load the library's database: {:#}. Starting an empty one.", e);
+                        set_db_aside(&path);
+                        db_set_aside = true;
                     }
+                    db = IndexMap::with_capacity_and_hasher(0, FxBuildHasher::default());
                 },
                 Ok(v) => db = v,
             }
@@ -72,10 +89,14 @@ impl Library {
         }
 
         for entry in fs::read_dir(&path)? {
-            let entry = entry?;
+            let Ok(entry) = entry else { continue };
             let path = entry.path();
             if let Some(fp) = path.file_stem().and_then(|v| v.to_str())
                                   .and_then(|v| Fp::from_str(v).ok()) {
+                // With an empty database (set aside): read when the import finds the books.
+                if db_set_aside {
+                    continue;
+                }
                 if let Ok(reader_info) = load_json(path).map_err(|e| eprintln!("Can't load reading state: {:#}.", e)) {
                     if mode == LibraryMode::Database {
                         if let Some(info) = db.get_mut(&fp) {
@@ -118,11 +139,13 @@ impl Library {
             paths,
             reading_states,
             modified_reading_states: FxHashSet::default(),
-            has_db_changed: false,
+            // An empty database in place of the one set aside: written even if nothing is found.
+            has_db_changed: db_set_aside,
             fat32_epoch,
             sort_method,
             reverse_order: sort_method.reverse_order(),
             show_hidden: false,
+            db_set_aside,
         })
     }
 
@@ -190,9 +213,10 @@ impl Library {
                         }
 
                         let kind = file_kind(&path).unwrap_or_default();
-                        let md = entry.metadata().unwrap();
+                        // Gone since it was listed, or unreadable: not a book to show.
+                        let Ok(md) = entry.metadata() else { continue };
                         let size = md.len();
-                        let fp = md.fingerprint(self.fat32_epoch).unwrap();
+                        let Ok(fp) = md.fingerprint(self.fat32_epoch) else { continue };
                         let file = FileInfo {
                             path: relat.to_path_buf(),
                             kind,
@@ -200,7 +224,7 @@ impl Library {
                         };
                         let secs = (*fp >> 32) as i64;
                         let nsecs = ((*fp & ((1<<32) - 1)) % 1_000_000_000) as u32;
-                        let added = DateTime::from_timestamp(secs, nsecs).unwrap().naive_utc();
+                        let added = DateTime::from_timestamp(secs, nsecs).unwrap_or_default().naive_utc();
                         let info = Info {
                             file,
                             added,
@@ -238,8 +262,16 @@ impl Library {
             let path = entry.path();
             let relat = path.strip_prefix(&self.home)
                             .unwrap_or(path);
-            let md = entry.metadata().unwrap();
-            let fp = md.fingerprint(self.fat32_epoch).unwrap();
+            // A file removed while the folders were walked, or one that can't be read (a
+            // damaged FAT entry): skipped, the others are still imported.
+            let (md, fp) = match entry.metadata().map_err(IoError::from)
+                                      .and_then(|md| md.fingerprint(self.fat32_epoch).map(|fp| (md, fp))) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("Can't import {}: {:#}.", path.display(), e);
+                    continue;
+                },
+            };
 
             // The fp is know: update the path if it changed.
             if self.db.contains_key(&fp) {
@@ -254,7 +286,7 @@ impl Library {
             // The path is known: update the fp.
             } else if let Some(fp2) = self.paths.get(relat).cloned() {
                 println!("Update fingerprint for {}: {} → {}.", relat.display(), fp2, fp);
-                let mut info = self.db.swap_remove(&fp2).unwrap();
+                let Some(mut info) = self.db.swap_remove(&fp2) else { continue };
                 if settings.sync_metadata && settings.metadata_kinds.contains(&info.file.kind) {
                     extract_metadata_from_document(&self.home, &mut info);
                 }
@@ -290,7 +322,7 @@ impl Library {
                 // and moved within another.
                 if let Some(nfp) = nfp {
                     println!("Update fingerprint for {}: {} → {}.", self.db[&nfp].file.path.display(), nfp, fp);
-                    let info = self.db.swap_remove(&nfp).unwrap();
+                    let Some(info) = self.db.swap_remove(&nfp) else { continue };
                     self.db.insert(fp, info);
                     let rp1 = self.reading_state_path(nfp);
                     let rp2 = self.reading_state_path(fp);
@@ -337,6 +369,18 @@ impl Library {
                             },
                             Ok(_) => eprintln!("Can't bring back the reading state {}.", orphan.display()),
                             Err(e) => eprintln!("Can't load reading state: {:#}.", e),
+                        }
+                    }
+                    // A book the database didn't have, with a reading state all the same (the
+                    // database was set aside and is being filled again): its position, its
+                    // highlights and its notes are its own, not to be saved over as a new book's.
+                    if info.reader.is_none() {
+                        let state = self.reading_state_path(fp);
+                        if state.exists() {
+                            match load_json::<ReaderInfo, _>(&state) {
+                                Ok(reader_info) => info.reader = Some(reader_info),
+                                Err(e) => eprintln!("Can't load reading state: {:#}.", e),
+                            }
                         }
                     }
                     self.db.insert(fp, info);
@@ -405,8 +449,13 @@ impl Library {
 
     pub fn add_document(&mut self, info: Info) {
         let path = self.home.join(&info.file.path);
-        let md = path.metadata().unwrap();
-        let fp = md.fingerprint(self.fat32_epoch).unwrap();
+        let fp = match path.metadata().and_then(|md| md.fingerprint(self.fat32_epoch)) {
+            Ok(fp) => fp,
+            Err(e) => {
+                eprintln!("Can't add {}: {:#}.", path.display(), e);
+                return;
+            },
+        };
 
         if info.reader.is_some() {
             self.modified_reading_states.insert(fp);
@@ -683,8 +732,8 @@ impl Library {
                               if entry.file_type().is_dir() {
                                   None
                               } else {
-                                  Some(entry.metadata().unwrap()
-                                            .fingerprint(self.fat32_epoch).unwrap())
+                                  entry.metadata().ok()
+                                       .and_then(|md| md.fingerprint(self.fat32_epoch).ok())
                               }
                           })
                           .collect::<FxHashSet<Fp>>();
@@ -701,12 +750,10 @@ impl Library {
 
         let reading_states_dir = self.home.join(READING_STATES_DIRNAME);
         let thumbnail_previews_dir = self.home.join(THUMBNAIL_PREVIEWS_DIRNAME);
-        for entry in fs::read_dir(&reading_states_dir).unwrap()
-                        .chain(fs::read_dir(&thumbnail_previews_dir).unwrap()) {
-            if entry.is_err() {
-                continue;
-            }
-            let entry = entry.unwrap();
+        // A folder that's missing or can't be listed has nothing to clean up.
+        for entry in fs::read_dir(&reading_states_dir).into_iter().flatten()
+                        .chain(fs::read_dir(&thumbnail_previews_dir).into_iter().flatten()) {
+            let Ok(entry) = entry else { continue };
             if let Some(fp) = owner_fp(&entry.path()) {
                 if !fps.contains(&fp) {
                     fs::remove_file(entry.path()).ok();
@@ -783,21 +830,29 @@ impl Library {
         if path.as_ref().starts_with(THUMBNAIL_PREVIEWS_DIRNAME) {
             self.home.join(path.as_ref())
         } else {
-            let fp = self.paths.get(path.as_ref()).cloned().unwrap_or_else(|| {
+            // A book that's gone (deleted since it was listed): a preview that isn't there.
+            let fp = self.paths.get(path.as_ref()).cloned().or_else(|| {
                 self.home.join(path.as_ref())
-                    .metadata().unwrap()
-                    .fingerprint(self.fat32_epoch).unwrap()
+                    .metadata().ok()
+                    .and_then(|md| md.fingerprint(self.fat32_epoch).ok())
             });
-            self.thumbnail_preview_path(fp)
+            match fp {
+                Some(fp) => self.thumbnail_preview_path(fp),
+                None => self.home.join(THUMBNAIL_PREVIEWS_DIRNAME).join("missing.png"),
+            }
         }
     }
 
     pub fn set_status<P: AsRef<Path>>(&mut self, path: P, status: SimpleStatus) {
-        let fp = self.paths.get(path.as_ref()).cloned().unwrap_or_else(|| {
+        let fp = self.paths.get(path.as_ref()).cloned().or_else(|| {
             self.home.join(path.as_ref())
-                .metadata().unwrap()
-                .fingerprint(self.fat32_epoch).unwrap()
+                .metadata().ok()
+                .and_then(|md| md.fingerprint(self.fat32_epoch).ok())
         });
+        let Some(fp) = fp else {
+            eprintln!("Can't set the status of {}: the file is gone.", path.as_ref().display());
+            return;
+        };
         if self.mode == LibraryMode::Database {
             match status {
                 SimpleStatus::New => {
@@ -871,8 +926,8 @@ impl Library {
             self.reading_states.clear();
         }
 
-        for entry in fs::read_dir(&path).unwrap() {
-            let entry = entry.unwrap();
+        for entry in fs::read_dir(&path).into_iter().flatten() {
+            let Ok(entry) = entry else { continue };
             let path = entry.path();
             if let Some(fp) = path.file_stem().and_then(|v| v.to_str())
                                   .and_then(|v| Fp::from_str(v).ok()) {
@@ -1041,6 +1096,61 @@ mod tests {
         assert_eq!(books.len(), 1);
         assert!(books[0].reader.as_ref().is_some_and(|r| r.bookmarks.contains(&42)));
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_damaged_database_is_set_aside_and_rebuilt() {
+        let home = std::env::temp_dir().join(format!("titos-library-damaged-{}", std::process::id()));
+        fs::remove_dir_all(&home).ok();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("a.epub"), "AAAA").unwrap();
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        library.import(&import_settings());
+        let mut reader = ReaderInfo::default();
+        reader.bookmarks.insert(42);
+        library.sync_reader_info("a.epub", &reader);
+        library.flush();
+        assert!(!library.db_set_aside);
+        // Cut short, as by a power loss while it was written.
+        let db = home.join(super::METADATA_FILENAME);
+        let text = fs::read_to_string(&db).unwrap();
+        fs::write(&db, &text[..text.len() / 2]).unwrap();
+
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        assert!(library.db_set_aside && library.db.is_empty());
+        assert!(!db.exists());
+        assert_eq!(fs::read_to_string(home.join(".metadata.json.bad")).unwrap(), &text[..text.len() / 2]);
+        // The import finds the book again, with what was read and marked in it.
+        library.import(&import_settings());
+        let (books, _) = library.list("", None, false);
+        assert_eq!(books.len(), 1);
+        assert!(books[0].reader.as_ref().is_some_and(|r| r.bookmarks.contains(&42)));
+        library.flush();
+        let library = Library::new(&home, LibraryMode::Database).unwrap();
+        assert!(!library.db_set_aside && library.db.len() == 1);
+        // An empty file is a damaged one too.
+        fs::write(&db, "").unwrap();
+        assert!(Library::new(&home, LibraryMode::Database).unwrap().db_set_aside);
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn a_book_that_is_gone_stops_nothing() {
+        let home = std::env::temp_dir().join(format!("titos-library-gone-{}", std::process::id()));
+        fs::remove_dir_all(&home).ok();
+        fs::create_dir_all(&home).unwrap();
+        let mut library = Library::new(&home, LibraryMode::Filesystem).unwrap();
+        // Neither in the library nor on disk: no panic.
+        assert!(library.thumbnail_preview("gone.epub").ends_with("missing.png"));
+        library.set_status("gone.epub", crate::metadata::SimpleStatus::Finished);
+        library.add_document(Info { file: crate::metadata::FileInfo { path: "gone.epub".into(), ..Default::default() },
+                                    ..Default::default() });
+        // Its folders gone as well.
+        fs::remove_dir_all(home.join(super::READING_STATES_DIRNAME)).unwrap();
+        fs::remove_dir_all(home.join(super::THUMBNAIL_PREVIEWS_DIRNAME)).unwrap();
+        library.clean_up();
+        library.reload();
+        fs::remove_dir_all(&home).ok();
     }
 
     #[test]
