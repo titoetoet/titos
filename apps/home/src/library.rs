@@ -48,6 +48,29 @@ pub struct Library {
     /// The readers opened without a reading state (`note_open`), by the path they save
     /// under: what they have isn't saved over a state the book turns out to have.
     blank_opens: FxHashSet<PathBuf>,
+    /// The copy an import walks the folders with (`import_job`) changes no file: what it
+    /// would rename or remove is listed here, for `finish_import` to do once the result is
+    /// taken. `None`: the library does it at once.
+    pending_ops: Option<Vec<DiskOp>>,
+    /// Books are gone since the last sweep of the files kept for them (`sweep`).
+    removed: bool,
+}
+
+/// A change to the files kept beside the books (reading states, previews, covers) that an
+/// import calls for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DiskOp {
+    Rename(PathBuf, PathBuf),
+    Remove(PathBuf),
+}
+
+impl DiskOp {
+    fn apply(&self) -> bool {
+        match self {
+            DiskOp::Rename(from, to) => fs::rename(from, to).is_ok(),
+            DiskOp::Remove(path) => fs::remove_file(path).is_ok(),
+        }
+    }
 }
 
 /// An import to run off the UI thread (`Library::import_job`): walking the folders takes a
@@ -64,6 +87,11 @@ pub struct Imported {
     changed: bool,
     db: IndexMap<Fp, Info, FxBuildHasher>,
     refingerprinted: Vec<(Fp, Fp)>,
+    /// The files to rename and remove for it: nothing is touched before the result is taken
+    /// (Titos may quit for an app, or the result be outdated, and the database on disk would
+    /// no longer match the files).
+    ops: Vec<DiskOp>,
+    removed: bool,
 }
 
 /// What became of a background import's result.
@@ -91,6 +119,8 @@ impl ImportJob {
             changed: self.shadow.has_db_changed,
             db: self.shadow.db,
             refingerprinted: self.shadow.refingerprinted,
+            ops: self.shadow.pending_ops.unwrap_or_default(),
+            removed: self.shadow.removed,
         }
     }
 }
@@ -204,6 +234,8 @@ impl Library {
             edits: 0,
             refingerprinted: Vec::new(),
             blank_opens: FxHashSet::default(),
+            pending_ops: None,
+            removed: false,
         })
     }
 
@@ -340,6 +372,8 @@ impl Library {
                 edits: self.edits,
                 refingerprinted: Vec::new(),
                 blank_opens: FxHashSet::default(),
+                pending_ops: Some(Vec::new()),
+                removed: false,
             },
         })
     }
@@ -354,14 +388,28 @@ impl Library {
         if !imported.changed {
             return ImportOutcome::Unchanged;
         }
+        // The files first, now that the result is taken: the reading states of the books
+        // whose fingerprint changed under their new names, the covers of the old ones gone.
+        for op in &imported.ops {
+            op.apply();
+        }
         let mut old = std::mem::take(&mut self.db);
         let was: FxHashMap<Fp, Fp> = imported.refingerprinted.iter().map(|(old, new)| (*new, *old)).collect();
         for (fp, mut info) in imported.db {
             if let Some(mine) = old.swap_remove(was.get(&fp).unwrap_or(&fp)) {
                 info.reader = mine.reader;
                 info.favorite = mine.favorite;
+            } else if info.reader.is_some() {
+                // A book that's back, with the reading state that was set aside for it:
+                // saved under its name whatever became of the file's move.
+                self.modified_reading_states.insert(fp);
             }
             self.db.insert(fp, info);
+        }
+        self.refingerprinted = imported.refingerprinted.clone();
+        self.settle_refingerprinted();
+        if imported.removed {
+            self.sweep();
         }
         // What isn't saved yet of a book whose fingerprint changed goes to its new file.
         let now: FxHashMap<Fp, Fp> = imported.refingerprinted.into_iter().collect();
@@ -442,16 +490,11 @@ impl Library {
                 self.db[&fp].file.size = md.len();
                 self.paths.insert(relat.to_path_buf(), fp);
                 self.refingerprinted.push((fp2, fp));
-                let rp1 = self.reading_state_path(fp2);
-                let rp2 = self.reading_state_path(fp);
-                fs::rename(rp1, rp2).ok();
-                let tpp = self.thumbnail_preview_path(fp2);
-                if tpp.exists() {
-                    fs::remove_file(tpp).ok();
-                }
-                fs::remove_file(self.cover_path(fp2)).ok();
+                self.disk(DiskOp::Rename(self.reading_state_path(fp2), self.reading_state_path(fp)));
+                self.disk(DiskOp::Remove(self.thumbnail_preview_path(fp2)));
+                self.disk(DiskOp::Remove(self.cover_path(fp2)));
                 for extra in self.cover_extras(fp2) {
-                    fs::remove_file(extra).ok();
+                    self.disk(DiskOp::Remove(extra));
                 }
                 self.has_db_changed = true;
             } else {
@@ -460,15 +503,11 @@ impl Library {
                     let Some(info) = self.db.swap_remove(&nfp) else { continue };
                     self.db.insert(fp, info);
                     self.refingerprinted.push((nfp, fp));
-                    let rp1 = self.reading_state_path(nfp);
-                    let rp2 = self.reading_state_path(fp);
-                    fs::rename(rp1, rp2).ok();
-                    let tp1 = self.thumbnail_preview_path(nfp);
-                    let tp2 = self.thumbnail_preview_path(fp);
-                    fs::rename(tp1, tp2).ok();
-                    fs::rename(self.cover_path(nfp), self.cover_path(fp)).ok();
-                    for (from, to) in self.cover_extras(nfp).iter().zip(self.cover_extras(fp)) {
-                        fs::rename(from, to).ok();
+                    self.disk(DiskOp::Rename(self.reading_state_path(nfp), self.reading_state_path(fp)));
+                    self.disk(DiskOp::Rename(self.thumbnail_preview_path(nfp), self.thumbnail_preview_path(fp)));
+                    self.disk(DiskOp::Rename(self.cover_path(nfp), self.cover_path(fp)));
+                    for (from, to) in self.cover_extras(nfp).into_iter().zip(self.cover_extras(fp)) {
+                        self.disk(DiskOp::Rename(from, to));
                     }
                     if relat != self.db[&fp].file.path {
                         println!("Update path for {}: {} → {}.",
@@ -507,6 +546,51 @@ impl Library {
             self.paths.retain(|_, fp| db.contains_key(fp));
             self.modified_reading_states.retain(|fp| db.contains_key(fp));
 
+            self.removed = true;
+        }
+
+        if self.pending_ops.is_none() {
+            self.settle_refingerprinted();
+            if self.removed {
+                self.sweep();
+            }
+        }
+
+        // `has_db_changed` says, until here, whether this import changed anything.
+        if self.has_db_changed {
+            self.edits += 1;
+        }
+        self.has_db_changed |= was_changed;
+    }
+
+    /// Does `op`, or lists it for `finish_import` (the copy an import runs on).
+    fn disk(&mut self, op: DiskOp) -> bool {
+        match self.pending_ops.as_mut() {
+            Some(ops) => { ops.push(op); true },
+            None => op.apply(),
+        }
+    }
+
+    /// The books whose fingerprint the import replaced and that have no reading state in
+    /// memory: the one on disk under the new fingerprint, if any (left there by an import
+    /// that was cut short between its files and its database: the book looked new, and
+    /// reading it would have saved over that state).
+    fn settle_refingerprinted(&mut self) {
+        for (_, fp) in self.refingerprinted.clone() {
+            if self.db.get(&fp).is_some_and(|info| info.reader.is_none()) && !self.modified_reading_states.contains(&fp) {
+                if let Some(saved) = self.saved_reader_info(fp) {
+                    self.db[&fp].reader = Some(saved);
+                }
+            }
+        }
+    }
+
+    /// What's kept for books the library no longer has: their previews and covers go, their
+    /// reading states are set aside.
+    fn sweep(&mut self) {
+        self.removed = false;
+        let home = &self.home;
+        {
             let reading_states_dir = home.join(READING_STATES_DIRNAME);
             let orphans_dir = reading_states_dir.join(ORPHANS_DIRNAME);
             let thumbnail_previews_dir = home.join(THUMBNAIL_PREVIEWS_DIRNAME);
@@ -542,17 +626,11 @@ impl Library {
                 }
             }
         }
-
-        // `has_db_changed` says, until here, whether this import changed anything.
-        if self.has_db_changed {
-            self.edits += 1;
-        }
-        self.has_db_changed |= was_changed;
     }
 
     /// The entry of a file the database doesn't have (`relat`: its path in the library), with
     /// the reading state there is for it. `None` for a kind of file that isn't imported.
-    fn new_entry(&self, path: &Path, relat: &Path, md: &std::fs::Metadata, fp: Fp, settings: &ImportSettings) -> Option<Info> {
+    fn new_entry(&mut self, path: &Path, relat: &Path, md: &std::fs::Metadata, fp: Fp, settings: &ImportSettings) -> Option<Info> {
         let kind = file_kind(path).unwrap_or_default();
         if !settings.allowed_kinds.contains(&kind) {
             return None;
@@ -576,11 +654,14 @@ impl Library {
                          .join(format!("{}.json", fp));
         if orphan.exists() {
             match load_json::<ReaderInfo, _>(&orphan) {
-                Ok(reader_info) if fs::rename(&orphan, self.reading_state_path(fp)).is_ok() => {
+                Ok(reader_info) => {
                     println!("Reading state back for {}.", relat.display());
                     info.reader = Some(reader_info);
+                    // If its file can't be moved back, it's written anew by the next flush.
+                    if !self.disk(DiskOp::Rename(orphan, self.reading_state_path(fp))) {
+                        self.modified_reading_states.insert(fp);
+                    }
                 },
-                Ok(_) => eprintln!("Can't bring back the reading state {}.", orphan.display()),
                 Err(e) => eprintln!("Can't load reading state: {:#}.", e),
             }
         }
@@ -1524,6 +1605,83 @@ mod tests {
         assert!(library.entry_for_file(&home.join("notes.txt"), &import_settings()).is_none());
         assert!(library.entry_for_file(Path::new("/nonexistent/x.epub"), &import_settings()).is_none());
         fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn a_background_import_changes_no_file_before_it_is_taken() {
+        use super::ImportOutcome;
+        let home = fresh_home("import-no-writes");
+        fs::write(home.join("a.epub"), "AAAA").unwrap();
+        fs::write(home.join("gone.epub"), "GG").unwrap();
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        library.import(&import_settings());
+        library.sync_reader_info("a.epub", &marked(42));
+        library.sync_reader_info("gone.epub", &marked(7));
+        library.flush();
+        let (old, gone) = (library.paths[Path::new("a.epub")], library.paths[Path::new("gone.epub")]);
+        let states = home.join(super::READING_STATES_DIRNAME);
+        let previews = home.join(super::THUMBNAIL_PREVIEWS_DIRNAME);
+        fs::write(previews.join(format!("{}-cover.png", old)), "cover").unwrap();
+
+        // Another edition under the same name (a new fingerprint), a book removed; the
+        // folders are walked, and Titos quits for an app before the result is taken.
+        fs::write(home.join("a.epub"), "AAAAAAAAAAAA").unwrap();
+        fs::remove_file(home.join("gone.epub")).unwrap();
+        let found = library.import_job().unwrap().run(&import_settings(), &mut |_| ());
+        assert!(states.join(format!("{}.json", old)).exists(), "the reading state was renamed by the walk");
+        assert!(states.join(format!("{}.json", gone)).exists(), "the reading state was set aside by the walk");
+        assert!(previews.join(format!("{}-cover.png", old)).exists());
+        drop(found);
+        // The next start: the database and the files still match, the book has its state.
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        assert!(library.db[&old].reader.as_ref().is_some_and(|r| r.bookmarks.contains(&42)));
+
+        // Taken: the files follow the database.
+        let found = library.import_job().unwrap().run(&import_settings(), &mut |_| ());
+        assert_eq!(library.finish_import(found), ImportOutcome::Merged);
+        let new = library.paths[Path::new("a.epub")];
+        assert_ne!(new, old);
+        assert!(!states.join(format!("{}.json", old)).exists() && states.join(format!("{}.json", new)).exists());
+        assert!(!previews.join(format!("{}-cover.png", old)).exists());
+        assert!(states.join("orphans").join(format!("{}.json", gone)).exists());
+        assert!(library.db[&new].reader.as_ref().is_some_and(|r| r.bookmarks.contains(&42)));
+        library.flush();
+        let again = Library::new(&home, LibraryMode::Database).unwrap();
+        assert!(again.db.len() == 1 && again.db[&new].reader.as_ref().is_some_and(|r| r.bookmarks.contains(&42)));
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn a_reading_state_left_under_the_new_fingerprint_is_found() {
+        use super::ImportOutcome;
+        for background in [false, true] {
+            let home = fresh_home("import-heal");
+            fs::write(home.join("a.epub"), "AAAA").unwrap();
+            let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+            library.import(&import_settings());
+            library.sync_reader_info("a.epub", &marked(42));
+            library.flush();
+            let old = library.paths[Path::new("a.epub")];
+            // What an import cut short between its files and its database left: the state
+            // under the fingerprint the file has now, the database with the one before.
+            fs::write(home.join("a.epub"), "AAAAAAAAAAAA").unwrap();
+            let new = {
+                use crate::helpers::Fingerprint;
+                home.join("a.epub").metadata().unwrap().fingerprint(library.fat32_epoch).unwrap()
+            };
+            let states = home.join(super::READING_STATES_DIRNAME);
+            fs::rename(states.join(format!("{}.json", old)), states.join(format!("{}.json", new))).unwrap();
+            let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+            assert!(library.db[&old].reader.is_none());
+            if background {
+                let found = library.import_job().unwrap().run(&import_settings(), &mut |_| ());
+                assert_eq!(library.finish_import(found), ImportOutcome::Merged);
+            } else {
+                library.import(&import_settings());
+            }
+            assert!(library.db[&new].reader.as_ref().is_some_and(|r| r.bookmarks.contains(&42)), "background: {}", background);
+            fs::remove_dir_all(&home).ok();
+        }
     }
 
     #[test]
