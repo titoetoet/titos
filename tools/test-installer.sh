@@ -281,6 +281,9 @@ cat > "$WORK/bin/mntroot" <<- 'EOF2'
 	# $1 rw|ro; MNTROOT_STUCK=1: ro fails (busy), as on a Kindle with a file open for writing.
 	[ "$1" = ro ] && [ "${MNTROOT_STUCK:-0}" = 1 ] && { echo "mount: / is busy" >&2; exit 1; }
 	echo "/dev/root / ext3 $1,relatime 0 0" > "$TITOS_MOUNTS"
+	# MNTROOT_KILL=TERM…: autostart.sh gets that signal while / is writable.
+	[ "$1" = rw ] && [ -n "$MNTROOT_KILL" ] && kill -s "$MNTROOT_KILL" $PPID
+	exit 0
 EOF2
 chmod +x "$WORK/bin/mntroot"
 export TITOS_MOUNTS=$K/mounts
@@ -342,6 +345,22 @@ PATH=$WORK/bin:$PATH MNTROOT_STUCK=1 sh "$AS" on > /dev/null 2>&1 || status=$?
 check "Paperwhite 12, mntroot ro failing: exit status 1, said in info.log and rootfs-writable" '[ $status = 1 ] && [ -f "$K/var/local/titos/rootfs-writable" ] && grep -q "STILL WRITABLE" "$K/var/local/titos/info.log"'
 PATH=$WORK/bin:$PATH sh "$AS" purge > /dev/null 2>&1
 check "Paperwhite 12, mntroot working again: read-only, the warning gone" 'grep -q " ro," "$TITOS_MOUNTS" && ! [ -e "$K/var/local/titos/rootfs-writable" ]'
+
+# Stopped by a signal between `mntroot rw` and `mntroot ro` (installing the job, removing it):
+# read-only again before going, nothing half-written.
+power 80 0
+for sig in TERM HUP INT; do
+	rm -f "$K/upstart-titos.conf" "$FLAG"
+	status=0
+	PATH=$WORK/bin:$PATH MNTROOT_KILL=$sig sh "$AS" on > /dev/null 2>&1 || status=$?
+	check "Paperwhite 12, $sig while / is writable (on): read-only again, exit status 1, no half job" '[ $status = 1 ] && grep -q " ro," "$TITOS_MOUNTS" && ! [ -e "$K/upstart-titos.conf.new" ] && ! [ -e "$K/var/local/titos/rootfs-writable" ] && grep -q "stopped by a signal" "$K/var/local/titos/info.log"'
+done
+PATH=$WORK/bin:$PATH sh "$AS" on > /dev/null 2>&1
+status=0
+PATH=$WORK/bin:$PATH MNTROOT_KILL=TERM sh "$AS" purge > /dev/null 2>&1 || status=$?
+check "Paperwhite 12, TERM while / is writable (purge): read-only again, exit status 1" '[ $status = 1 ] && grep -q " ro," "$TITOS_MOUNTS"'
+PATH=$WORK/bin:$PATH sh "$AS" purge > /dev/null 2>&1
+rm -rf "$K/power"
 
 # An old serial that reads as a Paperwhite 12's in characters 4 to 6 (B0133H5…, 90533W…): the
 # block in emergency.sh, as on the Oasis, never the upstart job (nor mntroot, which fails here).

@@ -210,21 +210,35 @@ rootfs_ro() {
 	return 1
 }
 
+# Stopped (TERM, HUP, INT: the shell that started this closed, a deploy, Titos quitting) between
+# `mntroot rw` and `mntroot ro`: read-only again before going, not left writable. Set before
+# `mntroot rw` (a signal during it is taken once it returns); rootfs_ro does no harm when / is
+# read-only still.
+guard_rootfs() {
+	trap 'note "stopped by a signal while the root file system was writable"; rm -f "$UPSTART.new"; rootfs_ro; exit 1' TERM HUP INT
+}
+unguard_rootfs() {
+	trap - TERM HUP INT
+}
+
 # The job from the kit, in place: one rootfs write.
 install_job() {
 	[ -f "$KIT/titos.conf" ] || { echo "No $KIT/titos.conf." >&2; return 1; }
-	rootfs_rw || return
+	guard_rootfs
+	rootfs_rw || { ok=$?; unguard_rootfs; return $ok; }
 	cp "$KIT/titos.conf" "$UPSTART.new" && mv -f "$UPSTART.new" "$UPSTART"
 	ok=$?
 	[ $ok = 0 ] || { rm -f "$UPSTART.new"; note "can't write $UPSTART"; }
 	rootfs_ro || ok=1
+	unguard_rootfs
 	[ $ok = 0 ] && info "upstart job $UPSTART installed"
 	return $ok
 }
 
 on_upstart() {
 	# On /var/local, before the job: a job reading it starts Titos at the next boot.
-	: > "$FLAG" || { echo "Can't write $FLAG." >&2; return 1; }
+	# (`echo`, not `:`: a redirection that fails on a special builtin ends the script.)
+	{ echo on > "$FLAG"; } 2> /dev/null || { echo "Can't write $FLAG." >&2; return 1; }
 	[ -f "$UPSTART" ] && job_reads_flag && return 0
 	install_job && return 0
 	ok=$?
@@ -244,10 +258,12 @@ off_upstart() {
 purge_upstart() {
 	rm -f "$FLAG"
 	[ -f "$UPSTART" ] || return 0
-	rootfs_rw || return
+	guard_rootfs
+	rootfs_rw || { ok=$?; unguard_rootfs; return $ok; }
 	rm -f "$UPSTART"
 	ok=$?
 	rootfs_ro || ok=1
+	unguard_rootfs
 	[ $ok = 0 ] && info "upstart job $UPSTART removed"
 	return $ok
 }
