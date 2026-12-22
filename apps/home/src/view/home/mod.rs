@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use fxhash::{FxHashMap, FxHashSet};
 use lazy_static::lazy_static;
 use anyhow::Error;
-use crate::library::Library;
+use crate::library::{Library, Imported, ImportOutcome};
 use crate::framebuffer::{Framebuffer, UpdateMode};
 use crate::metadata::{Info, SortMethod, BookQuery, SimpleStatus, sort};
 use crate::view::{View, Event, Hub, Bus, RenderQueue, RenderData};
@@ -169,7 +169,12 @@ pub enum Action {
     ArticleRead(String),
     /// Wi-Fi is on (the Kindle was started or woken): the feeds, if the last fetch is old.
     FeedsCheck,
+    /// From the import thread (`import_in_background`): what it found, to be taken once.
+    Imported(ImportResult),
 }
+
+/// What a background import found, for whoever handles `Action::Imported` first.
+pub type ImportResult = Arc<Mutex<Option<Imported>>>;
 
 /// Feeds are fetched again when the tab is opened after this long, in seconds.
 const FEEDS_MAX_AGE: i64 = 30 * 60;
@@ -240,6 +245,61 @@ pub fn startup_notices(context: &Context) -> Vec<String> {
         notices.push("The library's index was damaged: the books are listed again.".to_string());
     }
     notices
+}
+
+/// Looks for new, moved and removed books on a thread of its own, the library's database as
+/// it is being enough to show Home: walking the folders takes a `stat` per file, and reading a
+/// new book's metadata means opening it. The other libraries follow, as at every start.
+/// `Action::Imported` brings what was found back (`finish_import`).
+pub fn import_in_background(hub: &Hub, context: &Context) {
+    let job = context.library.import_job();
+    let settings = context.settings.import.clone();
+    let selected = context.settings.selected_library;
+    let others: Vec<(PathBuf, LibraryMode)> = context.settings.libraries.iter().enumerate()
+        .filter(|(index, _)| *index != selected)
+        .map(|(_, library)| (library.path.clone(), library.mode))
+        .collect();
+    let hub = hub.clone();
+    thread::spawn(move || {
+        // The first screen is being drawn: it comes first.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
+        if let Some(job) = job {
+            let started = Instant::now();
+            let imported = job.run(&settings, &mut |new| {
+                let message = format!("Importing {} book{}…", new, if new == 1 { "" } else { "s" });
+                hub.send(Event::Notify(message)).ok();
+            });
+            println!("Library imported in {} ms.", started.elapsed().as_millis());
+            hub.send(Event::Home(Action::Imported(Arc::new(Mutex::new(Some(imported)))))).ok();
+        }
+        for (path, mode) in others {
+            if let Ok(mut library) = Library::new(&path, mode).map_err(|e| eprintln!("{:#?}", e)) {
+                library.import(&settings);
+                library.flush();
+            }
+        }
+    });
+}
+
+/// Imports that had to be run again because the library changed under them.
+static IMPORT_RETRIES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Puts what a background import found into the library. Whether the library changed: Home
+/// is then to be rebuilt (now if it's shown, when it's come back to otherwise).
+pub fn finish_import(result: &ImportResult, hub: &Hub, context: &mut Context) -> bool {
+    let Some(imported) = result.lock().unwrap_or_else(|e| e.into_inner()).take() else { return false };
+    match context.library.finish_import(imported) {
+        ImportOutcome::Merged => true,
+        ImportOutcome::Unchanged => false,
+        // A book was renamed or removed meanwhile, or another library chosen: once more, on
+        // the library as it is now (not for ever: the next start imports again).
+        ImportOutcome::Stale => {
+            if IMPORT_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
+                import_in_background(hub, context);
+            }
+            false
+        },
+    }
 }
 
 /// An item of the library grid.
@@ -2385,6 +2445,10 @@ impl View for Home {
                     },
                     Action::FeedsCheck => if context.online {
                         self.fetch_feeds_if_stale(hub, rq, context);
+                    },
+                    // New books, or books gone: everything that shows the library.
+                    Action::Imported(result) => if finish_import(result, hub, context) {
+                        self.reseed(hub, rq, context);
                     },
                     Action::FeedThumbs => {
                         if let Some(index) = self.feeds_panel_index() {

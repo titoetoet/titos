@@ -97,10 +97,6 @@ fn main() -> Result<(), Error> {
 
     let mut context = build_context(Box::new(SdlFramebuffer::new(fb)))?;
 
-    if context.settings.import.startup_trigger || context.library.db_set_aside {
-        context.batch_import();
-    }
-
 
     let (tx, rx) = mpsc::channel();
     let (ty, ry) = mpsc::channel();
@@ -125,6 +121,11 @@ fn main() -> Result<(), Error> {
     let mut rq = RenderQueue::new();
     let mut view: Box<dyn View> = Box::new(Home::new(context.fb.rect(), &tx,
                                                      &mut rq, &mut context)?);
+
+    // As on the Kindle (`app.rs`): Home first, the import on its own thread.
+    if context.settings.import.startup_trigger || context.library.db_set_aside {
+        home::view::home::import_in_background(&tx, &context);
+    }
 
     let mut updating = Vec::new();
     home::night_schedule::update(&mut context, &tx);
@@ -373,6 +374,9 @@ fn main() -> Result<(), Error> {
                         history.push(view as Box<dyn View>);
                     }
                     view = next_view;
+                },
+                Event::Home(HomeAction::Imported(ref result)) if !view.is::<Home>() => {
+                    home::view::home::finish_import(result, &tx, &mut context);
                 },
                 Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..) |
                             HomeAction::ArticleRead(..)) if !view.is::<Home>() => {

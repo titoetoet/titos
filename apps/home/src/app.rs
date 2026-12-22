@@ -287,11 +287,6 @@ pub fn run() -> Result<(), Error> {
     // wifid connects by itself: Titos may start online.
     context.online = context.settings.wifi && kindle::lipc::wifi_connected();
 
-    // A database that was set aside is filled again, whatever `at-start` says.
-    if context.settings.import.startup_trigger || context.library.db_set_aside {
-        context.batch_import();
-    }
-
     // The power button is left to `powerd`.
     let inputs = kindle::cached_inputs(INPUTS_CACHE);
     println!("Kindle inputs: {:?}.", inputs);
@@ -369,6 +364,14 @@ pub fn run() -> Result<(), Error> {
     let mut rq = RenderQueue::new();
     let mut view: Box<dyn View> = Box::new(Home::new(context.fb.rect(), &tx,
                                                      &mut rq, &mut context)?);
+
+    // New books are looked for once Home is built from the database as it was saved, on a
+    // thread of its own (it used to run before the first frame, at every start; Titos starts
+    // again after every app). A database that was set aside is filled again whatever
+    // `at-start` says.
+    if context.settings.import.startup_trigger || context.library.db_set_aside {
+        home::view::home::import_in_background(&tx, &context);
+    }
 
     let mut updating = Vec::new();
 
@@ -884,6 +887,11 @@ pub fn run() -> Result<(), Error> {
             // their update, no article opening any more). Straight to Home; drawn on wake-up.
             Event::Home(_) if view.is::<Home>() && locate::<Intermission>(view.as_ref()).is_some() => {
                 view.handle_event(&evt, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), &mut context);
+            },
+            // The import's result while a book (or the search) is over Home: into the library
+            // now, Home is rebuilt when it's come back to (`Event::Reseed`).
+            Event::Home(HomeAction::Imported(ref result)) if !view.is::<Home>() => {
+                home::view::home::finish_import(result, &tx, &mut context);
             },
             // Titos: the reader's Next and the article it waits for, for Home below it; and the
             // feeds' update, finished while a reader was open (else stuck on "Updating…").
