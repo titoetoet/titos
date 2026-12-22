@@ -1046,6 +1046,67 @@ custom-mode on
 titos
 custom-mode off"
 
+# The mark left by that restart, and who starts titos.sh at the boot after. $1: what opens Titos
+# at boot ("new": it says it started titos.sh; "old": installed before it did; "none").
+after_restart() {
+	setup
+	echo asked > "$WORK/t/.amazon-ui-once"
+	echo start/running > "$WORK/gui"
+	echo 75 > "$WORK/clock"
+	export TITOS_UPTIME=$WORK/clock TITOS_UPSTART=$WORK/upstart-titos.conf
+	case $1 in
+		new) cp "$ROOT/system/emergency.sh" /mnt/us/custom/titos-autostart.sh ;;
+		old) grep -v TITOS_AUTOSTARTED "$ROOT/system/upstart/titos.conf" > "$TITOS_UPSTART" ;;
+	esac
+}
+# The boot's own start (emergency.sh, the upstart job): turned down, whenever it comes.
+after_restart new
+echo 5000 > "$WORK/clock"
+export TITOS_AUTOSTARTED=1
+run
+unset TITOS_AUTOSTARTED
+[ -e "$WORK/t/.amazon-ui-once" ] || echo "mark gone" >> "$WORK/got"
+STOPS_WANT="0 0"
+expect "after the restart, started by the boot: the Amazon UI stays" "mark gone"
+# Opened by hand a minute after the boot, before the autostarter or with none (the Paperwhite 12
+# as installed): Titos starts.
+for auto in new none ; do
+	after_restart $auto
+	fake "$WORK/t/scripts/autostart.sh" autostart
+	[ $auto = none ] && step autostart.1 <<- 'EOF'
+		exit 1
+	EOF
+	run
+	grep -v '^autostart status' "$WORK/got" > "$WORK/got.new" ; mv "$WORK/got.new" "$WORK/got"
+	expect "after the restart, opened by hand (opened at startup: $auto): Titos starts" "custom-mode on
+titos
+custom-mode off"
+done
+# An autostarter that doesn't say it started titos.sh (a Paperwhite's job from before): a start
+# soon after the boot is taken for its own, as before; later, or with opening at startup off, not.
+after_restart old
+fake "$WORK/t/scripts/autostart.sh" autostart
+run
+STOPS_WANT="0 0"
+expect "after the restart, an older autostarter, soon after the boot: the Amazon UI stays" "autostart status"
+after_restart old
+fake "$WORK/t/scripts/autostart.sh" autostart
+step autostart.1 <<- 'EOF'
+	exit 1
+EOF
+run
+expect "after the restart, an older autostarter turned off: opened by hand, Titos starts" "autostart status
+custom-mode on
+titos
+custom-mode off"
+after_restart old
+echo 700 > "$WORK/clock"
+run
+expect "after the restart, an older autostarter, 700 s after the boot: Titos starts" "custom-mode on
+titos
+custom-mode off"
+unset TITOS_UPTIME TITOS_UPSTART
+
 # `off` says it is done but the Amazon UI's job isn't started (nothing in its list to turn back
 # on: exit status 0, the screen as it was): Titos' copy, then a restart. With no copy: a restart.
 setup
@@ -1255,6 +1316,19 @@ custom-mode off
 kit-custom-mode off
 1"
 
+# --- emergency.sh (/mnt/us/custom/titos-autostart.sh, the Oasis' start at boot): tells titos.sh
+# the boot started it. Its paths moved to the test's, its wait cut.
+setup
+printf '#! /bin/sh\necho "titos.sh started${TITOS_AUTOSTARTED:+ by the boot}" >> "%s"\n' "$LOG" > "$WORK/t/titos.sh"
+VARTMP=$(mktemp -d "$WORK/vartmp.XXXXXX")
+sed -e "s|/var/local/titos|$WORK/t|g" -e "s|/var/tmp|$VARTMP|g" -e 's/sleep 20/sleep 0/' -e 's/^setsid //' \
+	-e 's|> /dev/null 2>&1 < /dev/null &$||' "$ROOT/system/emergency.sh" > "$WORK/emergency.sh"
+sh "$WORK/emergency.sh"
+sh "$WORK/emergency.sh"
+sed 's/ *$//' "$LOG" > "$WORK/got"
+STOPS="1 1"
+expect "emergency.sh: Titos started once a boot, told it's the boot's start" "titos.sh started by the boot"
+
 # --- Opening at startup asked for from the drive (TITOS_AUTOSTART_ON / _OFF at the top of /mnt/us):
 # the way to turn it on on the Paperwhite 12, where the installer leaves it off.
 
@@ -1328,7 +1402,7 @@ custom-mode off"
 
 boot_job() {
 	VARTMP=$(mktemp -d "$WORK/vartmp.XXXXXX")
-	printf '#! /bin/sh\necho "titos.sh started" >> "%s"\n' "$LOG" > "$WORK/t/titos.sh"
+	printf '#! /bin/sh\necho "titos.sh started${TITOS_AUTOSTARTED:+ by the boot}" >> "%s"\n' "$LOG" > "$WORK/t/titos.sh"
 	# The script the job hands to sh: the lines between its two quotes.
 	sed -n "/setsid sh -c '/,/^	' >/p" "$ROOT/system/upstart/titos.conf" | sed -e '1d' -e '$d' \
 		-e "s|/var/local/titos|$WORK/t|g" -e "s|/var/tmp|$VARTMP|g" \
@@ -1343,7 +1417,7 @@ boot_job() {
 setup
 : > "$WORK/t/autostart"
 boot_job
-expect "upstart job: /mnt/us readable, the flag there: Titos started" "titos.sh started
+expect "upstart job: /mnt/us readable, the flag there: Titos started, told it's the boot's start" "titos.sh started by the boot
 job ended"
 
 setup

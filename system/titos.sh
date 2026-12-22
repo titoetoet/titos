@@ -181,12 +181,41 @@ elif [ -f scripts/kindle-model.sh ] && . scripts/kindle-model.sh && ! kindle_mod
 	exit 0
 fi
 
+# Started by the Kindle's boot (emergency.sh's block, the upstart job: they say so), not by hand.
+AUTOSTARTED=$TITOS_AUTOSTARTED
+unset TITOS_AUTOSTARTED
+
+# What opens Titos at boot on this Kindle says so when it does (TITOS_AUTOSTARTED): every such
+# file that is there has the word. Not so for one installed before 2026-12-22 (the Paperwhite's
+# job on the root file system, which isn't written again for that; Titos' own older
+# /mnt/us/emergency.sh), nor when none can be read.
+autostarter_says() {
+	said=
+	for f in "${TITOS_UPSTART:-/etc/upstart/titos.conf}" /mnt/us/custom/titos-autostart.sh /mnt/us/emergency.sh ; do
+		grep -q 'titos\.sh' "$f" 2> /dev/null || continue
+		grep -q TITOS_AUTOSTARTED "$f" 2> /dev/null || return 1
+		said=1
+	done
+	[ -n "$said" ]
+}
+
 # The way back to the Amazon UI failed and ended in a restart (custom_mode_off): at that boot the
-# Amazon UI stays, Titos isn't opened by itself (emergency.sh, the upstart job: within minutes of
-# the boot, the Amazon UI up). Once: the next start, by hand or at the next boot, is as ever.
+# Amazon UI stays, Titos isn't opened by itself. Once: the mark goes at the first start of this
+# script, and only a start by the boot is turned down; opened by hand (the Library, ;kpm launch),
+# Titos starts. (With Titos not opened at startup, as on a Paperwhite 12 left as installed,
+# nothing takes the mark at boot: the first tap on "Titos" did nothing.) An autostarter that
+# doesn't say it started this script: as before, a start within 10 minutes of the boot with the
+# Amazon UI up is taken for its own, when Titos is opened at startup at all.
 if [ -e "$AMAZON_ONCE" ] ; then
 	rm -f "$AMAZON_ONCE"
-	if [ "$(uptime_s)" -lt 600 ] && amazon_ui_up ; then
+	by_boot=
+	if [ -n "$AUTOSTARTED" ] ; then
+		by_boot=1
+	elif ! autostarter_says && [ "$(uptime_s)" -lt 600 ] && amazon_ui_up &&
+		{ [ ! -f scripts/autostart.sh ] || sh scripts/autostart.sh status > /dev/null 2>&1 ; } ; then
+		by_boot=1
+	fi
+	if [ -n "$by_boot" ] ; then
 		echo "--- the Amazon UI was asked for before the restart: Titos not opened at this boot $(date)" >> info.log
 		exit 0
 	fi
