@@ -103,8 +103,10 @@ static WEB_LOADING: AtomicBool = AtomicBool::new(false);
 /// Titos: `Event::OpenUrl`. Loads the page in the background, then has the app open it in a new
 /// reader (`Event::OpenWebPage`, or `Event::OpenHtml` for its reader view); Back comes back here.
 pub fn open_url(url: &str, mode: WebMode, hub: &Hub, context: &Context) {
-    if !context.online {
-        hub.send(Event::Notify("No connection.".to_string())).ok();
+    // Wi-Fi turned off on purpose: left off. Only idled off to save the battery
+    // (`context.online` is false then too), the thread below wakes it, as the feeds do.
+    if wifi_off(context.settings.wifi, context.online) {
+        hub.send(Event::Notify("Wi-Fi is off.".to_string())).ok();
         return;
     }
     if WEB_LOADING.swap(true, AtomicOrdering::SeqCst) {
@@ -114,6 +116,7 @@ pub fn open_url(url: &str, mode: WebMode, hub: &Hub, context: &Context) {
     let url = url.to_string();
     let hub = hub.clone();
     thread::spawn(move || {
+        let online = ::ui::net::ensure_online(::ui::net::WAIT);
         let page = match mode {
             WebMode::FullPage => crate::web::fetch_page(&url).map(Event::OpenWebPage),
             WebMode::ReaderView => crate::web::reader_page(&url).map(|html| Event::OpenHtml(html, None)),
@@ -123,10 +126,17 @@ pub fn open_url(url: &str, mode: WebMode, hub: &Hub, context: &Context) {
             Ok(evt) => { hub.send(evt).ok(); },
             Err(e) => {
                 eprintln!("Can't open {}: {:#}.", url, e);
-                hub.send(Event::Notify(format!("Can't open the page: {}.", e))).ok();
+                let message = if online { format!("Can't open the page: {}.", e) } else { "No connection.".to_string() };
+                hub.send(Event::Notify(message)).ok();
             },
         }
     });
+}
+
+/// Whether a request is not even to be tried: Wi-Fi is off in the settings (`wifi`), and
+/// nothing else connects (`online`: the emulator has no Wi-Fi setting to speak of).
+fn wifi_off(wifi: bool, online: bool) -> bool {
+    !wifi && !online
 }
 
 /// Dark mode is the reader's alone (`appearance.dark-mode`, its Theme sheet): the screen is
@@ -4962,6 +4972,16 @@ mod tests {
         assert!(position_save_due(1, Some(SAVE_EVERY)));
         // Nothing read since: nothing to write, however long ago.
         assert!(!position_save_due(0, Some(SAVE_EVERY * 10)));
+    }
+
+    #[test]
+    fn a_page_is_asked_unless_wifi_is_off_on_purpose() {
+        // Off in the settings: not woken.
+        assert!(wifi_off(false, false));
+        // On, but idled off (not online): the request's thread wakes it.
+        assert!(!wifi_off(true, false));
+        assert!(!wifi_off(true, true));
+        assert!(!wifi_off(false, true));
     }
 
     #[test]
