@@ -37,7 +37,18 @@ cp -R "$ROOT/system/scripts" dist
 find dist/css -name '*-user.css' -delete
 find dist/hyphenation-patterns -name '*.bounds' -delete
 # /var/local on the Kindle is only 232 MB. Titos reads *.standard.bincode.zst (6.7 MB → 1.5 MB).
-zstd -q -19 --rm dist/hyphenation-patterns/*.standard.bincode
+# The patterns never change: compressed once, kept by content in target/.
+ZST=$ROOT/target/hyphenation-zst-19
+mkdir -p "$ZST"
+for f in dist/hyphenation-patterns/*.standard.bincode ; do
+	h=$(sha256sum < "$f" | cut -d ' ' -f 1)
+	if ! [ -f "$ZST/$h" ] ; then
+		zstd -q -f -19 -o "$ZST/$h.$$" "$f"
+		mv "$ZST/$h.$$" "$ZST/$h"
+	fi
+	cp "$ZST/$h" "$f.zst"
+	rm "$f"
+done
 # Fallback fonts of ancient and notation scripts nobody reads on this Kindle (4.6 MB); a missing
 # fallback font only leaves those glyphs blank.
 for f in NotoSansSignWriting-Regular.otf NotoSerifKhitanSmallScript-Regular.otf \

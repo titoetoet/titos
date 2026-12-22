@@ -234,6 +234,41 @@ expect "download with another sha256: refused" 1 "Not used" deploy/fetch.sh "fil
 expect "… nothing left of it" 0 "" is ""
 expect "download that fails: refused" 1 "Can't download" deploy/fetch.sh "file://$WORK/none" "$F" "$GOOD"
 
+# ------------------------------------------------------------------ titos-start.sh (with a fake Kindle)
+
+mkdir "$WORK/kindle"
+cat > "$WORK/bin/pidof" << EOF
+#! /bin/sh
+[ -e "$WORK/kindle/running" ]
+EOF
+chmod +x "$WORK/bin/pidof"
+# As titos.sh: leaves when another loop has the lock.
+cat > "$WORK/kindle/titos.sh" << EOF
+echo start >> "$WORK/kindle/starts"
+[ -d "$WORK/kindle/lock" ] || [ -e "$WORK/kindle/broken" ] || touch "$WORK/kindle/running"
+EOF
+export TITOS_LOOP_LOCK=$WORK/kindle/lock TITOS_START_WAIT=4
+start() { deploy/titos-start.sh "$WORK/kindle"; }
+starts() { cat "$WORK/kindle/starts" 2> /dev/null | wc -l; }
+chmod 755 deploy/titos-start.sh
+expect "Titos stopped by a deploy: started" 0 "Started Titos" start
+expect "Titos running: left alone" 0 "Titos is running" start
+expect "… started once" 0 "1" starts
+rm "$WORK/kindle/running" "$WORK/kindle/starts"
+mkdir "$WORK/kindle/lock"
+(sleep 2; rm -r "$WORK/kindle/lock") &
+expect "the old titos.sh still ending: waited for, then started" 0 "Started Titos" start
+rm "$WORK/kindle/running" "$WORK/kindle/starts"
+mkdir "$WORK/kindle/lock"
+sh -c 'sleep 30; :' titos.sh &
+echo $! > "$WORK/kindle/lock/pid"
+expect "an app open from Titos: not started over it" 0 "an app is open" start
+expect "… not started" 0 "0" starts
+kill $!
+rm -r "$WORK/kindle/lock"
+touch "$WORK/kindle/broken"
+expect "Titos that doesn't start: said" 0 "WARNING: Titos didn't start" start
+
 # ------------------------------------------------------------------ check-scripts.sh
 
 mkdir -p "$WORK/dist/scripts"

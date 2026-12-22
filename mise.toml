@@ -135,11 +135,11 @@ ssh "$KINDLE_HOST" sh -s < deploy/titos-migrate.sh
 mise run kindle:install
 mise run titos:deploy
 mise run apps:deploy
-ssh "$KINDLE_HOST" "pidof titos >/dev/null || setsid sh $KINDLE_APP_DIR/titos.sh >/dev/null 2>&1 </dev/null 9>&- &"
+ssh "$KINDLE_HOST" sh -s "$KINDLE_APP_DIR" < deploy/titos-start.sh
 """
 
 [tasks."titos:deploy"]
-description = "Chép apps/home/dist/ sang Kindle qua SSH"
+description = "Chép apps/home/dist/ sang Kindle qua SSH rồi mở lại Titos"
 dir = "apps/home"
 # titos:smoke: không deploy khi lật trang, chọn chữ, Look Up hay Explain hỏng trên giả lập.
 depends = ["titos:dist", "titos:smoke"]
@@ -155,13 +155,18 @@ depends_post = ["kindle:dedupe"]
 # apps/: chỉ thay launcher của Titos; launcher các deploy khác thêm vào (audiobooks.sh…) vẫn còn.
 # Khác rsync --delete: file thừa của bản cũ (nằm ngoài các mục của dist/) không bị xoá.
 run = '''
+set -e
+# Tar vào file trước, không qua pipe: sh không có pipefail, tar hỏng giữa chừng sẽ không ai biết.
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+tar -C dist -cf "$tmp" --exclude titos.toml --exclude Settings.toml --exclude Settings.toml.old --exclude .metadata.json --exclude info.log .
 scp -q ../../deploy/kindle-install.sh "$KINDLE_HOST:/var/tmp/"
-tar -C dist -cf - --exclude titos.toml --exclude Settings.toml --exclude Settings.toml.old --exclude .metadata.json --exclude info.log . \
-  | ssh "$KINDLE_HOST" sh /var/tmp/kindle-install.sh "$KINDLE_APP_DIR" titos apps
+ssh "$KINDLE_HOST" sh /var/tmp/kindle-install.sh "$KINDLE_APP_DIR" titos apps < "$tmp"
 # Dọn những gì bản cũ để lại (launcher Primitive Browser, bố cục bàn phím Plato…): cùng script
 # mà bản cập nhật chạy (system/scripts/post-update.sh).
 ssh "$KINDLE_HOST" sh "$KINDLE_APP_DIR/scripts/post-update.sh" "$KINDLE_APP_DIR"
-echo "Chạy lại Titos nếu nó vừa bị dừng: setsid sh $KINDLE_APP_DIR/titos.sh"
+# Mở lại Titos (deploy vừa dừng nó; để vậy thì màn hình trông như bị treo).
+ssh "$KINDLE_HOST" sh -s "$KINDLE_APP_DIR" < ../../deploy/titos-start.sh
 '''
 
 [tasks."titos:release"]
