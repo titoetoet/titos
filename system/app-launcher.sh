@@ -20,16 +20,46 @@ unset IFS
 
 CUSTOM_MODE=/mnt/us/custom/custom-mode.sh
 
-# custom-mode.sh is on /mnt/us, which on the Paperwhite 12 (FUSE fsp) answers "Stale file
-# handle" for minutes after the Amazon UI stops: waited for (up to 5 minutes) before the way
-# back to the Amazon UI, which would otherwise fail and leave the screen as it is.
+# Titos' own copy of it (every release carries it), and what tells titos.sh not to open Titos by
+# itself at the next boot.
+KIT_CUSTOM_MODE=/var/local/titos/scripts/kindle/custom-mode.sh
+AMAZON_ONCE=/var/local/titos/.amazon-ui-once
+
+# custom-mode.sh on|off, as in titos.sh: the one on /mnt/us (the drive the user sees: the folder
+# gets deleted over USB, and on the Paperwhite 12 /mnt/us answers "Stale file handle" for minutes
+# after the Amazon UI stops); not readable: Titos' copy, which works without /mnt/us. 127: neither.
+custom_mode() {
+	for f in "$CUSTOM_MODE" "$KIT_CUSTOM_MODE" ; do
+		if [ -r "$f" ] ; then
+			sh "$f" "$@"
+			return
+		fi
+	done
+	echo "--- no custom-mode.sh, on /mnt/us or in Titos' folder" >> info.log
+	return 127
+}
+
+# The way back to the Amazon UI, which must not fail and leave the screen as it is (as in
+# titos.sh). Without Titos' copy the file on /mnt/us is waited for (up to 5 minutes). `off`
+# missing or failing: once more, with Titos' copy. The Amazon UI's job still not started: the
+# Kindle restarts, which always ends in the Amazon UI (custom mode's state is on tmpfs; Titos
+# isn't opened by itself at that boot).
 custom_mode_off() {
 	i=0
-	while [ ! -r "$CUSTOM_MODE" ] && [ $i -lt 150 ] ; do
+	while [ ! -r "$CUSTOM_MODE" ] && [ ! -r "$KIT_CUSTOM_MODE" ] && [ $i -lt "${TITOS_CUSTOM_WAIT:-150}" ] ; do
 		sleep 2
 		i=$((i + 1))
 	done
-	sh "$CUSTOM_MODE" off
+	custom_mode off && return 0
+	echo "--- custom-mode off failed ($?) $(date)" >> info.log
+	if [ -r "$KIT_CUSTOM_MODE" ] ; then
+		sh "$KIT_CUSTOM_MODE" off && return 0
+	fi
+	initctl status lab126_gui 2> /dev/null | grep -q 'start/' && return 0
+	echo "--- the Amazon UI isn't coming back: restarting the Kindle $(date)" >> info.log
+	[ -d "${AMAZON_ONCE%/*}" ] && : > "$AMAZON_ONCE"
+	sync
+	reboot
 }
 TITOS_SH=/var/local/titos/titos.sh
 USB_SSH=/var/local/titos/scripts/usb-ssh.sh
@@ -79,7 +109,7 @@ elif [ "$RETURN" != titos ] && initctl status lab126_gui 2> /dev/null | grep -q 
 fi
 # Both may run (Titos started while the Amazon UI was up): the Amazon UI always goes.
 if initctl status lab126_gui 2> /dev/null | grep -q 'start/' ; then
-	sh "$CUSTOM_MODE" on || exit 1
+	custom_mode on || exit 1
 fi
 trap - TERM
 

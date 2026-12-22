@@ -65,7 +65,12 @@ setup() {
 		*) echo 0 ;;
 	esac
 	EOF
-	printf '#! /bin/sh\necho "lab126_gui stop/waiting"\n' > "$WORK/bin/initctl"
+	# The Amazon UI's job: stopped, unless a scenario says otherwise in $WORK/gui.
+	cat > "$WORK/bin/initctl" <<- 'EOF'
+	#! /bin/sh
+	echo "lab126_gui $(cat "$WORK/gui" 2> /dev/null || echo stop/waiting)"
+	EOF
+	rm -f "$WORK/gui"
 	# The real install, rollback and clean-up scripts; the hard-linker faked (in the background).
 	cp "$ROOT/deploy/kindle-install.sh" "$ROOT/system/scripts/rollback.sh" "$ROOT/system/scripts/post-update.sh" \
 		"$ROOT/system/scripts/install-update.sh" "$ROOT/system/scripts/kindle-model.sh" "$WORK/t/scripts/"
@@ -791,5 +796,99 @@ printf 'titos\nlibs\n' > "$WORK/t/.deploy-items"
 run
 expect "install cut off while swapping: the old items back" "titos
 custom-mode off"
+
+# --- The way back to the Amazon UI (custom-mode.sh off) must not depend on /mnt/us/custom, a
+# folder the user can delete over USB, nor leave the screen as it is when it fails.
+
+# Titos' own copy of what goes to /mnt/us/custom (scripts/kindle/, in every release).
+kit() {
+	mkdir -p "$WORK/t/scripts/kindle"
+	fake "$WORK/t/scripts/kindle/custom-mode.sh" kit-custom-mode
+}
+
+# The folder deleted while the Amazon UI runs: put back from the kit before the Amazon UI stops.
+setup
+kit
+cp "$ROOT/system/scripts/kindle-setup.sh" "$WORK/t/scripts/"
+find /mnt/us/custom -delete
+echo start/running > "$WORK/gui"
+step kit-custom-mode.1 <<- 'EOF'
+	echo stop/waiting > "$WORK/gui"
+EOF
+step titos.1 <<- 'EOF'
+	cmp -s /mnt/us/custom/custom-mode.sh scripts/kindle/custom-mode.sh && echo "custom-mode.sh put back" >> "$LOG"
+EOF
+run
+expect "/mnt/us/custom deleted: set up again from Titos' copy, Titos starts" "kit-custom-mode on
+titos
+custom-mode.sh put back
+kit-custom-mode off"
+
+# Deleted (or /mnt/us stale) while Titos runs: the Amazon UI comes back with Titos' copy, at once.
+setup
+kit
+step titos.1 <<- 'EOF'
+	find /mnt/us/custom -delete
+EOF
+run
+expect "/mnt/us/custom gone when Titos quits: Titos' copy brings the Amazon UI back" "titos
+kit-custom-mode off"
+
+# `off` fails and the Amazon UI's job isn't started: once more with Titos' copy, then a restart,
+# and Titos isn't opened by itself at that boot (the Amazon UI was asked for).
+setup
+kit
+step custom-mode.1 <<- 'EOF'
+	exit 1
+EOF
+step kit-custom-mode.1 <<- 'EOF'
+	exit 1
+EOF
+step custom-mode.2 <<- 'EOF'
+	echo stop/waiting > "$WORK/gui"
+EOF
+run
+[ -e "$WORK/t/.amazon-ui-once" ] && echo "flag written" >> "$LOG"
+# The boot after: emergency.sh starts titos.sh a minute in, the Amazon UI up.
+echo start/running > "$WORK/gui"
+echo 75 > "$WORK/clock"
+export TITOS_UPTIME=$WORK/clock
+run
+[ -e "$WORK/t/.amazon-ui-once" ] || echo "flag gone" >> "$LOG"
+# Opened by hand a moment later: as ever.
+run
+unset TITOS_UPTIME
+STOPS_WANT="2 2"
+expect "custom-mode off fails, no Amazon UI: restart, the Amazon UI kept at that boot, Titos by hand after" "titos
+custom-mode off
+kit-custom-mode off
+reboot
+flag written
+flag gone
+custom-mode on
+titos
+custom-mode off"
+
+# `off` says it isn't done (a service didn't start again) but the Amazon UI is up: no restart.
+setup
+step custom-mode.1 <<- 'EOF'
+	echo start/running > "$WORK/gui"
+	exit 1
+EOF
+run
+expect "custom-mode off fails, the Amazon UI up: no restart" "titos
+custom-mode off"
+
+# No custom-mode.sh anywhere (an install older than scripts/kindle/, the folder deleted): waited
+# for, then a restart rather than the screen left as it is for ever.
+setup
+step titos.1 <<- 'EOF'
+	find /mnt/us/custom -delete
+EOF
+export TITOS_CUSTOM_WAIT=1
+run
+unset TITOS_CUSTOM_WAIT
+expect "no custom-mode.sh at all: restart" "titos
+reboot"
 
 exit $FAILED

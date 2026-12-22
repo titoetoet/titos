@@ -30,22 +30,67 @@
 #                                the previous version (.prev), automatically
 #   anything else (menu "Amazon UI")  bring the Amazon UI back (`custom-mode off`)
 # The Amazon UI is always the way out: without titos-rescue, or when it fails, it comes back as
-# before; so it does when /mnt/us/DISABLE_LAUNCHER appears.
+# before; so it does when /mnt/us/DISABLE_LAUNCHER appears. custom-mode.sh on /mnt/us gone or
+# unreadable: the copy every release carries (scripts/kindle/). The Amazon UI still not coming:
+# the Kindle restarts, which always ends in it (custom mode's state is on tmpfs).
 # `powerd` must keep running: it handles the power button, sleep and the frontlight.
 
 CUSTOM_MODE=/mnt/us/custom/custom-mode.sh
 ESCAPE=/mnt/us/DISABLE_LAUNCHER
 
-# custom-mode.sh is on /mnt/us, which on the Paperwhite 12 (FUSE fsp) answers "Stale file
-# handle" for minutes after the Amazon UI stops: waited for (up to 5 minutes) before the way
-# back to the Amazon UI, which would otherwise fail and leave the screen as it is.
+# Seconds since boot (for how long a run lasted: the clock may jump when Wi-Fi sets it).
+uptime_s() {
+	u=$(cut -d . -f 1 "${TITOS_UPTIME:-/proc/uptime}" 2> /dev/null)
+	case "$u" in
+		''|*[!0-9]*) u=$(date +%s) ;;
+	esac
+	echo "$u"
+}
+
+# The Amazon UI's job is started (it may still be on its way up).
+amazon_ui_up() {
+	initctl status lab126_gui 2> /dev/null | grep -q 'start/'
+}
+
+# custom-mode.sh on|off. The one on /mnt/us, the drive the user sees: a folder named "custom"
+# they don't know gets deleted over USB, and on the Paperwhite 12 /mnt/us (FUSE fsp) answers
+# "Stale file handle" for minutes after the Amazon UI stops. Not readable: the same file in
+# Titos' own folder (KIT, set below), which works without /mnt/us (its state is in /var/run).
+# 127: neither is there.
+custom_mode() {
+	for f in "$CUSTOM_MODE" "$KIT/custom-mode.sh" ; do
+		if [ -r "$f" ] ; then
+			sh "$f" "$@"
+			return
+		fi
+	done
+	echo "--- no custom-mode.sh, on /mnt/us or in $KIT" >> info.log
+	return 127
+}
+
+# The way back to the Amazon UI, which must not fail and leave the screen as it is. An install
+# older than scripts/kindle/ only has the file on /mnt/us: waited for (up to 5 minutes, the
+# Paperwhite's stale /mnt/us). `off` missing or failing: once more (custom-mode.sh's own advice,
+# with Titos' copy this time). The Amazon UI's job still not started: restart the Kindle. Titos
+# isn't opened by itself at that boot (.amazon-ui-once, read when this script starts), or the
+# restart would end in Titos again.
 custom_mode_off() {
 	i=0
-	while [ ! -r "$CUSTOM_MODE" ] && [ $i -lt 150 ] ; do
+	while [ ! -r "$CUSTOM_MODE" ] && [ ! -r "$KIT/custom-mode.sh" ] && [ $i -lt "${TITOS_CUSTOM_WAIT:-150}" ] ; do
 		sleep 2
 		i=$((i + 1))
 	done
-	sh "$CUSTOM_MODE" off
+	custom_mode off && return 0
+	echo "--- custom-mode off failed ($?) $(date)" >> info.log
+	if [ -r "$KIT/custom-mode.sh" ] ; then
+		sh "$KIT/custom-mode.sh" off && return 0
+	fi
+	# Not all its services are back, but the Amazon UI is: nothing a restart would do better.
+	amazon_ui_up && return 0
+	echo "--- the Amazon UI isn't coming back: restarting the Kindle $(date)" >> info.log
+	: > "$AMAZON_ONCE"
+	sync
+	reboot
 }
 
 # `;kpm launch titos` exports IFS, and BusyBox awk segfaults when IFS is in its environment
@@ -56,6 +101,9 @@ unset IFS
 
 WORKDIR=$(dirname "$0")
 cd "$WORKDIR" || exit 1
+# What every release carries for /mnt/us/custom (scripts/kindle-setup.sh copies it there).
+KIT=$PWD/scripts/kindle
+AMAZON_ONCE=$PWD/.amazon-ui-once
 
 # BusyBox `pgrep -x` doesn't match `./titos`, `pidof` does.
 if pidof titos > /dev/null ; then
@@ -120,6 +168,24 @@ elif [ -f scripts/kindle-model.sh ] && . scripts/kindle-model.sh && ! kindle_mod
 	exit 0
 fi
 
+# The way back to the Amazon UI failed and ended in a restart (custom_mode_off): at that boot the
+# Amazon UI stays, Titos isn't opened by itself (emergency.sh, the upstart job: within minutes of
+# the boot, the Amazon UI up). Once: the next start, by hand or at the next boot, is as ever.
+if [ -e "$AMAZON_ONCE" ] ; then
+	rm -f "$AMAZON_ONCE"
+	if [ "$(uptime_s)" -lt 600 ] && amazon_ui_up ; then
+		echo "--- the Amazon UI was asked for before the restart: Titos not opened at this boot $(date)" >> info.log
+		exit 0
+	fi
+fi
+
+# /mnt/us/custom is gone (deleted over USB) while /mnt/us is readable: put back from Titos' copy
+# (custom-mode.sh, the power button's kaf-holder.lua, the progress screen, the boot script).
+if [ ! -e "$CUSTOM_MODE" ] && [ -f scripts/kindle-setup.sh ] && [ -d "$KIT" ] && ls /mnt/us/documents > /dev/null 2>&1 ; then
+	echo "--- $CUSTOM_MODE is gone: /mnt/us/custom set up again $(date)" >> info.log
+	sh scripts/kindle-setup.sh "$PWD" >> info.log 2>&1
+fi
+
 # An install (deploy or update) cut off while swapping the old items for the new ones (power
 # lost, killed): put the old ones back, so Titos is one whole version, not half of each. Not
 # while a deploy is running (it holds the lock); the lock's fd stays in the subshell.
@@ -180,7 +246,7 @@ trap "" TERM
 if initctl status lab126_gui 2> /dev/null | grep -q 'start/' ; then
 	progress begin titos
 	progress stage 0 60 6 0 titos-stop
-	if ! sh "$CUSTOM_MODE" on ; then
+	if ! custom_mode on ; then
 		progress end refresh
 		exit 1
 	fi
@@ -387,15 +453,6 @@ CONFIRM_WAIT=${TITOS_CONFIRM_WAIT:-180}
 UPDATE_STARTS=.update-starts
 PENDING_RUN=
 STARTS=0
-
-# Seconds since boot (for how long a run lasted: the clock may jump when Wi-Fi sets it).
-uptime_s() {
-	u=$(cut -d . -f 1 "${TITOS_UPTIME:-/proc/uptime}" 2> /dev/null)
-	case "$u" in
-		''|*[!0-9]*) u=$(date +%s) ;;
-	esac
-	echo "$u"
-}
 
 # The starts of the update now pending that didn't get to its first frame (0: none, or the count
 # is another update's).
