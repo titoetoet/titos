@@ -65,6 +65,10 @@ Khác với thiết kế bên dưới:
   Titos. Khởi động, `titos.sh` khôi phục `.deploy-items` của Titos và của mọi thư mục bên cạnh.
 - Rescue: lựa chọn **Previous version** có mã 14 (13 đã là Amazon UI).
 - Kiểm tra lại chữ ký ngay trước khi cài (file nằm trên `/mnt/us`, PC ghi được).
+  Chữ ký được giữ cùng bản đã tải, nên bước này chỉ đọc đĩa (trong thread nền), không cần mạng.
+- Mở một app là Titos thoát: bản đang tải hoặc đã tải xong được ghi vào `update-state.json`
+  (`pending`). `curl` chết theo Titos; Titos mở lại thì tải tiếp khi có Wi-Fi, hoặc báo (tối đa mỗi
+  ngày một lần) là bản đó sẵn sàng cài.
 - `/tmp/titos_update_result` cho Titos biết kết quả (`updated`, `update-failed`,
   `rolled-back VERSION BUILD COMMIT`); build bị trả lại được ghi vào `update-state.json` và kiểm
   tra hằng ngày bỏ qua nó.
