@@ -300,11 +300,8 @@ pub fn import_in_background(hub: &Hub, context: &Context) {
     set_shown_library(&context.library.home);
     let job = context.library.import_job();
     let settings = context.settings.import.clone();
-    let selected = context.settings.selected_library;
-    let others: Vec<(PathBuf, LibraryMode)> = context.settings.libraries.iter().enumerate()
-        .filter(|(index, _)| *index != selected)
-        .map(|(_, library)| (library.path.clone(), library.mode))
-        .collect();
+    let others = other_libraries(&context.settings.libraries, context.settings.selected_library,
+                                 &context.library.home);
     let hub = hub.clone();
     thread::spawn(move || {
         // Leaves the gate when the thread ends, however it ends.
@@ -337,6 +334,29 @@ pub fn import_in_background(hub: &Hub, context: &Context) {
     });
 }
 
+/// The libraries the import thread walks after the one shown: each folder once, and never
+/// the shown one's (two libraries set on one folder in `titos.toml`: the thread found Home's
+/// library among "the others", left it to Home and asked for another import, every time).
+fn other_libraries(libraries: &[crate::settings::LibrarySettings], selected: usize, shown: &Path) -> Vec<(PathBuf, LibraryMode)> {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let mut seen = vec![real(shown)];
+    let mut others = Vec::new();
+    for (index, library) in libraries.iter().enumerate() {
+        let path = real(&library.path);
+        if index == selected || seen.contains(&path) {
+            continue;
+        }
+        seen.push(path);
+        others.push((library.path.clone(), library.mode));
+    }
+    others
+}
+
+/// How many imports in a row may each be started by the one before (`ImportGate::leave`).
+/// Past that, whatever keeps asking waits for the next request from Home: a walk of the
+/// folders after the other, without end, is a battery emptied.
+const IMPORT_CHAIN_MAX: u8 = 3;
+
 /// Lets one import run at a time. One state behind one lock: a request made as the running
 /// import ends is seen by its `leave`, or finds the gate open, never in between (noted after
 /// the import that should have passed it on was gone).
@@ -348,11 +368,13 @@ struct GateState {
     running: bool,
     /// Another import was asked for while this one runs.
     again: bool,
+    /// The imports in a row that were each asked for during the one before.
+    chain: u8,
 }
 
 impl ImportGate {
     const fn new() -> ImportGate {
-        ImportGate { state: Mutex::new(GateState { running: false, again: false }) }
+        ImportGate { state: Mutex::new(GateState { running: false, again: false, chain: 0 }) }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, GateState> {
@@ -378,11 +400,17 @@ impl ImportGate {
         }
     }
 
-    /// The import is over. Whether another was asked for meanwhile.
+    /// The import is over. Whether another is to be started: asked for meanwhile, and not
+    /// the latest of a chain of them (`IMPORT_CHAIN_MAX`).
     fn leave(&self) -> bool {
         let mut state = self.state();
         state.running = false;
-        std::mem::take(&mut state.again)
+        if std::mem::take(&mut state.again) && state.chain < IMPORT_CHAIN_MAX {
+            state.chain += 1;
+            return true;
+        }
+        state.chain = 0;
+        false
     }
 
     #[cfg(test)]
@@ -3627,6 +3655,42 @@ mod tests {
         assert!(gate.enter());
         gate.ask_again();
         assert!(gate.leave());
+    }
+
+    #[test]
+    fn two_libraries_on_one_folder_are_imported_once() {
+        use crate::settings::LibrarySettings;
+        let root = std::env::temp_dir().join(format!("titos-same-library-{}", std::process::id()));
+        fs::create_dir_all(root.join("books")).unwrap();
+        let library = |path: PathBuf| LibrarySettings { path, ..Default::default() };
+        let libraries = [library(root.join("books")), library(root.join("books")),
+                         library(root.join("other")), library(root.join("books").join("..").join("books")),
+                         library(root.join("other"))];
+        let others = other_libraries(&libraries, 0, &root.join("books"));
+        assert_eq!(others.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), [root.join("other")],
+                   "the library Home shows is walked as another one");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn imports_that_ask_for_each_other_come_to_an_end() {
+        let gate = ImportGate::new();
+        let mut started = 0;
+        for _ in 0..50 {
+            assert!(gate.enter());
+            gate.ask_again();
+            if !gate.leave() {
+                break;
+            }
+            started += 1;
+        }
+        assert_eq!(started, IMPORT_CHAIN_MAX, "an import that asks for another never stops");
+        // The chain is over, not the imports: the next request is served, and its follow-up.
+        assert!(gate.enter());
+        assert!(!gate.enter());
+        assert!(gate.leave());
+        assert!(gate.enter());
+        assert!(!gate.leave());
     }
 
     #[test]
