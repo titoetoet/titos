@@ -623,7 +623,6 @@ impl Home {
         }
 
         let rect = self.rect;
-        let (books, _) = context.library.list(&context.library.home, None, false);
         let status_h = px(STATUS_HEIGHT);
         let search_h = px(136.0);
 
@@ -651,13 +650,23 @@ impl Home {
         let picture = &context.settings.home.picture;
         backdrop::set(self.mode == Mode::Home && !self.search_visible
                       && (!self.dashboard_layout() || backdrop::is_users(picture)), &rect, picture);
+        // The library is listed once for the whole screen, and its books aren't copied (a
+        // database's): every component reads this list and keeps the few books it shows. It
+        // used to be copied whole for the screen, again for the panel's entries, and again by
+        // the components.
+        let (listed, _) = if self.mode == Mode::Feeds {
+            (Vec::new(), Default::default())
+        } else {
+            context.library.list_ref(&context.library.home, None, false)
+        };
+        let books: Vec<&Info> = listed.iter().map(|info| info.as_ref()).collect();
         match self.mode {
-            Mode::Library => self.place_library_screen(area, books, hub, context),
+            Mode::Library => self.place_library_screen(area, &books, hub, context),
             Mode::Feeds => {
                 self.children.push(Box::new(FeedsPanel::new(area, self.feed_tab)) as Box<dyn View>);
             },
-            Mode::Home if self.shows_dashboard() => self.place_cards(area, books, hub, context),
-            _ => self.place_classic(area, books, hub, context),
+            Mode::Home if self.shows_dashboard() => self.place_cards(area, &books, hub, context),
+            _ => self.place_classic(area, &books, hub, context),
         }
 
         // The global search (books, highlights, notes, saved articles) is the bar's round
@@ -674,12 +683,17 @@ impl Home {
         self.base_len = self.children.len();
         self.children.extend(overlays);
 
+        // The panel's entries, from the same list.
+        let listing = (self.mode != Mode::Feeds && self.panel_index().is_some())
+            .then(|| self.list_entries(Some(&books), context));
+        drop(books);
+        drop(listed);
         // The whole area gets redrawn below: a separate panel update would make that
         // redraw wait for the e-ink refresh of the panel (~0.3 s).
         if self.mode == Mode::Feeds {
             self.refresh_feeds(false, &mut RenderQueue::new());
-        } else if self.panel_index().is_some() {
-            self.refresh_entries(false, hub, &mut RenderQueue::new(), context);
+        } else if let Some(listing) = listing {
+            self.show_entries(listing, false, hub, &mut RenderQueue::new(), context);
         }
         let top = if std::mem::take(&mut self.keep_header) && !self.search_visible {
             rect.min.y + status_h
@@ -696,8 +710,8 @@ impl Home {
 
     /// The "continue reading" card: the book opened last, laid out in the background so
     /// that "Read" is instant.
-    fn continue_card(&mut self, rect: Rectangle, books: &[Info], hub: &Hub, context: &mut Context) -> ContinueCard {
-        let info = continue_reading(books);
+    fn continue_card(&mut self, rect: Rectangle, books: &[&Info], hub: &Hub, context: &Context) -> ContinueCard {
+        let info = continue_reading(books).cloned();
         let mut chapter = None;
         if let Some(info) = info.as_ref() {
             let path = context.library.home.join(&info.file.path);
@@ -714,22 +728,24 @@ impl Home {
     }
 
     /// The books added lately.
-    fn recent_row(&self, rect: Rectangle, books: &[Info], hub: &Hub, context: &Context) -> RecentRow {
+    fn recent_row(&self, rect: Rectangle, books: &[&Info], hub: &Hub, context: &Context) -> RecentRow {
         let recent = library::recently_added(books);
         let covers = recent.iter().map(|info| Some(self.cover(info, hub, context))).collect();
         RecentRow::new(rect, recent, covers)
     }
 
     /// The first books of the library grid, with its filters.
-    fn library_card(&self, rect: Rectangle, books: Vec<Info>, hub: &Hub, context: &Context) -> LibraryCard {
-        let covers = LibraryCard::candidates(&books).into_iter()
+    fn library_card(&self, rect: Rectangle, books: &[&Info], hub: &Hub, context: &Context) -> LibraryCard {
+        let shown: Vec<Info> = LibraryCard::candidates(books).into_iter().cloned().collect();
+        let covers = shown.iter()
             .map(|info| (info.file.path.clone(), self.cover(info, hub, context)))
             .collect();
-        LibraryCard::new(rect, books, covers, self.tab)
+        LibraryCard::new(rect, shown, books.len(), covers, self.tab)
     }
 
-    fn shortcuts(&self, rect: Rectangle, books: &[Info]) -> Shortcuts {
-        Shortcuts::new(rect, books.iter().map(highlights_count).sum(), books.iter().map(notes_count).sum())
+    fn shortcuts(&self, rect: Rectangle, books: &[&Info]) -> Shortcuts {
+        Shortcuts::new(rect, books.iter().map(|info| highlights_count(info)).sum(),
+                       books.iter().map(|info| notes_count(info)).sum())
     }
 
     // ------------------------------------------------------------ Layouts
@@ -738,7 +754,7 @@ impl Home {
     /// "continue reading" card when there's room, then what the rail selects (Home's two shelves,
     /// History…), and the Activity strip at the bottom. Folders alone in Files.
     /// The greeting, the card, the shelves and the strip share one left and one right edge.
-    fn place_classic(&mut self, area: Rectangle, books: Vec<Info>, hub: &Hub, context: &mut Context) {
+    fn place_classic(&mut self, area: Rectangle, books: &[&Info], hub: &Hub, context: &Context) {
         const GREETING_HEIGHT: f32 = 150.0;
         const CARD_HEIGHT: f32 = 340.0;
         // The panel below the card keeps at least this much, or the card is left out.
@@ -774,14 +790,14 @@ impl Home {
             y += px(24.0);
             self.children.push(Box::new(ShortGreeting::new(rect![x0, y, x1, y + px(GREETING_HEIGHT)])) as Box<dyn View>);
             y += px(GREETING_HEIGHT);
-            let card = self.continue_card(rect![x0, y, x1, y + px(CARD_HEIGHT)], &books, hub, context);
+            let card = self.continue_card(rect![x0, y, x1, y + px(CARD_HEIGHT)], books, hub, context);
             self.children.push(Box::new(card) as Box<dyn View>);
             panel_rect.min.y = y + px(CARD_HEIGHT) + px(20.0);
         }
 
         // The panel shows what the side navigation selects, like a tab.
         if self.shows_insights() {
-            self.children.push(Box::new(InsightsPanel::new(panel_rect, books)) as Box<dyn View>);
+            self.children.push(Box::new(InsightsPanel::new(panel_rect, owned(books))) as Box<dyn View>);
         } else {
             self.children.push(Box::new(self.home_panel(panel_rect)) as Box<dyn View>);
         }
@@ -789,12 +805,12 @@ impl Home {
 
     /// The Library screen: header, the books added lately, filters, books. Or Insights,
     /// or the books with highlights or notes, opened from the dashboard.
-    fn place_library_screen(&mut self, area: Rectangle, books: Vec<Info>, hub: &Hub, context: &mut Context) {
+    fn place_library_screen(&mut self, area: Rectangle, books: &[&Info], hub: &Hub, context: &Context) {
         let mut y = area.min.y;
         let section = self.library_section;
         if !self.search_visible && section == Section::Insights {
             // Its own header: the period tabs are on its right.
-            let panel = InsightsPanel::new(rect![area.min.x, y, area.max.x, area.max.y], books).screen();
+            let panel = InsightsPanel::new(rect![area.min.x, y, area.max.x, area.max.y], owned(books)).screen();
             self.children.push(Box::new(panel) as Box<dyn View>);
             return;
         }
@@ -808,7 +824,7 @@ impl Home {
                 _ => ("Library", books.len()),
             };
             let header = if section == Section::Collections {
-                let n = context.library.list(&context.library.home, None, true).1.len();
+                let n = context.library.list_ref(&context.library.home, None, true).1.len();
                 LibraryHeader::with_subtitle(rect![area.min.x, y, area.max.x, y + h], "Collections",
                                              Some(format!("{} collection{}", n, if n == 1 { "" } else { "s" })))
             } else {
@@ -819,7 +835,7 @@ impl Home {
             y += h;
             if self.shows_recent_row(books.len()) {
                 let h = px(RECENT_HEIGHT);
-                let row = self.recent_row(rect![area.min.x, y, area.max.x, y + h], &books, hub, context);
+                let row = self.recent_row(rect![area.min.x, y, area.max.x, y + h], books, hub, context);
                 if !row.is_empty() {
                     self.children.push(Box::new(row) as Box<dyn View>);
                     y += h;
@@ -833,7 +849,7 @@ impl Home {
             return;
         }
         let h = px(FILTER_HEIGHT);
-        let listed: Vec<Info> = books.into_iter().filter(|i| in_section(section, i)).collect();
+        let listed: Vec<&Info> = books.iter().copied().filter(|i| in_section(section, i)).collect();
         let bar = FilterBar::new(rect![area.min.x, y, area.max.x, y + h], self.tab,
                                  library::filter_counts(&listed), library::sort_label(self.sort_method),
                                  self.library_style);
@@ -847,7 +863,7 @@ impl Home {
     /// The cards' layouts (the dashboard, Wibu, downloaded ones): each block of the layout's
     /// file where `ui::home_layout::place` puts it, on the picture behind them (`Backdrop`).
     /// A drawing the icon pack doesn't have is left out, its room to the others.
-    fn place_cards(&mut self, area: Rectangle, books: Vec<Info>, hub: &Hub, context: &mut Context) {
+    fn place_cards(&mut self, area: Rectangle, books: &[&Info], hub: &Hub, context: &Context) {
         // Cloned: the cards are made by `self`.
         let Some(layout) = self.layout.clone() else { return };
         self.children.push(Box::new(backdrop::Backdrop::new(area)) as Box<dyn View>);
@@ -860,10 +876,10 @@ impl Home {
             let r = p.rect;
             let slot = p.block.art.as_deref().and_then(art_slot);
             let view: Box<dyn View> = match p.block.kind {
-                BlockKind::Greeting => Box::new(Greeting::new(r, &books, context.settings.home.picture == backdrop::TITOS)),
+                BlockKind::Greeting => Box::new(Greeting::new(r, books, context.settings.home.picture == backdrop::TITOS)),
                 BlockKind::Banner => Box::new(Banner::new(r, &context.settings.home.name)),
                 BlockKind::Reading => {
-                    let mut card = self.continue_card(r, &books, hub, context);
+                    let mut card = self.continue_card(r, books, hub, context);
                     if let Some(heading) = &p.block.heading {
                         card = card.with_heading("logo", heading);
                     }
@@ -872,7 +888,7 @@ impl Home {
                     }
                     Box::new(card)
                 },
-                BlockKind::Shortcuts if p.block.apps.is_empty() => Box::new(self.shortcuts(r, &books)),
+                BlockKind::Shortcuts if p.block.apps.is_empty() => Box::new(self.shortcuts(r, books)),
                 BlockKind::Shortcuts => {
                     let tiles = p.block.apps.iter().filter_map(|a| shortcut_tile(a)).collect();
                     let row = Shortcuts::with_tiles(r, tiles);
@@ -883,13 +899,13 @@ impl Home {
                     continue;
                 },
                 BlockKind::Activity => {
-                    let activity = Activity::new(r, &books);
+                    let activity = Activity::new(r, books);
                     Box::new(if let Some(slot) = slot { activity.with_art(slot) } else { activity })
                 },
-                BlockKind::Recent if p.in_card => Box::new(self.recent_row(r, &books, hub, context).frameless()),
-                BlockKind::Recent => Box::new(self.recent_row(r, &books, hub, context).card()),
+                BlockKind::Recent if p.in_card => Box::new(self.recent_row(r, books, hub, context).frameless()),
+                BlockKind::Recent => Box::new(self.recent_row(r, books, hub, context).card()),
                 BlockKind::Suggestions => {
-                    let picks = self.suggestions(&books);
+                    let picks = self.suggestions(books);
                     let covers = picks.iter().map(|info| Some(self.cover(info, hub, context))).collect();
                     let row = RecentRow::new(r, picks, covers)
                         .titled("sparkle", "Suggestions", "Every book has been opened.", 4);
@@ -917,14 +933,14 @@ impl Home {
     }
 
     /// Books never opened, a few of them, picked anew each time Home is come back to.
-    fn suggestions(&self, books: &[Info]) -> Vec<Info> {
-        let mut new: Vec<Info> = books.iter().filter(|i| Tab::New.keeps(i)).cloned().collect();
+    fn suggestions(&self, books: &[&Info]) -> Vec<Info> {
+        let mut new: Vec<&Info> = books.iter().copied().filter(|i| Tab::New.keeps(i)).collect();
         let mut rng = Xoroshiro128Plus::seed_from_u64(self.shelf_seed);
         for i in (1..new.len()).rev() {
             new.swap(i, (rng.next_u64() % (i as u64 + 1)) as usize);
         }
         new.truncate(4);
-        new
+        new.into_iter().cloned().collect()
     }
 
     fn dashboard_layout(&self) -> bool {
@@ -1073,39 +1089,62 @@ impl Home {
         self.mode == Mode::Files || self.effective_section() == Section::Collections
     }
 
-    fn all_books(&self, context: &Context) -> Vec<Info> {
-        let (files, _) = context.library.list(&context.library.home, self.query.as_ref(), false);
-        files
+    /// The panel's entries, and how many books are on Home's first shelf when it shows its
+    /// shelves. `books`: the whole library when it's already listed (`rebuild`); it's listed
+    /// here otherwise, and for a search, which keeps some of it.
+    fn list_entries(&self, books: Option<&[&Info]>, context: &Context) -> (Vec<Entry>, Option<usize>) {
+        if self.browsing_folders() {
+            return (self.folder_entries(context), None);
+        }
+        let (listed, refs);
+        let books: &[&Info] = match books {
+            Some(books) if self.query.is_none() => books,
+            _ => {
+                listed = context.library.list_ref(&context.library.home, self.query.as_ref(), false).0;
+                refs = listed.iter().map(|info| info.as_ref()).collect::<Vec<&Info>>();
+                &refs
+            },
+        };
+        if self.shows_shelves() {
+            let (entries, first) = self.shelf_entries(books);
+            (entries, Some(first))
+        } else {
+            (self.book_entries(books), None)
+        }
     }
 
-    fn compute_entries(&self, context: &Context) -> Vec<Entry> {
-        let tab_ok = |info: &Info| self.tab.keeps(info);
-
-        if self.browsing_folders() {
-            let home = &context.library.home;
-            let dir = &self.current_directory;
-            let (files, dirs) = context.library.list(dir, self.query.as_ref(), false);
-            let relat_dir = dir.strip_prefix(home).unwrap_or(dir).to_path_buf();
-            let mut entries = Vec::new();
-            if dir != home {
-                if let Some(parent) = dir.parent() {
-                    entries.push(Entry::Parent(parent.to_path_buf()));
-                }
+    /// A folder: the way up, its folders with how many books each holds, its own books.
+    fn folder_entries(&self, context: &Context) -> Vec<Entry> {
+        let home = &context.library.home;
+        let dir = &self.current_directory;
+        let (files, dirs) = context.library.list_ref(dir, self.query.as_ref(), false);
+        let relat_dir = dir.strip_prefix(home).unwrap_or(dir).to_path_buf();
+        let mut entries = Vec::new();
+        if dir != home {
+            if let Some(parent) = dir.parent() {
+                entries.push(Entry::Parent(parent.to_path_buf()));
             }
-            for path in dirs {
-                let relat = path.strip_prefix(home).unwrap_or(&path).to_path_buf();
-                let count = files.iter().filter(|info| info.file.path.starts_with(&relat)).count();
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                entries.push(Entry::Dir { path, name, count });
-            }
-            entries.extend(files.into_iter()
-                                .filter(|info| info.file.path.parent() == Some(relat_dir.as_path()))
-                                .filter(|info| tab_ok(info))
-                                .map(Entry::Book));
-            return entries;
         }
+        // One pass over the books for every folder's count (it was one per folder).
+        let counts = folder_counts(files.iter().map(|info| info.file.path.as_path()), &relat_dir);
+        for path in dirs {
+            let relat = path.strip_prefix(home).unwrap_or(&path);
+            let count = counts.get(relat).copied().unwrap_or(0);
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            entries.push(Entry::Dir { path, name, count });
+        }
+        entries.extend(files.into_iter()
+                            .filter(|info| info.file.path.parent() == Some(relat_dir.as_path()))
+                            .filter(|info| self.tab.keeps(info))
+                            .map(|info| Entry::Book(info.into_owned())));
+        entries
+    }
 
-        let mut books = self.all_books(context);
+    /// The books of a list (every book, a section's, a search's), in its order. Only the
+    /// ones that are kept are copied.
+    fn book_entries(&self, books: &[&Info]) -> Vec<Entry> {
+        let tab_ok = |info: &Info| self.tab.keeps(info);
+        let mut books: Vec<&Info> = books.to_vec();
         // Not twice on one screen: the Library screen's Recently Added books are in their row
         // above the others, Home's book in progress in its card (unless it's the only one).
         let elsewhere: Vec<PathBuf> = if self.shows_recent_row(books.len()) && self.query.is_none() {
@@ -1138,7 +1177,7 @@ impl Home {
             },
             _ => (),
         }
-        books.into_iter().filter(|info| tab_ok(info)).map(Entry::Book).collect()
+        books.into_iter().filter(|info| tab_ok(info)).map(|info| Entry::Book(info.clone())).collect()
     }
 
     /// The Library screen's Recently Added row, above the filters, for a library of `count`
@@ -1163,17 +1202,18 @@ impl Home {
     /// The books of Home's two shelves: some picked at random (`shelf_seed`), then the
     /// ones added last; and how many are on the first. The book of the "continue
     /// reading" card isn't picked.
-    fn shelf_entries(&self, context: &Context) -> (Vec<Entry>, usize) {
+    fn shelf_entries(&self, books: &[&Info]) -> (Vec<Entry>, usize) {
         let size = self.panel_index()
             .and_then(|i| self.child(i).downcast_ref::<LibraryPanel>())
             .map_or(4, |panel| panel.shelf_size());
-        let mut books = self.all_books(context);
-        let current = continue_reading(&books).map(|info| info.file.path);
+        let current = continue_reading(books).map(|info| &info.file.path);
+        // The shelves' books alone are copied, at the end.
+        let mut books: Vec<&Info> = books.to_vec();
         books.sort_by(|a, b| b.added.cmp(&a.added));
-        let recent: Vec<Info> = books.drain(..size.min(books.len())).collect();
-        books.retain(|info| Some(&info.file.path) != current.as_ref());
+        let recent: Vec<&Info> = books.drain(..size.min(books.len())).collect();
+        books.retain(|info| Some(&info.file.path) != current);
         // The books being read, the one read last first; then books picked at random.
-        let (mut reading, mut books): (Vec<Info>, Vec<Info>) = books.into_iter()
+        let (mut reading, mut books): (Vec<&Info>, Vec<&Info>) = books.into_iter()
             .partition(|info| info.reader.as_ref().is_some_and(|r| !r.finished));
         reading.sort_by(|a, b| b.reader.as_ref().unwrap().opened.cmp(&a.reader.as_ref().unwrap().opened));
         reading.truncate(size);
@@ -1187,7 +1227,7 @@ impl Home {
         books.truncate(picks);
         reading.extend(books);
         let first = reading.len();
-        (reading.into_iter().chain(recent).map(Entry::Book).collect(), first)
+        (reading.into_iter().chain(recent).map(|info| Entry::Book(info.clone())).collect(), first)
     }
 
     /// Recomputes the visible entries and updates the grid.
@@ -1201,14 +1241,17 @@ impl Home {
             self.rebuild(hub, rq, context);
             return;
         }
-        let shelves = self.shows_shelves().then(|| self.shelf_entries(context));
+        let listing = self.list_entries(None, context);
+        self.show_entries(listing, reset_page, hub, rq, context);
+    }
+
+    /// Puts what `list_entries` found in the panel.
+    fn show_entries(&mut self, (entries, shelf): (Vec<Entry>, Option<usize>), reset_page: bool,
+                    hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         if let Some(panel) = self.panel_index().and_then(|i| self.children[i].downcast_mut::<LibraryPanel>()) {
-            panel.set_shelves(shelves.as_ref().map(|s| s.1));
+            panel.set_shelves(shelf);
         }
-        self.entries = match shelves {
-            Some((entries, _)) => entries,
-            None => self.compute_entries(context),
-        };
+        self.entries = entries;
         self.pages_count = self.pages_for(self.entries.len());
         if reset_page {
             self.current_page = 0;
@@ -1251,8 +1294,11 @@ impl Home {
                          !self.browsing_folders() && !self.search_visible;
         if self.mode == Mode::Library {
             let section = self.library_section;
-            let books: Vec<Info> = self.all_books(context).into_iter().filter(|i| in_section(section, i)).collect();
-            let counts = library::filter_counts(&books);
+            let counts = {
+                let (listed, _) = context.library.list_ref(&context.library.home, self.query.as_ref(), false);
+                let books: Vec<&Info> = listed.iter().map(|info| info.as_ref()).filter(|i| in_section(section, i)).collect();
+                library::filter_counts(&books)
+            };
             let sort = library::sort_label(self.sort_method);
             let tab = self.tab;
             for bar in self.children.iter_mut().filter_map(|c| c.downcast_mut::<FilterBar>()) {
@@ -2591,11 +2637,30 @@ fn in_section(section: Section, info: &Info) -> bool {
 }
 
 /// The book that was opened last and isn't finished.
-fn continue_reading(books: &[Info]) -> Option<Info> {
-    books.iter()
+fn continue_reading<'a>(books: &[&'a Info]) -> Option<&'a Info> {
+    books.iter().copied()
          .filter(|info| info.reader.as_ref().is_some_and(|r| !r.finished))
          .max_by_key(|info| info.reader.as_ref().unwrap().opened)
-         .cloned()
+}
+
+/// The books a component keeps all of (Insights).
+fn owned(books: &[&Info]) -> Vec<Info> {
+    books.iter().map(|info| (*info).clone()).collect()
+}
+
+/// How many of the books at `files` (paths in the library) each folder of `dir` holds, however
+/// deep: by the folder's path in the library.
+fn folder_counts<'a>(files: impl Iterator<Item = &'a Path>, dir: &Path) -> FxHashMap<PathBuf, usize> {
+    let mut counts = FxHashMap::default();
+    for file in files {
+        let Ok(relat) = file.strip_prefix(dir) else { continue };
+        let mut compos = relat.components();
+        // A book of `dir` itself has one component: its name.
+        if let (Some(first), Some(_)) = (compos.next(), compos.next()) {
+            *counts.entry(dir.join(first.as_os_str())).or_insert(0) += 1;
+        }
+    }
+    counts
 }
 
 /// The title of the books with highlights.
@@ -3192,6 +3257,43 @@ fn remember_feeds_fetch(_now: i64, _articles_due: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_count_their_books_however_deep() {
+        let files = ["a.epub", "sf/dune.epub", "sf/herbert/children.epub", "sf-old/x.epub",
+                     "poetry/kieu.epub"].map(Path::new);
+        let counts = folder_counts(files.iter().copied(), Path::new(""));
+        assert_eq!(counts.get(Path::new("sf")), Some(&2));
+        assert_eq!(counts.get(Path::new("sf-old")), Some(&1));
+        assert_eq!(counts.get(Path::new("poetry")), Some(&1));
+        assert_eq!(counts.len(), 3);
+        // Inside a folder: its own folders, not its books nor the other folders'.
+        let counts = folder_counts(files.iter().copied(), Path::new("sf"));
+        assert_eq!(counts.get(Path::new("sf/herbert")), Some(&1));
+        assert_eq!(counts.len(), 1);
+    }
+
+    #[test]
+    fn the_reading_card_takes_the_book_opened_last() {
+        use crate::metadata::ReaderInfo;
+        let book = |path: &str, opened: Option<(i64, bool)>| Info {
+            file: crate::metadata::FileInfo { path: PathBuf::from(path), .. Default::default() },
+            reader: opened.map(|(secs, finished)| ReaderInfo {
+                opened: chrono::DateTime::from_timestamp(secs, 0).unwrap().naive_utc(),
+                finished,
+                .. Default::default()
+            }),
+            .. Default::default()
+        };
+        let library = [book("new.epub", None), book("old.epub", Some((100, false))),
+                       book("last.epub", Some((300, false))), book("done.epub", Some((900, true)))];
+        let books: Vec<&Info> = library.iter().collect();
+        // A reference into the list: nothing is copied to find it.
+        let current = continue_reading(&books).unwrap();
+        assert!(std::ptr::eq(current, &library[2]));
+        assert!(continue_reading(&books[..1]).is_none());
+        assert_eq!(owned(&books).len(), 4);
+    }
 
     #[test]
     fn a_chapter_note_is_for_one_position() {

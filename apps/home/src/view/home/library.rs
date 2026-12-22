@@ -49,17 +49,17 @@ pub const FILTERS: [(Tab, &str); 4] = [
 ];
 
 /// How many books each filter keeps, in [`FILTERS`] order.
-pub fn filter_counts(books: &[Info]) -> [usize; 4] {
+pub fn filter_counts(books: &[&Info]) -> [usize; 4] {
     FILTERS.map(|(tab, _)| books.iter().filter(|i| tab.keeps(i)).count())
 }
 
 /// The books added lately, newest first: the Recently Added row.
-pub fn recently_added(books: &[Info]) -> Vec<Info> {
+pub fn recently_added(books: &[&Info]) -> Vec<Info> {
     let since = Local::now().naive_local() - Duration::days(RECENT_DAYS);
-    let mut recent: Vec<Info> = books.iter().filter(|i| i.added >= since).cloned().collect();
+    let mut recent: Vec<&Info> = books.iter().copied().filter(|i| i.added >= since).collect();
     recent.sort_by(|a, b| b.added.cmp(&a.added));
     recent.truncate(RECENT_MAX);
-    recent
+    recent.into_iter().cloned().collect()
 }
 
 /// Short name of a sort method, for the "Sort: …" button.

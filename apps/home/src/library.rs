@@ -2,6 +2,7 @@ use std::fs::{self, File};
 use std::str::FromStr;
 use std::time::{SystemTime, Duration};
 use std::path::{PathBuf, Path};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::{Error as IoError, ErrorKind};
 use walkdir::WalkDir;
@@ -203,6 +204,13 @@ impl Library {
     }
 
     pub fn list<P: AsRef<Path>>(&self, prefix: P, query: Option<&BookQuery>, skip_files: bool) -> (Vec<Info>, BTreeSet<PathBuf>) {
+        let (files, dirs) = self.list_ref(prefix, query, skip_files);
+        (files.into_iter().map(Cow::into_owned).collect(), dirs)
+    }
+
+    /// As `list`, without a copy of every book: a database's books are lent (a screen that
+    /// shows twelve of them copies those twelve), the ones read from the folders are given.
+    pub fn list_ref<P: AsRef<Path>>(&self, prefix: P, query: Option<&BookQuery>, skip_files: bool) -> (Vec<Cow<'_, Info>>, BTreeSet<PathBuf>) {
         let mut dirs = BTreeSet::new();
         let mut files = Vec::new();
 
@@ -225,7 +233,7 @@ impl Library {
                             continue;
                         }
                         if query.map_or(true, |q| q.is_match(info)) {
-                            files.push(info.clone());
+                            files.push(Cow::Borrowed(info));
                         }
                     }
                 }
@@ -234,6 +242,7 @@ impl Library {
                 if !prefix.as_ref().is_dir() {
                     return (files, dirs);
                 }
+                let mut found = Vec::new();
 
                 let max_depth = if query.is_some() {
                     usize::MAX
@@ -285,11 +294,12 @@ impl Library {
                             .. Default::default()
                         };
 
-                        files.push(info);
+                        found.push(info);
                     }
                 }
 
-                sort(&mut files, self.sort_method, self.reverse_order);
+                sort(&mut found, self.sort_method, self.reverse_order);
+                files = found.into_iter().map(Cow::Owned).collect();
             },
         }
 
@@ -1266,6 +1276,35 @@ mod tests {
         assert_eq!(books.len(), 1);
         assert!(books[0].reader.as_ref().is_some_and(|r| r.bookmarks.contains(&42)));
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_database_lends_its_books() {
+        use std::borrow::Cow;
+        let home = std::env::temp_dir().join(format!("titos-library-lent-{}", std::process::id()));
+        fs::remove_dir_all(&home).ok();
+        fs::create_dir_all(home.join("sf")).unwrap();
+        fs::write(home.join("a.epub"), "AAAA").unwrap();
+        fs::write(home.join("sf").join("b.epub"), "BBBBBB").unwrap();
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        library.import(&import_settings());
+        // The same books as `list`, in the same order, and none of them copied.
+        let (lent, dirs) = library.list_ref(&home, None, false);
+        let (copied, dirs2) = library.list(&home, None, false);
+        assert_eq!(lent.len(), 2);
+        assert!(lent.iter().all(|info| matches!(info, Cow::Borrowed(_))));
+        assert!(lent.iter().zip(&copied).all(|(a, b)| a.file.path == b.file.path));
+        assert_eq!(dirs, dirs2);
+        assert_eq!(dirs.len(), 1);
+        let (inside, _) = library.list_ref(home.join("sf"), None, false);
+        assert_eq!(inside.len(), 1);
+        assert_eq!(inside[0].file.path, Path::new("sf/b.epub"));
+        // Read from the folders: the books are made for the list, and given.
+        let library = Library::new(&home, LibraryMode::Filesystem).unwrap();
+        let (found, dirs) = library.list_ref(&home, None, false);
+        assert_eq!((found.len(), dirs.len()), (1, 1));
+        assert!(matches!(found[0], Cow::Owned(_)));
+        fs::remove_dir_all(&home).ok();
     }
 
     #[test]
