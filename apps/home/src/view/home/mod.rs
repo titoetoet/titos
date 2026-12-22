@@ -337,36 +337,58 @@ pub fn import_in_background(hub: &Hub, context: &Context) {
     });
 }
 
-/// Lets one import run at a time.
+/// Lets one import run at a time. One state behind one lock: a request made as the running
+/// import ends is seen by its `leave`, or finds the gate open, never in between (noted after
+/// the import that should have passed it on was gone).
 struct ImportGate {
-    running: std::sync::atomic::AtomicBool,
-    again: std::sync::atomic::AtomicBool,
+    state: Mutex<GateState>,
+}
+
+struct GateState {
+    running: bool,
+    /// Another import was asked for while this one runs.
+    again: bool,
 }
 
 impl ImportGate {
     const fn new() -> ImportGate {
-        ImportGate { running: std::sync::atomic::AtomicBool::new(false), again: std::sync::atomic::AtomicBool::new(false) }
+        ImportGate { state: Mutex::new(GateState { running: false, again: false }) }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether an import may start. If one is running, it's noted that another is wanted.
     fn enter(&self) -> bool {
-        use std::sync::atomic::Ordering;
-        if self.running.swap(true, Ordering::SeqCst) {
-            self.again.store(true, Ordering::SeqCst);
+        let mut state = self.state();
+        if state.running {
+            state.again = true;
             return false;
         }
+        state.running = true;
         true
     }
 
+    /// From the running import: another is wanted once it's over.
     fn ask_again(&self) {
-        self.again.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut state = self.state();
+        if state.running {
+            state.again = true;
+        }
     }
 
     /// The import is over. Whether another was asked for meanwhile.
     fn leave(&self) -> bool {
-        use std::sync::atomic::Ordering;
-        self.running.store(false, Ordering::SeqCst);
-        self.again.swap(false, Ordering::SeqCst)
+        let mut state = self.state();
+        state.running = false;
+        std::mem::take(&mut state.again)
+    }
+
+    #[cfg(test)]
+    fn left_behind(&self) -> bool {
+        let state = self.state();
+        !state.running && state.again
     }
 }
 
@@ -3605,6 +3627,42 @@ mod tests {
         assert!(gate.enter());
         gate.ask_again();
         assert!(gate.leave());
+    }
+
+    #[test]
+    fn a_request_is_never_left_behind_at_the_gate() {
+        // An import asked for just as the running one ends is either that one's to pass on
+        // (`leave` says so) or free to start: never noted with no import running to take it.
+        let gate = Arc::new(ImportGate::new());
+        let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watch = {
+            let (gate, over) = (gate.clone(), over.clone());
+            thread::spawn(move || {
+                let mut left_behind = 0;
+                while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                    if gate.left_behind() {
+                        left_behind += 1;
+                    }
+                }
+                left_behind
+            })
+        };
+        let threads: Vec<_> = (0..4).map(|_| {
+            let gate = gate.clone();
+            thread::spawn(move || {
+                for _ in 0..200_000 {
+                    if gate.enter() {
+                        gate.leave();
+                    }
+                }
+            })
+        }).collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(watch.join().unwrap(), 0, "a request was noted with no import running");
+        assert!(!gate.left_behind());
     }
 
     #[test]
