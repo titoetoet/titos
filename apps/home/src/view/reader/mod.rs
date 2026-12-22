@@ -71,6 +71,10 @@ use crate::view::home::feeds::FeedsAction;
 const HISTORY_SIZE: usize = 32;
 /// Page turns the back chip stays for after a jump.
 const BACK_CHIP_TURNS: u8 = 3;
+/// Titos: the reading position is saved every so many pages or so long after it changed, not
+/// only when the reader goes away: a crash or a kill in between loses a few pages at most.
+const SAVE_EVERY_PAGES: usize = 8;
+const SAVE_EVERY: Duration = Duration::from_secs(120);
 const RECT_DIST_JITTER: f32 = 24.0;
 // Titos: how far from a word a tap still selects it (the gaps between paragraphs show the bars).
 const TAP_WORD_JITTER: f32 = 6.0;
@@ -176,6 +180,9 @@ pub struct Reader {
     // A bookmark, highlight or note was added, changed or removed: saved after the event.
     marks_changed: bool,
     finished: bool,
+    // Titos: the page the reading position was last saved at (or seen: `position_seen`), the
+    // pages gone to since, and when the first of them was.
+    saved_position: (usize, usize, Option<Instant>),
     page_end: Option<usize>,                         // Titos: where the page shown ends (`update`).
     // Where to hand the document back when the reader goes away, with its path and
     // layout settings (set by `quit`).
@@ -433,6 +440,7 @@ impl Reader {
                 ephemeral: false,
                 marks_changed: false,
                 finished: false,
+                saved_position: (current_page, 0, None),
                 page_end: None,
                 prepared: None,
                 article: None,
@@ -548,6 +556,7 @@ impl Reader {
             ephemeral: true,
             marks_changed: false,
             finished: false,
+            saved_position: (current_page, 0, None),
             page_end: None,
             prepared: None,
             article,
@@ -3152,6 +3161,26 @@ impl Reader {
     // The marks (bookmarks, highlights, notes) saved as soon as one changes, with the page.
     fn save_marks(&mut self, context: &mut Context) {
         self.marks_changed = false;
+        self.save_position(context);
+    }
+
+    // Titos: after each event: the page gone to counts, and the position is saved when enough
+    // of them have, or the first is old enough (`position_save_due`).
+    fn position_seen(&mut self, context: &mut Context) {
+        let (page, turns, since) = &mut self.saved_position;
+        if *page != self.current_page {
+            *page = self.current_page;
+            *turns += 1;
+            since.get_or_insert_with(Instant::now);
+        }
+        if position_save_due(*turns, since.map(|t| t.elapsed())) {
+            self.save_position(context);
+        }
+    }
+
+    // The page read, in the book's reading state (one small file, written whole then renamed).
+    fn save_position(&mut self, context: &mut Context) {
+        self.saved_position = (self.current_page, 0, None);
         if self.ephemeral {
             return;
         }
@@ -4377,6 +4406,8 @@ impl View for Reader {
         let handled = self.handle_event_inner(evt, hub, bus, rq, context);
         if self.marks_changed {
             self.save_marks(context);
+        } else {
+            self.position_seen(context);
         }
         handled
     }
@@ -4745,6 +4776,12 @@ impl Drop for Reader {
     }
 }
 
+/// Whether the reading position is to be saved: `turns` pages gone to since it was, the first
+/// of them `elapsed` ago.
+fn position_save_due(turns: usize, elapsed: Option<Duration>) -> bool {
+    turns >= SAVE_EVERY_PAGES || (turns > 0 && elapsed.is_some_and(|e| e >= SAVE_EVERY))
+}
+
 /// The bookmarks on the page from `start` to `end`. An unknown end (the page couldn't be laid
 /// out) is no page at all, not "to the end of the book": only a bookmark at `start` itself is
 /// then on it. Toggling the bookmark removes these, so taking every later one for this page's
@@ -4842,6 +4879,16 @@ mod tests {
         // The page's end unknown: the later bookmarks aren't on it (they were all removed).
         assert_eq!(bookmarks_on_page(&bookmarks, 100, None), vec![100]);
         assert_eq!(bookmarks_on_page(&bookmarks, 120, None), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn position_saved_now_and_then() {
+        assert!(!position_save_due(0, None));
+        assert!(!position_save_due(1, Some(Duration::from_secs(5))));
+        assert!(position_save_due(SAVE_EVERY_PAGES, Some(Duration::from_secs(5))));
+        assert!(position_save_due(1, Some(SAVE_EVERY)));
+        // Nothing read since: nothing to write, however long ago.
+        assert!(!position_save_due(0, Some(SAVE_EVERY * 10)));
     }
 
     #[test]
