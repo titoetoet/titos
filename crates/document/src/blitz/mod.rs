@@ -183,14 +183,24 @@ fn html_title(text: &str) -> Option<String> {
     Some(source.runs.iter().map(|r| r.text.as_str()).collect::<String>().trim().to_string())
 }
 
+// The `lang` of the `<html>` tag. Read from pages of the web: the value may be unquoted, in
+// quotes of another kind (curly: several bytes), or missing.
 fn html_lang(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
     let tag = lower.find("<html")?;
     let end = tag + lower[tag..].find('>')?;
+    // `to_ascii_lowercase` keeps every byte's place: `text` is cut where `lower` was searched.
     let at = tag + lower[tag..end].find(" lang=")? + 6;
-    let quote = text[at..].chars().next()?;
-    let value = &text[at + 1..];
-    Some(value[..value.find(quote)?].to_string())
+    let value = &text[at..end];
+    let value = match value.chars().next()? {
+        quote @ ('"' | '\'') => {
+            let value = &value[1..];
+            &value[..value.find(quote)?]
+        },
+        _ => value.split(|c: char| c.is_whitespace() || c == '/').next()?,
+    };
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 type Job = Box<dyn FnOnce(&mut Engine) + Send>;
@@ -691,5 +701,30 @@ impl Engine {
         let mut pixmap = Pixmap::new(w, h, samples);
         pixmap.data = data;
         Some(pixmap)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_languages() {
+        assert_eq!(html_lang("<html lang=\"en-GB\"><body>").as_deref(), Some("en-GB"));
+        assert_eq!(html_lang("<!DOCTYPE html><HTML class=x LANG='vi'>").as_deref(), Some("vi"));
+        // Unquoted: to the next attribute, or to the end of the tag.
+        assert_eq!(html_lang("<html lang=fr dir=ltr>").as_deref(), Some("fr"));
+        assert_eq!(html_lang("<html lang=de>").as_deref(), Some("de"));
+        assert_eq!(html_lang("<html lang=de/>").as_deref(), Some("de"));
+        // Curly quotes (it panicked: the slice started inside the quote's bytes).
+        assert_eq!(html_lang("<html lang=\u{201C}en\u{201D}>").as_deref(), Some("\u{201C}en\u{201D}"));
+        assert_eq!(html_lang("<html lang=\u{E9}>").as_deref(), Some("\u{E9}"));
+        // Missing, empty, cut short.
+        assert_eq!(html_lang("<html><body lang=\"en\">"), None);
+        assert_eq!(html_lang("<html lang=>"), None);
+        assert_eq!(html_lang("<html lang=\"\">"), None);
+        assert_eq!(html_lang("<html lang=\"en>"), None);
+        assert_eq!(html_lang("<html lang="), None);
+        assert_eq!(html_lang("no markup"), None);
     }
 }
