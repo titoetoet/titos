@@ -253,7 +253,14 @@ impl View for RecentRow {
         match *evt {
             Event::Gesture(GestureEvent::Tap(center)) if self.rect.includes(center) => {
                 match self.item_at(center) {
-                    Some(i) => { hub.send(Event::Open(Box::new(self.books[i].clone()))).ok(); },
+                    Some(i) => {
+                        // Never opened: not the book kept laid out (`crate::prepared`), so
+                        // its first chapter is laid out before the reader shows. Said first.
+                        if self.books[i].reader.is_none() {
+                            hub.send(Event::Notify("Opening…".to_string())).ok();
+                        }
+                        hub.send(Event::Open(Box::new(self.books[i].clone()))).ok();
+                    },
                     None if self.card => bus.push_back(Event::Home(Action::Mode(Mode::Library))),
                     None => (),
                 }

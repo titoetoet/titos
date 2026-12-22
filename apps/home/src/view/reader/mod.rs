@@ -374,11 +374,16 @@ impl Reader {
         });
 
         doc.and_then(|mut doc| {
-            let first_location = doc.page_at(0)?;
+            // Where it was left, or its first page (a new book, a finished one, a position
+            // that no longer holds). Only that page's chapter is laid out here, on the main
+            // thread: the first chapter used to be too, every time, just to know that the
+            // book has a page.
+            let left_at = info.reader.as_ref().filter(|r| !r.finished).map(|r| r.current_page);
+            let current_page = left_at.and_then(|pos| doc.page_at(pos))
+                                      .or_else(|| doc.page_at(0))?;
 
             let mut contrast = Contrast::default();
             let pages_count = doc.end();
-            let current_page;
 
             // TODO: use get_or_insert_with?
             if let Some(ref mut r) = info.reader {
@@ -386,11 +391,8 @@ impl Reader {
 
                 if r.finished {
                     r.finished = false;
-                    r.current_page = first_location;
+                    r.current_page = current_page;
                 }
-
-                current_page = doc.page_at(r.current_page)
-                                  .unwrap_or(first_location);
 
                 if let Some(exponent) = r.contrast_exponent {
                     contrast.exponent = exponent;
@@ -400,8 +402,6 @@ impl Reader {
                     contrast.gray = gray;
                 }
             } else {
-                current_page = first_location;
-
                 info.reader = Some(ReaderInfo {
                     current_page,
                     pages_count,
