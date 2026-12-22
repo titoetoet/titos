@@ -302,7 +302,7 @@ impl App {
         };
         let (icon, title, text) = match (&self.server, self.shown.network) {
             _ if self.closed => ("clock", "Transfer closed".to_string(),
-                format!("Not used for {} minutes: it closed to save the battery. Tap Start Again to send more files, with a new PIN.",
+                format!("It wasn't used for {} minutes. Start Again opens it with a new PIN.",
                         (self.close_after.as_secs() / 60).max(1))),
             (Err(e), _) => ("circle-x", "Can't start the server".to_string(),
                             format!("Port {}: {}. Close the app and open it again.", PORT, e)),
@@ -340,7 +340,8 @@ impl App {
             draw_text_centered(fb, fonts, &bold(180), &address, cx, y, BLACK);
             y += px(8.0);
             lines(fb, fonts, "Use a computer or phone on the same Wi-Fi.", &mut y);
-            y += px(120.0);
+            lines(fb, fonts, "Not encrypted: send an AI key only on a Wi-Fi you trust.", &mut y);
+            y += px(108.0);
             let label = sans(72);
             let digits = bold(120);
             let gap = px(36.0);

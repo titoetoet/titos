@@ -100,6 +100,7 @@
   .ai h3 { font-size: 17px; font-weight: 600; margin: 0; padding-bottom: 6px;
            border-bottom: 1px solid var(--line); color: var(--muted); }
   .ai p { color: var(--muted); font-size: 14px; margin: 10px 0; }
+  .ai .warn { color: var(--text); border-left: 3px solid var(--bad); padding-left: 10px; }
   .ai form { display: flex; gap: 8px; flex-wrap: wrap; }
   .ai select, .ai input {
     font: inherit; padding: 8px 10px; color: var(--text); background: var(--panel);
@@ -169,6 +170,8 @@
   <section id="ai" class="ai" hidden>
     <h3>AI API key for Explain</h3>
     <p id="ai-now">…</p>
+    <p class="warn">This page isn't encrypted: others on this Wi-Fi could read the key on its way to the Kindle.
+      Send it only on a network you trust (not a café's or a hotel's), or type it on the Kindle, in Settings.</p>
     <form id="ai-form" autocomplete="off">
       <select id="ai-provider" aria-label="Provider"></select>
       <input id="ai-key" type="password" placeholder="Paste the API key" aria-label="API key" spellcheck="false">

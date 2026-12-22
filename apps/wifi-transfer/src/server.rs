@@ -627,7 +627,7 @@ fn set_ai_key(ctx: &Ctx, mut request: Request) {
         Ok(()) => {
             println!("Saved an API key for {}.", provider.name);
             if let Ok(hub) = ctx.hub.lock() {
-                hub.send(Event::Notify(format!("API key saved: Explain asks {}.", provider.name))).ok();
+                hub.send(Event::Notify(format!("Key for {} saved. It came unencrypted over this Wi-Fi", provider.name))).ok();
             }
             respond_json(request, 200, ai_json(ctx));
         },
