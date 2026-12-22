@@ -11,8 +11,9 @@
 //! Kindle's flash): the time of the last check stays in memory, and goes to the file, in one
 //! piece, when a reminder was due (it's shown: the next app must not show it again) and
 //! every [`PERSIST_EVERY`] otherwise. An app that starts looks back to what the file says, a
-//! few minutes too far at most: nothing was due there, or the file would say so. Nothing is
-//! read or written while no event has a reminder.
+//! few minutes too far at most: nothing was due there, or the file would say so; and an event
+//! written since with a reminder time already past is left out (it was written after that
+//! time: no missed reminder). Nothing is read or written while no event has a reminder.
 
 use std::fs;
 use std::io::Write;
@@ -81,6 +82,12 @@ pub fn due(store: &Store, since: NaiveDateTime, now: NaiveDateTime) -> Vec<Due> 
     }
     out.sort_by_key(|d| d.at);
     out
+}
+
+// Whether the event of `d` was last written after the time `d` was due at.
+fn written_after(store: &Store, d: &Due) -> bool {
+    store.events().find(|e| e.id == d.event_id)
+         .is_some_and(|e| e.updated.with_timezone(&chrono::Local).naive_local() > d.at)
 }
 
 /// Checks the calendar's file at each tick, reading it again only when it changed.
@@ -170,6 +177,12 @@ impl Checker {
         // lasts: looked for further back than `LATE_LIMIT`, which is for the timed ones.
         since = since.max(now - Duration::hours(48));
         let mut found = due(store, since, now);
+        // What this app didn't check itself, it takes from the file, which may be up to
+        // `PERSIST_EVERY` behind the app before: a reminder already past when its event was
+        // written (added or edited since, with a time gone by) is no missed one, that app
+        // would not have shown it either.
+        let mine = self.last;
+        found.retain(|d| mine.is_some_and(|t| d.at > t) || !written_after(store, d));
         self.last = Some(now);
         // Written when it matters: something is shown (never twice), the file is missing,
         // ahead of the clock or getting old.
@@ -203,6 +216,7 @@ mod tests {
         e.reminders = Reminders::popup(15);
         e.set_repeat(Repeat::Daily);
         store.upsert(e);
+        store.file.events[0].updated = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
         store.save().unwrap();
 
         let mut checker = Checker::new(&path);
@@ -231,8 +245,59 @@ mod tests {
             e.reminders = Reminders::popup(minutes);
         }
         store.upsert(e);
+        written_at(&mut store, at(2026, 12, 1, 12, 0));
         store.save().unwrap();
         (dir, path, start)
+    }
+
+    // The events of `store` as if written at `time` (local), not when the test runs.
+    fn written_at(store: &mut Store, time: NaiveDateTime) {
+        use chrono::TimeZone;
+        let time = chrono::Local.from_local_datetime(&time).earliest().unwrap().with_timezone(&chrono::Utc);
+        for e in store.file.events.iter_mut() {
+            e.updated = time;
+        }
+    }
+
+    // The state file is minutes behind the app that quit. An event that app wrote with a
+    // reminder time already past isn't a missed reminder for the app that starts; one that
+    // was due while nothing ran still is.
+    #[test]
+    fn written_past_its_time_is_not_missed() {
+        let (dir, path, start) = calendar("written-late", Some(15));
+        let mut first = Checker::new(&path);
+        for m in 0..=8 {
+            assert!(first.check(at(2026, 12, 12, 8, m)).is_empty());
+        }
+        assert_eq!(saved(&path).as_deref(), Some("2026-12-12T08:00:00"));
+        // At 8:08:30, an event at 8:10 with a reminder 5 minutes before: due at 8:05.
+        let mut store = Store::open(&path).unwrap();
+        let soon = at(2026, 12, 12, 8, 10);
+        let mut e = Event::new(LOCAL, "Soon", EventTime::local(soon), EventTime::local(start));
+        e.reminders = Reminders::popup(5);
+        store.upsert(e);
+        written_at(&mut store, at(2026, 12, 12, 8, 8) + Duration::seconds(30));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        store.save().unwrap();
+        // The app that wrote it doesn't show it, nor does the next one, which looks back
+        // to 8:00; that one shows the 9:00 event's own reminder when it comes.
+        assert!(first.check(at(2026, 12, 12, 8, 9)).is_empty());
+        let mut next = Checker::new(&path);
+        assert!(next.check(at(2026, 12, 12, 8, 9)).is_empty());
+        let mut shown = Vec::new();
+        for m in 10..=50 {
+            shown.extend(next.check(at(2026, 12, 12, 8, m)));
+        }
+        assert_eq!(shown.iter().map(|d| d.summary.as_str()).collect::<Vec<_>>(), ["Họp"]);
+        fs::remove_dir_all(&dir).ok();
+
+        // Written before its time, due while no app ran: shown by the one that starts.
+        let (dir, path, _) = calendar("written-early", Some(15));
+        assert!(Checker::new(&path).check(at(2026, 12, 12, 8, 40)).is_empty());
+        let due = Checker::new(&path).check(at(2026, 12, 12, 8, 55));
+        assert_eq!(due.len(), 1);
+        assert!(due[0].message(at(2026, 12, 12, 8, 55)).ends_with("(missed)"));
+        fs::remove_dir_all(&dir).ok();
     }
 
     fn saved(path: &Path) -> Option<String> {
