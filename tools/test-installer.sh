@@ -571,6 +571,21 @@ tar -C "$PKGDIR" -xzf "$WORK"/site/titos_*.kpkg
 : > "$K/us/TITOS_UNINSTALL"
 (cd / && PATH=$PBIN:$PATH sh "$PKGDIR/uninstall.sh" > /dev/null 2>&1)
 check "kpm uninstall with TITOS_UNINSTALL: Titos removed, the data saved" '! [ -e "$L/titos" ] && ! [ -e "$L/settings" ] && ls "$K"/us/titos-uninstall-*.tar.gz > /dev/null 2>&1 && ! [ -e "$K/us/documents/Titos.sh" ]'
+# …and the purge refused (Titos running): kpm removes its package whatever this script says, so
+# what an uninstall always did is done (no longer at startup, out of the Library), and said.
+used_kindle G000WP0000000000
+PKGDIR=$K/us/kmc/kpm/packages/titos
+mkdir -p "$PKGDIR" "$K/loop.lock"
+tar -C "$PKGDIR" -xzf "$WORK"/site/titos_*.kpkg
+printf 'sleep 30\n' > "$K/titos.sh"
+sh "$K/titos.sh" &
+LOOP=$!
+echo $LOOP > "$K/loop.lock/pid"
+: > "$K/us/TITOS_UNINSTALL"
+out=$(cd / && PATH=$PBIN:$PATH sh "$PKGDIR/uninstall.sh" 2> /dev/null)
+kill $LOOP 2> /dev/null
+check "kpm uninstall, the purge refused: Titos and the notes kept, no longer at startup, out of the Library" '[ -x "$L/titos/titos" ] && [ -f "$L/notes/data/a.md" ] && ! [ -e "$K/us/emergency.sh" ] && ! sh "$L/titos/scripts/autostart.sh" status > /dev/null && ! [ -e "$K/us/documents/Titos.sh" ]'
+check "kpm uninstall, the purge refused: said, with the reason in the Library" 'echo "$out" | grep -q "could not be removed" && grep -q "is running" "$K/us/documents/Titos - uninstall.txt"'
 unset TITOS_LOOP_LOCK
 
 # What the purge saves from /var/local: what Settings' backup saves from there.
