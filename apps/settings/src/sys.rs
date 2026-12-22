@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{mpsc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -86,20 +86,65 @@ fn fake_device() -> std::sync::MutexGuard<'static, Fake> {
 
 // ---------------------------------------------------------------- lipc
 
+/// What a question to a service (lipc, `wpa_cli`, `pidof`) gets before it is given up on: a
+/// hung `wifid` or `btfd` must not freeze Settings.
+const ANSWER: Duration = Duration::from_secs(5);
+
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
-    output(Command::new(cmd).args(args))
+    run_within(ANSWER, cmd, args)
+}
+
+/// `run` for what may take longer than an answer (`du`, `sync`, a service starting).
+fn run_within(limit: Duration, cmd: &str, args: &[&str]) -> Option<String> {
+    output(Command::new(cmd).args(args), None, limit)
+}
+
+/// Titos' scripts that change the system (the root file system, the USB gadget): never cut
+/// off half way.
+fn run_script(args: &[&str]) -> bool {
+    Command::new("sh").args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .status().is_ok_and(|s| s.success())
 }
 
 /// `run` without `$TZ`: the zone is the one in `/etc/localtime` (`/var/local/system/tz`),
 /// which `set_time_zone` changes; a `TZ` inherited from whoever started Settings would
 /// be stale or wrong.
 fn run_local_time(cmd: &str, args: &[&str]) -> Option<String> {
-    output(Command::new(cmd).args(args).env_remove("TZ"))
+    output(Command::new(cmd).args(args).env_remove("TZ"), None, ANSWER)
 }
 
-fn output(cmd: &mut Command) -> Option<String> {
-    let output = cmd.stderr(Stdio::null()).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+/// The command's output, when it succeeds within `limit`; killed otherwise.
+fn output(cmd: &mut Command, input: Option<&str>, limit: Duration) -> Option<String> {
+    let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
+    let mut child = cmd.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let deadline = Instant::now() + limit;
+    let written = match (input, child.stdin.take()) {
+        (Some(input), Some(mut pipe)) => pipe.write_all(input.as_bytes()).is_ok(),
+        _ => true,
+    };
+    // Read as it comes: a full pipe would stop the command.
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut data = Vec::new();
+        if stdout.read_to_end(&mut data).is_ok() {
+            tx.send(data).ok();
+        }
+    });
+    let data = rx.recv_timeout(limit).ok().filter(|_| written);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if data.is_some() && Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+            _ => break None,
+        }
+    };
+    let Some(status) = status else {
+        child.kill().ok();
+        child.wait().ok();
+        return None;
+    };
+    data.filter(|_| status.success()).map(|d| String::from_utf8_lossy(&d).into_owned())
 }
 
 fn get_str(publisher: &str, prop: &str) -> Option<String> {
@@ -122,12 +167,9 @@ fn set_str(publisher: &str, prop: &str, value: &str) -> bool {
 
 /// A hash array property (`lipc-hash-prop`), sending `input` (`{ key = "value" … }`).
 fn hash_prop(publisher: &str, prop: &str, input: &str) -> Option<Vec<BTreeMap<String, String>>> {
-    let mut child = Command::new("lipc-hash-prop").args([publisher, prop])
-                            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-                            .spawn().ok()?;
-    child.stdin.take()?.write_all(input.as_bytes()).ok()?;
-    let output = child.wait_with_output().ok()?;
-    output.status.success().then(|| parse_hashes(&String::from_utf8_lossy(&output.stdout)))
+    let mut cmd = Command::new("lipc-hash-prop");
+    cmd.args([publisher, prop]);
+    output(&mut cmd, Some(input), ANSWER).map(|text| parse_hashes(&text))
 }
 
 /// `lipc-hash-prop`'s output: `Hash Index: 0`, then `\tkey = "value"` or `\tkey = (42)`.
@@ -152,7 +194,7 @@ pub fn parse_hashes(text: &str) -> Vec<BTreeMap<String, String>> {
 
 // ---------------------------------------------------------------- Frontlight
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Light {
     pub intensity: u32,
     pub warmth: u32,
@@ -296,11 +338,11 @@ pub fn reboot() {
     if fake() {
         return;
     }
-    run("sync", &[]);
+    run_within(Duration::from_secs(60), "sync", &[]);
     run("reboot", &[]);
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Battery {
     pub level: Option<u32>,
     pub status: String,
@@ -351,7 +393,7 @@ pub fn battery() -> Battery {
 
 // ---------------------------------------------------------------- Wi-Fi
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct WifiStatus {
     pub enabled: bool,
     /// wifid's `cmState`: CONNECTED, CONNECTING, READY (on, not connected), NA (off)…
@@ -568,7 +610,7 @@ pub struct BtDevice {
     pub connected: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct BtStatus {
     pub available: bool,
     pub on: bool,
@@ -625,11 +667,11 @@ pub fn bt_set(on: bool) -> Result<Option<String>, String> {
     if !on {
         if btfd_running() {
             set_str(BTFD, "BTenable", "0:1");
-            run("stop", &["btfd"]);
+            run_within(Duration::from_secs(30), "stop", &["btfd"]);
         }
         return Ok(None);
     }
-    if !btfd_running() && run("start", &["btfd"]).is_none() {
+    if !btfd_running() && run_within(Duration::from_secs(30), "start", &["btfd"]).is_none() {
         return Err("Can't start Bluetooth (btfd).".to_string());
     }
     // btfd answers on lipc a moment after it started.
@@ -817,7 +859,7 @@ pub struct Usage {
 /// Bytes on the file system holding `path`.
 pub fn usage(path: &str) -> Option<Usage> {
     // -P: one line per file system (no wrapping after a long device name), fixed columns.
-    parse_df(&run("df", &["-kP", path])?)
+    parse_df(&run_within(Duration::from_secs(30), "df", &["-kP", path])?)
 }
 
 /// `df -kP`'s output: a header, then device, 1024-blocks, used, available, capacity, mount.
@@ -833,7 +875,8 @@ pub fn du(path: &str) -> u64 {
     if !Path::new(path).exists() {
         return 0;
     }
-    run("du", &["-sk", path]).and_then(|s| s.split_whitespace().next()?.parse::<u64>().ok()).map_or(0, |k| k * 1024)
+    // A large library takes a while on the Kindle's flash.
+    run_within(Duration::from_secs(120), "du", &["-sk", path]).and_then(|s| s.split_whitespace().next()?.parse::<u64>().ok()).map_or(0, |k| k * 1024)
 }
 
 /// Empties the folder `path`. In the emulator, nothing: the paths are the Kindle's.
@@ -889,7 +932,7 @@ pub fn set_usb_ssh(on: bool) -> Result<(), String> {
     if !std::path::Path::new(USB_SSH).exists() {
         return Err("Titos' usb-ssh.sh is missing: deploy Titos.".to_string());
     }
-    run("sh", &[USB_SSH, if on { "on" } else { "drive" }]).map(|_| ())
+    run_script(&[USB_SSH, if on { "on" } else { "drive" }]).then_some(())
         .ok_or_else(|| "Couldn't switch the USB mode.".to_string())
 }
 
@@ -916,7 +959,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     if !std::path::Path::new(AUTOSTART).exists() {
         return Err("Titos' autostart.sh is missing: update Titos.".to_string());
     }
-    run("sh", &[AUTOSTART, if on { "on" } else { "off" }]).map(|_| ())
+    run_script(&[AUTOSTART, if on { "on" } else { "off" }]).then_some(())
         .ok_or_else(|| "Couldn't change how Titos starts (Logs: the installer's).".to_string())
 }
 
@@ -1237,6 +1280,21 @@ mod tests {
         let u = parse_df("Filesystem 1024-blocks Used Available Capacity Mounted on\n42 10 4 6 40% /x\n").unwrap();
         assert_eq!((u.total, u.used, u.free), (10 * 1024, 4 * 1024, 6 * 1024));
         assert!(parse_df("Filesystem\n").is_none());
+    }
+
+    #[test]
+    fn commands_have_a_deadline() {
+        let start = Instant::now();
+        assert_eq!(output(Command::new("sleep").arg("20"), None, Duration::from_millis(200)), None);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        // Stdout closed, still running.
+        assert_eq!(output(Command::new("sh").args(["-c", "exec >&-; sleep 20"]), None, Duration::from_millis(200)), None);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        // More than a pipe holds, and input.
+        let big = output(Command::new("head").args(["-c", "300000", "/dev/zero"]), None, ANSWER).unwrap();
+        assert_eq!(big.len(), 300_000);
+        assert_eq!(output(&mut Command::new("cat"), Some("{}"), ANSWER).as_deref(), Some("{}"));
+        assert_eq!(output(&mut Command::new("false"), None, ANSWER), None);
     }
 
     #[test]

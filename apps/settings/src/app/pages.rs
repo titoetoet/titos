@@ -12,6 +12,11 @@ use crate::sys::{self, Network, LEVEL_MAX};
 use crate::power;
 use super::*;
 
+/// A line in place of what isn't read yet.
+fn checking() -> Row {
+    Row::new(Kind::Text("Checking…".to_string()), None)
+}
+
 /// The orientations: the rotation lock's value, the choice's label, what it does.
 const ORIENTATIONS: [(Option<&str>, &str, &str); 4] = [
     (None, "Auto", "The screen turns with the Kindle"),
@@ -130,7 +135,9 @@ impl SettingsApp {
             // ---------------------------------------------------------------- Connections
             Page::Network => self.network_rows(),
             Page::NetworkInfo => {
-                if !d.wifi.connected() && d.connection.is_empty() {
+                if !d.known.contains(&Probe::Connection) {
+                    vec![checking()]
+                } else if !d.wifi.connected() && d.connection.is_empty() {
                     vec![Row::new(Kind::Text("Not connected to a network.".to_string()), None)]
                 } else {
                     d.connection.iter().map(|(l, v)| info(l, v.clone())).collect()
@@ -143,7 +150,9 @@ impl SettingsApp {
                                          value: Some("Forget".to_string()), chevron: false, big: false, dim: false },
                              Some(Action::Forget(p.netid, p.essid.clone())))
                 }).collect();
-                if rows.is_empty() {
+                if rows.is_empty() && !d.known.contains(&Probe::Profiles) {
+                    rows.push(checking());
+                } else if rows.is_empty() {
                     rows.push(Row::new(Kind::Text("No saved networks.".to_string()), None));
                 }
                 rows
@@ -178,17 +187,18 @@ impl SettingsApp {
                 if let Some(err) = &e.error {
                     rows.push(Row::new(Kind::Text(err.clone()), None));
                 }
-                rows.push(Row::new(Kind::Button { title: "Connect".to_string() }, Some(Action::Submit)));
+                let title = if d.joining { "Connecting…" } else { "Connect" };
+                rows.push(Row::new(Kind::Button { title: title.to_string() }, Some(Action::Submit)));
                 rows
             },
             Page::Bluetooth => self.bluetooth_rows(),
             Page::BtDevice(address) => self.bt_device_rows(address),
             Page::Ssh => vec![
-                info("Status", if d.ssh { "Running" } else { "Stopped" }),
-                info("USB cable", usb_mode(d.usb_ssh)),
+                info("Status", self.read_or(Probe::Ssh, if d.ssh { "Running" } else { "Stopped" })),
+                info("USB cable", self.read_or(Probe::Usb, usb_mode(d.usb_ssh))),
                 info("Server", "Dropbear (Jobman)"),
                 info("Port", "22"),
-                info("Wi-Fi address", d.ip.clone().unwrap_or_else(|| "Not connected".to_string())),
+                info("Wi-Fi address", self.read_or(Probe::Ssh, d.ip.as_deref().unwrap_or("Not connected"))),
                 Row::new(Kind::Text("SSH over the USB cable or the drive: Connections → USB cable, or Tools → SSH in Titos. \
                                      The server itself isn't stopped from here: it's what deploys and debugs Titos.".to_string()), None),
             ],
@@ -206,7 +216,7 @@ impl SettingsApp {
                 vec![
                     info("Date", now.format("%A, %B %-d, %Y").to_string()),
                     info("Time", clock(c.clock_24h(), &now)),
-                    info("Time zone", zone_label(&d.zone, d.offset)),
+                    info("Time zone", self.zone_text()),
                     Row::new(Kind::Choice { icon: "clock", title: "Clock".to_string(), sub: None,
                                             options: vec!["24-hour".to_string(), "12-hour".to_string()],
                                             actions: vec![Action::SetClock24(true), Action::SetClock24(false)],
@@ -233,7 +243,7 @@ impl SettingsApp {
                     } else {
                         "Not blocked (Jobman: Disable OTA Updates)".to_string()
                     }),
-                    info("Battery", d.battery.level.map_or("?".to_string(), |l| format!("{}%", l))),
+                    info("Battery", self.read_or(Probe::Battery, &d.battery.level.map_or("?".to_string(), |l| format!("{}%", l)))),
                 ];
                 if let Some(s) = &d.storage {
                     rows.push(info("Storage", format!("{} free of {}", sys::human_size(s.free), sys::human_size(s.total))));
@@ -241,7 +251,7 @@ impl SettingsApp {
                 if let Some((total, avail)) = sys::memory() {
                     rows.push(info("Memory", format!("{} free of {}", sys::human_size(avail), sys::human_size(total))));
                 }
-                rows.push(info("Wi-Fi MAC", sys::mac_address().unwrap_or_else(|| "?".to_string())));
+                rows.push(info("Wi-Fi MAC", self.read_or(Probe::Mac, d.mac.as_deref().unwrap_or("?"))));
                 if let Some(ip) = &d.ip {
                     rows.push(info("IP address", ip.clone()));
                 }
@@ -253,6 +263,16 @@ impl SettingsApp {
             last.last = true;
         }
         rows
+    }
+
+    /// `value`, once `probe` has answered.
+    fn read_or(&self, probe: Probe, value: &str) -> String {
+        if self.data.known.contains(&probe) { value.to_string() } else { "…".to_string() }
+    }
+
+    fn zone_text(&self) -> String {
+        let d = &self.data;
+        if d.known.contains(&Probe::Offset) { zone_label(&d.zone, d.offset) } else { city(&d.zone) }
     }
 
     // -------------------------------------------------------------------- Main
@@ -525,9 +545,9 @@ impl SettingsApp {
     fn resting_rows(&self) -> Vec<Row> {
         let d = &self.data;
         let c = &self.conf;
-        let sleep = if d.sleep_secs == 0 { "Never sleeps by itself".to_string() } else { format!("Sleep after {}", minutes(d.sleep_secs)) };
+        let sleep = if !d.known.contains(&Probe::SleepTimeout) { "Auto sleep".to_string() } else if d.sleep_secs == 0 { "Never sleeps by itself".to_string() } else { format!("Sleep after {}", minutes(d.sleep_secs)) };
         let b = &d.battery;
-        let level = b.level.map_or("?".to_string(), |l| format!("{}%", l));
+        let level = self.read_or(Probe::Battery, &b.level.map_or("?".to_string(), |l| format!("{}%", l)));
         let rate = power::drain_per_hour(&d.sleeps, ui::chrono::Local::now().timestamp());
         let lasts = b.level.and_then(|l| power::lasts_label(l, rate)).filter(|_| b.status == "Discharging");
         let battery_sub = match rate {
@@ -1018,14 +1038,18 @@ impl SettingsApp {
 
     fn connections_rows(&self) -> Vec<Row> {
         let d = &self.data;
-        let wifi = if d.wifi.connected() {
+        let wifi = if !d.known.contains(&Probe::Wifi) {
+            "Checking…".to_string()
+        } else if d.wifi.connected() {
             format!("Connected to {}", d.wifi.essid.clone().unwrap_or_default())
         } else if d.wifi.enabled {
             "On, not connected".to_string()
         } else {
             "Off".to_string()
         };
-        let bt = if !d.bt.available {
+        let bt = if !d.known.contains(&Probe::Bt) {
+            "Checking…".to_string()
+        } else if !d.bt.available {
             "Not on this Kindle".to_string()
         } else if let Some(name) = &d.bt.connected {
             format!("Connected to {}", name)
@@ -1049,10 +1073,11 @@ impl SettingsApp {
             nav("wifi", "Wi-Fi", Some(wifi), None, Action::Open(Page::Network)),
             nav("bluetooth", "Bluetooth", Some(bt), None, Action::Open(Page::Bluetooth)),
             section("USB cable"),
-            choice("usb", "On a computer", d.usb_switching.then_some("Switching…"),
+            choice("usb", "On a computer",
+                   if d.usb_switching { Some("Switching…") } else { (!d.known.contains(&Probe::Usb)).then_some("Checking…") },
                    &[("USB drive", switch(false)), ("SSH", switch(true))], d.usb_ssh as usize),
             Row::new(Kind::Text(usb), None),
-            nav("terminal", &format!("SSH: {}", if d.ssh { "running" } else { "stopped" }), Some("Remote access (advanced)".to_string()),
+            nav("terminal", &format!("SSH: {}", self.read_or(Probe::Ssh, if d.ssh { "running" } else { "stopped" })), Some("Remote access (advanced)".to_string()),
                 None, Action::Open(Page::Ssh)),
         ]
     }
@@ -1071,7 +1096,7 @@ impl SettingsApp {
             nav("layout-grid", "Applications", Some(format!("{} installed, their sizes", installed_apps().len())), None, Action::Open(Page::Apps)),
             nav("calendar", "Date and time", Some(format!("{} · {}", now.format("%b %-d, %Y"), clock(c.clock_24h(), &now))), None,
                 Action::Open(Page::DateTime)),
-            nav("globe", "Time zone", Some(zone_label(&d.zone, d.offset)), None, Action::Open(Page::TimeZone)),
+            nav("globe", "Time zone", Some(self.zone_text()), None, Action::Open(Page::TimeZone)),
             nav("download", if d.backing_up { "Backing up…" } else { "Back up my data" },
                 Some(d.backups.first().map_or("Notes, highlights, flashcards, settings, to the USB drive".to_string(), |(p, size)| {
                     format!("Last: {} ({})", p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()), sys::human_size(*size))
@@ -1088,7 +1113,9 @@ impl SettingsApp {
 
     fn network_rows(&self) -> Vec<Row> {
         let d = &self.data;
-        let mut rows = vec![toggle("wifi", "Wi-Fi", None, d.wifi.enabled, Action::ToggleWifi)];
+        // No switch before it's known which way it points.
+        let mut rows = vec![if d.known.contains(&Probe::Wifi) { toggle("wifi", "Wi-Fi", None, d.wifi.enabled, Action::ToggleWifi) }
+                            else { checking() }];
         if d.wifi.enabled {
             let current = d.connecting.clone().or_else(|| d.wifi.essid.clone());
             if let Some(essid) = current.clone() {
@@ -1120,6 +1147,9 @@ impl SettingsApp {
     /// The Bluetooth page: the switch, the paired devices, the ones around.
     fn bluetooth_rows(&self) -> Vec<Row> {
         let d = &self.data;
+        if !d.known.contains(&Probe::Bt) {
+            return vec![checking()];
+        }
         if !d.bt.available {
             return vec![Row::new(Kind::Text("This Kindle has no Bluetooth service (btfd).".to_string()), None)];
         }
@@ -1179,6 +1209,9 @@ impl SettingsApp {
 
     fn bt_device_rows(&self, address: &str) -> Vec<Row> {
         let d = &self.data;
+        if !d.known.contains(&Probe::Paired) || !d.known.contains(&Probe::Bt) {
+            return vec![checking()];
+        }
         let Some(dev) = d.bt_paired.iter().find(|p| p.address == address) else {
             return vec![Row::new(Kind::Text("This device isn't paired any more.".to_string()), None)];
         };
