@@ -336,12 +336,30 @@ fn not_older(index: &[u8], kept: Option<&[u8]>) -> Result<(), String> {
     }
 }
 
-/// The catalog kept in `places`, as long as its signature holds.
-fn kept_index(places: &Places, key: &str) -> Option<Vec<u8>> {
-    let index = fs::read(places.state.join(INDEX)).ok()?;
-    let signature = fs::read(places.state.join(INDEX_SIG)).ok();
+/// The catalog kept: the index and its signature in one file, replaced in one rename. In
+/// two, a restart between them left a pair that didn't verify, and the serial was lost.
+const KEPT: &str = "catalog.json";
+
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    index: String,
+    signature: Option<String>,
+}
+
+/// The catalog kept in `places`, as long as its signature holds, and when it was written.
+fn kept_index(places: &Places, key: &str) -> Option<(Vec<u8>, std::time::SystemTime)> {
+    let bundle = places.state.join(KEPT);
+    let kept = fs::read(&bundle).ok().and_then(|b| serde_json::from_slice::<Kept>(&b).ok());
+    let (index, signature, file) = match kept {
+        Some(k) => (k.index.into_bytes(), k.signature.map(String::into_bytes), bundle),
+        // As an earlier Titos kept it.
+        None => {
+            let file = places.state.join(INDEX);
+            (fs::read(&file).ok()?, fs::read(places.state.join(INDEX_SIG)).ok(), file)
+        },
+    };
     verify_index(&index, signature.as_deref(), key).ok()?;
-    Some(index)
+    Some((index, fs::metadata(file).ok()?.modified().ok()?))
 }
 
 /// The packs in a catalog that this Titos (`build`, 0 if unknown) can use, by kind then name.
@@ -370,8 +388,8 @@ fn valid_id(id: &str) -> bool {
 /// The catalog last downloaded from `base`, checked again (none: never downloaded, or no
 /// longer valid).
 pub fn cached(places: &Places, base: &str, build: u32) -> Option<Catalog> {
-    let index = kept_index(places, PUBLIC_KEY)?;
-    let fetched = fs::metadata(places.state.join(INDEX)).ok()?.modified().ok()?
+    let (index, written) = kept_index(places, PUBLIC_KEY)?;
+    let fetched = written
         .duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
     let url = index_url(base);
     let packs = parse(&index, build).ok()?.into_iter().map(|mut p| { p.url = join(&url, &p.url); p }).collect();
@@ -399,13 +417,14 @@ fn keep(places: &Places, index: &[u8], signature: Option<&[u8]>, key: &str, buil
     let packs = parse(index, build)?;
     // Two at once (Settings, the reader): the older mustn't be written last.
     let _one_at_a_time = lock();
-    not_older(index, kept_index(places, key).as_deref())?;
-    fs::create_dir_all(&places.state).map_err(|e| format!("Can't create {}: {}.", places.state.display(), e))?;
-    write_atomic(&places.state.join(INDEX), index).ok();
-    match signature {
-        Some(s) => { write_atomic(&places.state.join(INDEX_SIG), s).ok(); },
-        None => { fs::remove_file(places.state.join(INDEX_SIG)).ok(); },
-    }
+    not_older(index, kept_index(places, key).as_ref().map(|k| k.0.as_slice()))?;
+    let kept = Kept { index: String::from_utf8_lossy(index).into_owned(),
+                      signature: signature.map(|s| String::from_utf8_lossy(s).into_owned()) };
+    let keep_error = |e: &dyn std::fmt::Display| format!("Can't keep the extras' catalog: {}.", e);
+    let bundle = serde_json::to_vec(&kept).map_err(|e| keep_error(&e))?;
+    write_atomic(&places.state.join(KEPT), &bundle).map_err(|e| keep_error(&e))?;
+    fs::remove_file(places.state.join(INDEX)).ok();
+    fs::remove_file(places.state.join(INDEX_SIG)).ok();
     Ok(packs)
 }
 
@@ -1112,7 +1131,7 @@ dark-mode = false
         let p = places("serial");
         // Unsigned (no key): the serial alone.
         let keep_it = |index: &str| keep(&p, index.as_bytes(), None, "", 0);
-        let kept = || fs::read_to_string(p.state.join(INDEX)).unwrap();
+        let kept = || String::from_utf8(kept_index(&p, "").unwrap().0).unwrap();
         keep_it(r#"{"format": 1, "packs": []}"#).unwrap();
         keep_it(r#"{"format": 1, "packs": []}"#).unwrap();
         keep_it(r#"{"format": 1, "serial": 5, "packs": []}"#).unwrap();
@@ -1122,6 +1141,27 @@ dark-mode = false
             assert!(keep_it(old).unwrap_err().contains("older"));
             assert!(kept().contains("\"serial\": 7"));
         }
+
+        // Signed, as downloaded.
+        let p = places("serial-signed");
+        let key = include_str!("../tests/fixtures/extras/serial.pub");
+        let index = include_bytes!("../tests/fixtures/extras/serial.json");
+        let signature = include_bytes!("../tests/fixtures/extras/serial.json.minisig");
+        let older = include_bytes!("../tests/fixtures/extras/older.json");
+        let older_signature = include_bytes!("../tests/fixtures/extras/older.json.minisig");
+        // Kept in two files by an earlier Titos: still the floor, then moved to one.
+        fs::create_dir_all(&p.state).unwrap();
+        fs::write(p.state.join(INDEX), index).unwrap();
+        fs::write(p.state.join(INDEX_SIG), signature).unwrap();
+        assert!(keep(&p, older, Some(older_signature), key, 0).unwrap_err().contains("older"));
+        keep(&p, index, Some(signature), key, 0).unwrap();
+        assert!(!p.state.join(INDEX).exists() && !p.state.join(INDEX_SIG).exists());
+        assert!(keep(&p, older, Some(older_signature), key, 0).unwrap_err().contains("older"));
+        assert_eq!(kept_index(&p, key).unwrap().0, index);
+        // It can't be written: an error, and the one there stays.
+        fs::create_dir(p.state.join("catalog.tmp")).unwrap();
+        assert!(keep(&p, index, Some(signature), key, 0).unwrap_err().contains("keep"));
+        assert_eq!(kept_index(&p, key).unwrap().0, index);
     }
 
     #[test]
