@@ -2158,6 +2158,29 @@ mod tests {
     }
 
     #[test]
+    fn a_second_home_leaves_an_import() {
+        let (dir, mut app, mut context, hub, rx) = bench("leave");
+        let book = dir.join("us/Some Book");
+        fs::create_dir_all(&book).unwrap();
+        // Reading a pipe nobody writes to never ends: the import can't be over before Home.
+        let pipe = book.join("1.mp3");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let mut rq = RenderQueue::new();
+        app.start_import(vec![book], &hub);
+        let quits = |rx: &std::sync::mpsc::Receiver<Event>| rx.try_iter().filter(|e| matches!(e, Event::Quit)).count();
+        app.do_action(Action::Home, &hub, &mut rq, &mut context);
+        assert_eq!(quits(&rx), 0, "said first");
+        app.do_action(Action::Home, &hub, &mut rq, &mut context);
+        assert_eq!(quits(&rx), 1);
+        ui::app::App::on_quit(&mut app);
+        assert!(app.import.is_some(), "it wasn't over");
+        assert!(Library::load(&dir).data.books.is_empty());
+        // Lets the thread go (the app's process would end here).
+        drop(fs::File::options().read(true).write(true).open(&pipe).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn formats_times() {
         assert_eq!(clock(768.0), "12:48");
         assert_eq!(clock(3723.0), "1:02:03");
