@@ -166,7 +166,11 @@ fn confirm(path: PathBuf, title: &str, kind: ConfirmKind) -> Confirm {
         ConfirmKind::Restore => ("Restore an unsaved note?", "Restore"),
         ConfirmKind::EmptyTrash => ("Empty the trash?", "Empty"),
     };
-    let message = if kind == ConfirmKind::EmptyTrash { title.to_string() } else { format!("“{}”", title) };
+    let message = match kind {
+        ConfirmKind::EmptyTrash => title.to_string(),
+        ConfirmKind::Restore => format!("“{}” couldn't be saved last time.", title),
+        _ => format!("“{}”", title),
+    };
     Dialog::new(question, message, verb, (path, kind))
 }
 
