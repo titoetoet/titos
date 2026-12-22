@@ -727,6 +727,10 @@ impl Engine {
             self.set_layout(LayoutConfig { width: 3 * width, height: 3 * height, ..Default::default() });
         }
         let page = self.page_at(0)?;
+        // Not the stand-in of a first chapter that can't be shown: no thumbnail then.
+        if self.item_at(page).is_some_and(|index| self.unshown.contains(&index)) {
+            return None;
+        }
         let full = self.render(page, samples)?;
         let scale = (width as f32 / full.width as f32).min(height as f32 / full.height as f32).min(1.0);
         let (w, h) = (((full.width as f32 * scale).round() as u32).max(1), ((full.height as f32 * scale).round() as u32).max(1));
