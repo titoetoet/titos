@@ -335,6 +335,7 @@ fn main() -> Result<(), Error> {
                             view.handle_event(&Event::Reseed, &tx, &mut bus, &mut rq, &mut context);
                             rq.add(RenderData::new(view.id(), *view.rect(), UpdateMode::Full));
                         }
+                        eprintln!("{}", failure);
                         let notif = Notification::new(failure, &tx, &mut rq, &mut context);
                         view.children_mut().push(Box::new(notif) as Box<dyn View>);
                     }
