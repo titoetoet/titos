@@ -28,6 +28,7 @@ use anyhow::{Error, format_err};
 use chrono::{DateTime, Local, TimeZone, Utc};
 use serde::{Serialize, Deserialize};
 use crate::helpers::decode_entities;
+use ui::net::{Fetched, FetchError};
 
 pub const FEEDS_DIR: &str = "feeds";
 const CONFIG_FILE: &str = "feeds.toml";
@@ -38,6 +39,8 @@ const NO_ARTICLE_FILE: &str = "no-article.json";
 /// How long a page without an article is remembered (seconds): its item is gone from the feed by
 /// then, most of the time.
 const NO_ARTICLE_FOR: i64 = 30 * 24 * 60 * 60;
+/// The same when the page may not be the site's (`authentic`).
+const UNSURE_FOR: i64 = 6 * 60 * 60;
 /// Bumped when `crate::readable` gets better: the articles saved before are fetched again.
 const ARTICLES_VERSION: u32 = 2;
 /// A feed item with this much text (plain, in characters) is read as is, without
@@ -536,39 +539,29 @@ pub fn host(url: &str) -> String {
 
 /// Downloads `url` with curl, `max_size` bytes at most.
 pub fn download(url: &str, max_time: u32, max_size: u64) -> Result<Vec<u8>, Error> {
-    curl(url, None, max_time, max_size)
+    curl(url, None, max_time, max_size).map(|page| page.body)
 }
 
 /// GET `url`, or POST the form `body` to it.
-fn curl(url: &str, body: Option<&str>, max_time: u32, max_size: u64) -> Result<Vec<u8>, Error> {
+fn curl(url: &str, body: Option<&str>, max_time: u32, max_size: u64) -> Result<Fetched, Error> {
     // Wi-Fi may have been turned off to save the battery (`ui::net`).
     let online = ui::net::ensure_online(ui::net::WAIT);
     // Tried all the same when it doesn't come back (`prefetch_articles` knows this error).
     request(url, body, max_time, max_size).map_err(|e| if online || e.is::<Useless>() { e } else { format_err!("no connection") })
 }
 
-fn request(url: &str, body: Option<&str>, max_time: u32, max_size: u64) -> Result<Vec<u8>, Error> {
+fn request(url: &str, body: Option<&str>, max_time: u32, max_size: u64) -> Result<Fetched, Error> {
     let mut command = Command::new("curl");
-    command.args(["-fsSL", "--compressed", "--max-redirs", "5", "--proto", "=https,http"])
-           .args(["--max-filesize", &max_size.to_string()])
-           .args(["-m", &max_time.to_string(), "--connect-timeout", "10"])
+    command.args(["--max-redirs", "5", "-m", &max_time.to_string(), "--connect-timeout", "10"])
            .args(["-A", "Mozilla/5.0 (Linux; Kindle) Titos/1.0 RSS"]);
     if let Some(body) = body {
         command.args(["-H", "Content-Type: application/x-www-form-urlencoded;charset=UTF-8"])
                .args(["--data-binary", body]);
     }
-    let output = ui::net::output_within(command.arg("--").arg(url), max_size)?
-        .ok_or_else(|| too_large(max_size))?;
-    if !output.status.success() {
-        // `--max-filesize`, from the size the server says.
-        if output.status.code() == Some(63) {
-            return Err(too_large(max_size));
-        }
-        let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let message = message.strip_prefix("curl: ").unwrap_or(&message).to_string();
-        return Err(format_err!("{}", if message.is_empty() { format!("curl failed ({})", output.status) } else { message }));
-    }
-    Ok(output.stdout)
+    ui::net::fetch(&mut command, url, max_size).map_err(|e| match e {
+        FetchError::TooLarge => too_large(max_size),
+        FetchError::Failed(message) => format_err!("{}", message),
+    })
 }
 
 fn too_large(max_size: u64) -> Error {
@@ -629,14 +622,32 @@ fn decodable(buf: &[u8]) -> bool {
 /// The page itself is why it has no article: downloading it again gives the same.
 #[derive(Debug)]
 enum Useless {
-    NoArticle,
+    /// `sure`: the page is the site's own (`authentic`), not a Wi-Fi network's sign-in page.
+    NoArticle { sure: bool },
     TooLarge(u64),
+}
+
+impl Useless {
+    /// How long it's remembered (seconds).
+    fn lasts(&self) -> i64 {
+        match self {
+            Useless::NoArticle { sure: false } => UNSURE_FOR,
+            _ => NO_ARTICLE_FOR,
+        }
+    }
+}
+
+/// Whether what `link` gave comes from its site for sure: a Wi-Fi network that wants a sign-in
+/// first (a hotel's) answers http links itself, or sends them to its own page, but can't pass for
+/// an https site.
+fn authentic(link: &str, from: &str) -> bool {
+    link.starts_with("https://") && from.starts_with("https://") && host(link) == host(from)
 }
 
 impl std::fmt::Display for Useless {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            Useless::NoArticle => write!(f, "no article found in the page"),
+            Useless::NoArticle { .. } => write!(f, "no article found in the page"),
             Useless::TooLarge(max) => write!(f, "over {} MB", max >> 20),
         }
     }
@@ -644,7 +655,7 @@ impl std::fmt::Display for Useless {
 
 impl std::error::Error for Useless {}
 
-/// The items whose page is `Useless`, and when that was seen (`NO_ARTICLE_FILE`): Titos starts
+/// The items whose page is `Useless`, and until when that's taken for granted (`NO_ARTICLE_FILE`): Titos starts
 /// again after every app, and would download them all again.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -661,7 +672,7 @@ impl NoArticle {
             .filter(|known: &NoArticle| known.version == ARTICLES_VERSION)
             .unwrap_or_default();
         known.version = ARTICLES_VERSION;
-        known.items.retain(|_, seen| (0..NO_ARTICLE_FOR).contains(&now.saturating_sub(*seen)));
+        known.items.retain(|_, until| (1..=NO_ARTICLE_FOR).contains(&until.saturating_sub(now)));
         known
     }
 
@@ -669,8 +680,8 @@ impl NoArticle {
         self.items.contains_key(&id_hash(id))
     }
 
-    fn add(&mut self, id: &str, now: i64, dir: &Path) {
-        self.items.insert(id_hash(id), now);
+    fn add(&mut self, id: &str, why: &Useless, now: i64, dir: &Path) {
+        self.items.insert(id_hash(id), now + why.lasts());
         let saved = serde_json::to_vec(self).map_err(Error::from)
             .and_then(|buf| write_atomically(&dir.join(NO_ARTICLE_FILE), &buf));
         if let Err(e) = saved {
@@ -683,8 +694,9 @@ impl NoArticle {
 /// (see `Item::cached_article`).
 pub fn fetch_article(item: &Item) -> Result<(), Error> {
     let link = resolve_link(&item.link)?;
-    let page = download(&link, 25, MAX_PAGE_SIZE)?;
-    let body = crate::readable::article(&decode_text(&page), &link).ok_or(Useless::NoArticle)?;
+    let page = curl(&link, None, 25, MAX_PAGE_SIZE)?;
+    let body = crate::readable::article(&decode_text(&page.body), &link)
+        .ok_or_else(|| Useless::NoArticle { sure: authentic(&link, &page.url) })?;
     let path = item.article_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -746,8 +758,8 @@ pub fn prefetch_articles(mut items: Vec<Item>) -> usize {
                             if ["resolve host", "onnect", "timed out"].iter().any(|m| message.contains(m)) {
                                 break;
                             }
-                            if e.is::<Useless>() {
-                                no_article.lock().unwrap().add(&item.id, Utc::now().timestamp(), feeds_dir);
+                            if let Some(why) = e.downcast_ref::<Useless>() {
+                                no_article.lock().unwrap().add(&item.id, why, Utc::now().timestamp(), feeds_dir);
                             } else {
                                 FAILED.lock().unwrap().push(item.id.clone());
                             }
@@ -802,7 +814,7 @@ fn google_news_target(link: &str) -> Result<String, Error> {
         id, timestamp.parse::<i64>().unwrap_or(0), signature]);
     let form = serde_json::json!([[["Fbv4je", request.to_string(), null, "generic"]]]).to_string();
     let body = format!("f.req={}", percent_encoding::utf8_percent_encode(&form, percent_encoding::NON_ALPHANUMERIC));
-    let answer = decode_text(&curl("https://news.google.com/_/DotsSplashUi/data/batchexecute", Some(&body), 25, MAX_PAGE_SIZE)?);
+    let answer = decode_text(&curl("https://news.google.com/_/DotsSplashUi/data/batchexecute", Some(&body), 25, MAX_PAGE_SIZE)?.body);
     google_news_answer(&answer).ok_or_else(|| format_err!("unexpected answer from Google News"))
 }
 
@@ -1607,9 +1619,9 @@ mod tests {
                 stream.write_all(&vec![b'a'; body]).ok();
             }
         });
-        assert_eq!(request(&url, None, 5, 2000).unwrap().len(), 1000);
+        assert_eq!(request(&url, None, 5, 2000).unwrap().body.len(), 1000);
         for _ in 0..2 {
-            assert!(request(&url, None, 5, 2000).unwrap_err().to_string().starts_with("over"));
+            assert!(request(&url, None, 5, 2000).err().unwrap().to_string().starts_with("over"));
         }
         // Other protocols aren't followed.
         assert!(request("file:///etc/hostname", None, 5, 2000).is_err());
@@ -1620,8 +1632,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("titos-no-article-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let now = 1_000_000_000;
-        NoArticle::load(&dir, now).add("a", now, &dir);
-        NoArticle::load(&dir, now + 10).add("b", now + 10, &dir);
+        let sure = Useless::NoArticle { sure: true };
+        NoArticle::load(&dir, now).add("a", &sure, now, &dir);
+        NoArticle::load(&dir, now + 10).add("b", &sure, now + 10, &dir);
         // Titos starts again.
         let known = NoArticle::load(&dir, now + 20);
         assert!(known.contains("a") && known.contains("b") && !known.contains("c"));
@@ -1632,11 +1645,18 @@ mod tests {
         let text = fs::read_to_string(dir.join(NO_ARTICLE_FILE)).unwrap();
         fs::write(dir.join(NO_ARTICLE_FILE), text.replace(&format!("\"version\":{}", ARTICLES_VERSION), "\"version\":0")).unwrap();
         assert!(!NoArticle::load(&dir, now + 20).contains("a"));
+        // Not the site's own page, maybe: only for a few hours.
+        NoArticle::load(&dir, now).add("c", &Useless::NoArticle { sure: false }, now, &dir);
+        assert!(NoArticle::load(&dir, now + 60).contains("c") && !NoArticle::load(&dir, now + UNSURE_FOR).contains("c"));
+        assert!(authentic("https://vnexpress.net/a", "https://www.vnexpress.net/a.html"));
+        assert!(!authentic("http://vnexpress.net/a", "http://vnexpress.net/a"));
+        assert!(!authentic("http://vnexpress.net/a", "https://login.hotel.com/"));
+        assert!(!authentic("https://vnexpress.net/a", "https://login.hotel.com/"));
         // Nonsense in a damaged file.
         fs::write(dir.join(NO_ARTICLE_FILE), format!(r#"{{"version":{},"items":{{"x":{},"y":{}}}}}"#, ARTICLES_VERSION, i64::MIN, i64::MAX)).unwrap();
         assert!(NoArticle::load(&dir, now).items.is_empty());
         // The reasons that last, and those that don't.
-        assert!(too_large(1 << 20).is::<Useless>() && Error::from(Useless::NoArticle).is::<Useless>());
+        assert!(too_large(1 << 20).is::<Useless>() && Error::from(sure).is::<Useless>());
         assert!(!format_err!("The requested URL returned error: 503").is::<Useless>());
         fs::remove_dir_all(&dir).ok();
     }
