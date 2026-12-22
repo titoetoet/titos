@@ -65,8 +65,13 @@ custom_mode_off() {
 		sh "$KIT_CUSTOM_MODE" off && amazon_ui_up && return 0
 	fi
 	amazon_ui_up && return 0
+	# The restart only with the mark written (as in titos.sh): without it the boot ends in Titos
+	# again, opened at startup. (`echo`, not `:`: a failed redirection on `:` ends the script.) No Titos (its folder gone): nothing opens at startup, no mark needed.
+	if [ -d "${AMAZON_ONCE%/*}" ] && { ! { echo asked > "$AMAZON_ONCE" ; } 2> /dev/null || [ ! -f "$AMAZON_ONCE" ] ; } ; then
+		echo "--- the Amazon UI isn't coming back, and $AMAZON_ONCE can't be written: not restarting the Kindle $(date)" >> info.log
+		return 1
+	fi
 	echo "--- the Amazon UI isn't coming back: restarting the Kindle $(date)" >> info.log
-	[ -d "${AMAZON_ONCE%/*}" ] && : > "$AMAZON_ONCE"
 	sync
 	reboot
 }

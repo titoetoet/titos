@@ -1079,6 +1079,24 @@ expect "custom-mode off says done, no Amazon UI: Titos' copy brings it back, no 
 custom-mode off
 kit-custom-mode off"
 
+# The mark that keeps Titos from being opened at the boot after can't be written (here: a folder
+# in its place; on a Kindle, /var/local full or read-only): no restart, or it would end in Titos
+# again, and again. Said in the log.
+setup
+kit
+mkdir "$WORK/t/.amazon-ui-once"
+for f in custom-mode kit-custom-mode ; do step $f.1 <<- 'EOF'
+	echo stop/waiting > "$WORK/gui"
+	exit 1
+EOF
+done
+run
+grep -c "can't be written: not restarting" "$WORK/t/info.log" >> "$WORK/got"
+expect "custom-mode off fails, the mark can't be written: no restart, said in the log" "titos
+custom-mode off
+kit-custom-mode off
+1"
+
 # `off` says it isn't done (a service didn't start again) but the Amazon UI is up: no restart.
 setup
 step custom-mode.1 <<- 'EOF'
@@ -1217,6 +1235,25 @@ demo
 custom-mode off
 kit-custom-mode off
 reboot"
+
+# ...and the mark can't be written: no restart.
+setup
+kit
+launcher
+mkdir "$WORK/t/.amazon-ui-once"
+echo start/running > "$WORK/gui"
+for f in custom-mode.2 kit-custom-mode.1 ; do step $f <<- 'EOF'
+	echo stop/waiting > "$WORK/gui"
+	exit 1
+EOF
+done
+run_launcher
+grep -c "can't be written: not restarting" "$WORK/app/info.log" >> "$WORK/got"
+expect "launcher: custom-mode off fails, the mark can't be written: no restart" "custom-mode on
+demo
+custom-mode off
+kit-custom-mode off
+1"
 
 # --- Opening at startup asked for from the drive (TITOS_AUTOSTART_ON / _OFF at the top of /mnt/us):
 # the way to turn it on on the Paperwhite 12, where the installer leaves it off.

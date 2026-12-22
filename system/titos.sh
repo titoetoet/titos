@@ -91,8 +91,16 @@ custom_mode_off() {
 	fi
 	# Not all its services are back, but the Amazon UI is: nothing a restart would do better.
 	amazon_ui_up && return 0
+	# The restart only with the mark written: without it the boot ends in Titos again (opened at
+	# startup), from where the way back fails again, and so on. Not written (/var/local full or
+	# read-only): no restart, said in the log; holding the power button is then the way out.
+	# (`echo`, not `:`: a redirection that fails on a special builtin ends the whole script, in
+	# BusyBox ash as in bash's sh.)
+	if ! { echo asked > "$AMAZON_ONCE" ; } 2> /dev/null || [ ! -f "$AMAZON_ONCE" ] ; then
+		echo "--- the Amazon UI isn't coming back, and $AMAZON_ONCE can't be written: not restarting the Kindle $(date)" >> info.log
+		return 1
+	fi
 	echo "--- the Amazon UI isn't coming back: restarting the Kindle $(date)" >> info.log
-	: > "$AMAZON_ONCE"
 	sync
 	reboot
 }
@@ -150,7 +158,8 @@ trap 'rm -rf "$LOCK"' EXIT
 # (;kpm launch, KUAL, a deploy, an update's restart) left none, and the Amazon UI chosen from
 # its menu came back to Titos 20 s later, at framework_ready (2026-12-15). /var/tmp is tmpfs:
 # gone at the next boot.
-: > /var/tmp/titos-autostarted 2> /dev/null
+# (`echo`, not `:`: were /var/tmp not writable, `: >` would end this script here.)
+{ echo > /var/tmp/titos-autostarted ; } 2> /dev/null
 
 if [ -e "$ESCAPE" ] ; then
 	echo "$ESCAPE exists: not starting Titos."
