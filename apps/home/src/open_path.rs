@@ -16,8 +16,16 @@ pub fn requested() -> Option<PathBuf> {
 
 /// The library's entry for `path` when it's in the library (its reading state, its title),
 /// otherwise a bare entry: the Reader opens absolute paths too.
-pub fn info_for(path: &Path, context: &Context) -> Option<Info> {
+///
+/// The library's own entry whenever the book is one of its books, even under a path the
+/// database doesn't have yet (renamed or moved by File Manager, new, back from its trash:
+/// `Library::entry_for_file`), so that the reader opens with the book's reading state and
+/// saves under it. A bare entry made the reader start blank and save over that state.
+pub fn info_for(path: &Path, context: &mut Context) -> Option<Info> {
     let md = fs::metadata(path).ok().filter(|md| md.is_file())?;
+    if let Some(info) = context.library.entry_for_file(path, &context.settings.import) {
+        return Some(info);
+    }
     let home = &context.library.home;
     if let Ok(relat) = path.strip_prefix(home) {
         let dir = path.parent().unwrap_or(home);
@@ -39,7 +47,7 @@ pub fn info_for(path: &Path, context: &Context) -> Option<Info> {
 /// The book to open at start, when one was asked for: its entry, or what to say when it
 /// can't be found. Read before Home is made: under a book, Home draws nothing
 /// (`Home::behind_book`).
-pub fn take_requested(context: &Context) -> Option<Result<Info, String>> {
+pub fn take_requested(context: &mut Context) -> Option<Result<Info, String>> {
     let path = requested()?;
     println!("Opening {} (hand-off).", path.display());
     Some(info_for(&path, context).ok_or_else(|| format!("Can't open {}.", path.display())))

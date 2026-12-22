@@ -121,7 +121,7 @@ fn main() -> Result<(), Error> {
     let mut rq = RenderQueue::new();
     // `TITOS_HANDOFF=<file>` (a hand-off for Titos) or `--open <book>`: as on the Kindle
     // (`app.rs`), read before Home is made, which draws nothing under the book.
-    let requested = open_path::take_requested(&context);
+    let requested = open_path::take_requested(&mut context);
     let mut home_unbuilt = matches!(requested, Some(Ok(_)));
     let mut view: Box<dyn View> = Box::new(if home_unbuilt {
         Home::behind_book(context.fb.rect(), &tx, &mut context)?
@@ -314,6 +314,7 @@ fn main() -> Result<(), Error> {
                         }
                     }
                     let failure = home::library::cant_open_message(&context.library.home, &info);
+                    context.library.note_open(&info.file.path, info.reader.is_some());
                     let inverted = context.fb.inverted();
                     context.fb.set_inverted(context.settings.inverted);
                     if let Some(r) = Reader::new(context.fb.rect(), *info, &tx, &mut context) {

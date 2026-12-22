@@ -45,6 +45,9 @@ pub struct Library {
     edits: u64,
     /// The fingerprints the last import replaced (a book whose file changed): old, new.
     refingerprinted: Vec<(Fp, Fp)>,
+    /// The readers opened without a reading state (`note_open`), by the path they save
+    /// under: what they have isn't saved over a state the book turns out to have.
+    blank_opens: FxHashSet<PathBuf>,
 }
 
 /// An import to run off the UI thread (`Library::import_job`): walking the folders takes a
@@ -200,6 +203,7 @@ impl Library {
             db_set_aside,
             edits: 0,
             refingerprinted: Vec::new(),
+            blank_opens: FxHashSet::default(),
         })
     }
 
@@ -335,6 +339,7 @@ impl Library {
                 db_set_aside: false,
                 edits: self.edits,
                 refingerprinted: Vec::new(),
+                blank_opens: FxHashSet::default(),
             },
         })
     }
@@ -474,49 +479,7 @@ impl Library {
                     }
                 // We found a new file: add it to the db.
                 } else {
-                    let kind = file_kind(path).unwrap_or_default();
-                    if !settings.allowed_kinds.contains(&kind) {
-                        continue;
-                    }
-                    println!("Add new entry: {}, {}.", fp, relat.display());
-                    let size = md.len();
-                    let file = FileInfo {
-                        path: relat.to_path_buf(),
-                        kind,
-                        size,
-                    };
-                    let mut info = Info {
-                        file,
-                        .. Default::default()
-                    };
-                    if settings.metadata_kinds.contains(&info.file.kind) {
-                        extract_metadata_from_document(&self.home, &mut info);
-                    }
-                    // A book that was here before: its reading state, set aside, is back.
-                    let orphan = self.home.join(READING_STATES_DIRNAME).join(ORPHANS_DIRNAME)
-                                     .join(format!("{}.json", fp));
-                    if orphan.exists() {
-                        match load_json::<ReaderInfo, _>(&orphan) {
-                            Ok(reader_info) if fs::rename(&orphan, self.reading_state_path(fp)).is_ok() => {
-                                println!("Reading state back for {}.", relat.display());
-                                info.reader = Some(reader_info);
-                            },
-                            Ok(_) => eprintln!("Can't bring back the reading state {}.", orphan.display()),
-                            Err(e) => eprintln!("Can't load reading state: {:#}.", e),
-                        }
-                    }
-                    // A book the database didn't have, with a reading state all the same (the
-                    // database was set aside and is being filled again): its position, its
-                    // highlights and its notes are its own, not to be saved over as a new book's.
-                    if info.reader.is_none() {
-                        let state = self.reading_state_path(fp);
-                        if state.exists() {
-                            match load_json::<ReaderInfo, _>(&state) {
-                                Ok(reader_info) => info.reader = Some(reader_info),
-                                Err(e) => eprintln!("Can't load reading state: {:#}.", e),
-                            }
-                        }
-                    }
+                    let Some(info) = self.new_entry(path, relat, &md, fp, settings) else { continue };
                     self.db.insert(fp, info);
                     self.paths.insert(relat.to_path_buf(), fp);
                 }
@@ -585,6 +548,117 @@ impl Library {
             self.edits += 1;
         }
         self.has_db_changed |= was_changed;
+    }
+
+    /// The entry of a file the database doesn't have (`relat`: its path in the library), with
+    /// the reading state there is for it. `None` for a kind of file that isn't imported.
+    fn new_entry(&self, path: &Path, relat: &Path, md: &std::fs::Metadata, fp: Fp, settings: &ImportSettings) -> Option<Info> {
+        let kind = file_kind(path).unwrap_or_default();
+        if !settings.allowed_kinds.contains(&kind) {
+            return None;
+        }
+        println!("Add new entry: {}, {}.", fp, relat.display());
+        let size = md.len();
+        let file = FileInfo {
+            path: relat.to_path_buf(),
+            kind,
+            size,
+        };
+        let mut info = Info {
+            file,
+            .. Default::default()
+        };
+        if settings.metadata_kinds.contains(&info.file.kind) {
+            extract_metadata_from_document(&self.home, &mut info);
+        }
+        // A book that was here before: its reading state, set aside, is back.
+        let orphan = self.home.join(READING_STATES_DIRNAME).join(ORPHANS_DIRNAME)
+                         .join(format!("{}.json", fp));
+        if orphan.exists() {
+            match load_json::<ReaderInfo, _>(&orphan) {
+                Ok(reader_info) if fs::rename(&orphan, self.reading_state_path(fp)).is_ok() => {
+                    println!("Reading state back for {}.", relat.display());
+                    info.reader = Some(reader_info);
+                },
+                Ok(_) => eprintln!("Can't bring back the reading state {}.", orphan.display()),
+                Err(e) => eprintln!("Can't load reading state: {:#}.", e),
+            }
+        }
+        // A book the database didn't have, with a reading state all the same (the
+        // database was set aside and is being filled again): its position, its
+        // highlights and its notes are its own, not to be saved over as a new book's.
+        if info.reader.is_none() {
+            info.reader = self.saved_reader_info(fp);
+        }
+        Some(info)
+    }
+
+    /// The reading state on disk for `fp`, if there's one that can be read.
+    fn saved_reader_info(&self, fp: Fp) -> Option<ReaderInfo> {
+        let state = self.reading_state_path(fp);
+        if !state.exists() {
+            return None;
+        }
+        load_json::<ReaderInfo, _>(&state).map_err(|e| eprintln!("Can't load reading state: {:#}.", e)).ok()
+    }
+
+    /// The library's entry for the book at `path` (absolute), opened from outside the
+    /// library's lists: File Manager's hand-off, `--open`. The import may not have seen the
+    /// file as it is (Titos opens the book before it runs): a book that was renamed or moved
+    /// is known by its fingerprint and keeps its entry and its reading state, under its new
+    /// path; one that's new to the library (or back from a trash, with the reading state that
+    /// was set aside) gets its entry now. Never a bare entry for a book the library has: a
+    /// reader opened with it starts blank, and what it saves lands, by fingerprint, on the
+    /// highlights, the notes and the position the book had.
+    ///
+    /// `None` for what the library doesn't keep: a file outside its folder or in a hidden one
+    /// (a trash), a kind that isn't imported, a library read from the folders.
+    pub fn entry_for_file(&mut self, path: &Path, settings: &ImportSettings) -> Option<Info> {
+        if self.mode != LibraryMode::Database {
+            return None;
+        }
+        let relat = path.strip_prefix(&self.home).ok()?.to_path_buf();
+        if relat.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.')) {
+            return None;
+        }
+        if let Some(info) = self.paths.get(&relat).and_then(|fp| self.db.get(fp)) {
+            return Some(info.clone());
+        }
+        let md = path.metadata().ok().filter(|md| md.is_file())?;
+        let fp = md.fingerprint(self.fat32_epoch).ok()?;
+        let known = if self.db.contains_key(&fp) { Some(fp) } else { self.drifted(&md, fp) };
+        if let Some(known) = known {
+            let old = self.db[&known].file.path.clone();
+            // Still where the database has it: `path` is a copy, the book is that entry.
+            if !self.home.join(&old).exists() {
+                println!("Update path for {}: {} → {}.", known, old.display(), relat.display());
+                self.paths.remove(&old);
+                self.paths.insert(relat.clone(), known);
+                self.db[&known].file.path = relat;
+                self.has_db_changed = true;
+                self.edits += 1;
+            }
+            if self.db[&known].reader.is_none() {
+                self.db[&known].reader = self.saved_reader_info(known);
+            }
+            return self.db.get(&known).cloned();
+        }
+        let info = self.new_entry(path, &relat, &md, fp, settings)?;
+        self.db.insert(fp, info.clone());
+        self.paths.insert(relat, fp);
+        self.has_db_changed = true;
+        self.edits += 1;
+        Some(info)
+    }
+
+    /// A reader is being opened on the book at `path` (as it saves it: `Info::file.path`),
+    /// with the reading state the book had, or without one.
+    pub fn note_open<P: AsRef<Path>>(&mut self, path: P, with_state: bool) {
+        if with_state {
+            self.blank_opens.remove(path.as_ref());
+        } else {
+            self.blank_opens.insert(path.as_ref().to_path_buf());
+        }
     }
 
     /// The fingerprint the database has for a file whose own is `fp`, when it's one second
@@ -984,6 +1058,36 @@ impl Library {
                 }
             },
         };
+        // A reader that was opened without a reading state (a book that looked new: opened
+        // by its path alone, or before the import found its state) and a book that has one:
+        // the blank reader's isn't saved over it. Opened again, the book has its state.
+        if self.blank_opens.contains(path.as_ref()) {
+            let known = match self.mode {
+                LibraryMode::Database => self.db.get(&fp).map(|info| info.reader.is_some()),
+                LibraryMode::Filesystem => Some(self.reading_states.contains_key(&fp)),
+            };
+            if known == Some(false) && !self.modified_reading_states.contains(&fp) {
+                // Not in memory, on disk all the same (an import that was cut short).
+                if let Some(saved) = self.saved_reader_info(fp) {
+                    match self.mode {
+                        LibraryMode::Database => self.db[&fp].reader = Some(saved),
+                        LibraryMode::Filesystem => { self.reading_states.insert(fp, saved); },
+                    }
+                    eprintln!("Not saving a new reading state over the one {} has.", path.as_ref().display());
+                    return;
+                }
+            }
+            match known {
+                Some(true) => {
+                    eprintln!("Not saving a new reading state over the one {} has.", path.as_ref().display());
+                    return;
+                },
+                // The book's first reading state: this reader's, from now on.
+                Some(false) => { self.blank_opens.remove(path.as_ref()); },
+                // Not a book of the library (yet): nothing is kept for it.
+                None => (),
+            }
+        }
         self.modified_reading_states.insert(fp);
         match self.mode {
             LibraryMode::Database => {
@@ -1304,6 +1408,121 @@ mod tests {
         let (found, dirs) = library.list_ref(&home, None, false);
         assert_eq!((found.len(), dirs.len()), (1, 1));
         assert!(matches!(found[0], Cow::Owned(_)));
+        fs::remove_dir_all(&home).ok();
+    }
+
+    fn marked(page: usize) -> ReaderInfo {
+        let mut reader = ReaderInfo { current_page: page, pages_count: 900, ..Default::default() };
+        reader.bookmarks.insert(page);
+        reader
+    }
+
+    fn fresh_home(name: &str) -> std::path::PathBuf {
+        let home = std::env::temp_dir().join(format!("titos-library-{}-{}", name, std::process::id()));
+        fs::remove_dir_all(&home).ok();
+        fs::create_dir_all(&home).unwrap();
+        home
+    }
+
+    #[test]
+    fn a_renamed_book_opened_by_its_path_keeps_its_reading_state() {
+        let home = fresh_home("handed-renamed");
+        fs::write(home.join("a.epub"), "AAAA").unwrap();
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        library.import(&import_settings());
+        library.sync_reader_info("a.epub", &marked(42));
+        library.flush();
+
+        // Renamed and moved by File Manager (the same file: same size, same time), then
+        // opened from there: Titos starts with the database as it was.
+        fs::create_dir_all(home.join("sf")).unwrap();
+        fs::rename(home.join("a.epub"), home.join("sf").join("b.epub")).unwrap();
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        let info = library.entry_for_file(&home.join("sf").join("b.epub"), &import_settings()).unwrap();
+        assert_eq!(info.file.path, Path::new("sf/b.epub"));
+        assert!(info.reader.as_ref().is_some_and(|r| r.current_page == 42 && r.bookmarks.contains(&42)));
+        assert_eq!(library.db.len(), 1);
+        assert!(library.paths.contains_key(Path::new("sf/b.epub")) && !library.paths.contains_key(Path::new("a.epub")));
+        // The reader opened with it saves under the path it was given.
+        library.note_open(&info.file.path, info.reader.is_some());
+        let mut reader = info.reader.unwrap();
+        reader.current_page = 50;
+        library.sync_reader_info(&info.file.path, &reader);
+        library.flush();
+        let again = Library::new(&home, LibraryMode::Database).unwrap();
+        assert_eq!(again.db[0].file.path, Path::new("sf/b.epub"));
+        assert!(again.db[0].reader.as_ref().is_some_and(|r| r.current_page == 50 && r.bookmarks.contains(&42)));
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn a_blank_reader_never_saves_over_a_reading_state() {
+        let home = fresh_home("blank-reader");
+        fs::write(home.join("a.epub"), "AAAA").unwrap();
+        fs::write(home.join("new.epub"), "NNNNNN").unwrap();
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        library.import(&import_settings());
+        library.sync_reader_info("a.epub", &marked(42));
+        library.flush();
+
+        // Opened by a path the library doesn't know it under (a bare entry), without its
+        // state: what that reader has lands on the book by its fingerprint.
+        fs::rename(home.join("a.epub"), home.join("b.epub")).unwrap();
+        let handed = home.join("b.epub");
+        library.note_open(&handed, false);
+        library.sync_reader_info(&handed, &ReaderInfo::default());
+        library.flush();
+        let again = Library::new(&home, LibraryMode::Database).unwrap();
+        let state = again.db.values().find_map(|i| i.reader.as_ref()).unwrap();
+        assert!(state.current_page == 42 && state.bookmarks.contains(&42));
+
+        // A new book's first reading state is its reader's, and the ones after it.
+        library.note_open("new.epub", false);
+        library.sync_reader_info("new.epub", &marked(3));
+        library.sync_reader_info("new.epub", &marked(4));
+        assert!(library.db.values().any(|i| i.reader.as_ref().is_some_and(|r| r.current_page == 4)));
+
+        // In memory without its state, which is on disk: not saved over either.
+        let fp = library.paths[Path::new("new.epub")];
+        library.flush();
+        library.db[&fp].reader = None;
+        library.note_open("new.epub", false);
+        library.sync_reader_info("new.epub", &ReaderInfo::default());
+        library.flush();
+        let again = Library::new(&home, LibraryMode::Database).unwrap();
+        assert!(again.db[&fp].reader.as_ref().is_some_and(|r| r.current_page == 4));
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn a_book_opened_by_its_path_is_the_librarys() {
+        let home = fresh_home("handed-new");
+        let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+        // Back from a trash: its reading state was set aside when it left.
+        fs::write(home.join("a.epub"), "AAAA").unwrap();
+        library.import(&import_settings());
+        library.sync_reader_info("a.epub", &marked(42));
+        library.flush();
+        fs::create_dir_all(home.join(".trash")).unwrap();
+        fs::rename(home.join("a.epub"), home.join(".trash").join("a.epub")).unwrap();
+        library.import(&import_settings());
+        library.flush();
+        assert!(library.db.is_empty());
+        // In the trash: not a book of the library.
+        assert!(library.entry_for_file(&home.join(".trash").join("a.epub"), &import_settings()).is_none());
+        fs::rename(home.join(".trash").join("a.epub"), home.join("back.epub")).unwrap();
+        let info = library.entry_for_file(&home.join("back.epub"), &import_settings()).unwrap();
+        assert_eq!(info.file.path, Path::new("back.epub"));
+        assert!(info.reader.as_ref().is_some_and(|r| r.bookmarks.contains(&42)));
+        // New to the library: an entry of its own, by its path in the library.
+        fs::write(home.join("new.epub"), "NNNNNN").unwrap();
+        let info = library.entry_for_file(&home.join("new.epub"), &import_settings()).unwrap();
+        assert!(info.file.path == Path::new("new.epub") && info.reader.is_none());
+        assert_eq!(library.db.len(), 2);
+        // Not the library's: outside its folder, or a kind it doesn't import.
+        fs::write(home.join("notes.txt"), "not a book at all").unwrap();
+        assert!(library.entry_for_file(&home.join("notes.txt"), &import_settings()).is_none());
+        assert!(library.entry_for_file(Path::new("/nonexistent/x.epub"), &import_settings()).is_none());
         fs::remove_dir_all(&home).ok();
     }
 

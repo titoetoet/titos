@@ -376,7 +376,7 @@ pub fn run() -> Result<(), Error> {
     // hand-off is read first: Home used to draw its whole screen, and lay out the book of its
     // "continue reading" card, before the book that was asked for. `home_unbuilt`: Home has
     // no screen yet (`Home::behind_book`).
-    let requested = crate::open_path::take_requested(&context);
+    let requested = crate::open_path::take_requested(&mut context);
     let mut home_unbuilt = matches!(requested, Some(Ok(_)));
     let mut view: Box<dyn View> = Box::new(if home_unbuilt {
         Home::behind_book(context.fb.rect(), &tx, &mut context)?
@@ -781,6 +781,8 @@ pub fn run() -> Result<(), Error> {
                 // (the reading session starts once it's open, never for a book that isn't).
                 let failure = home::library::cant_open_message(&context.library.home, &info);
                 let before = info.reader.as_ref().map(home::library::progress_stub);
+                // A reader given no reading state never saves over one the book has.
+                context.library.note_open(&path, info.reader.is_some());
                 // Its pages are laid out (pictures kept as they are) for the screen as it'll be.
                 let inverted = context.fb.inverted();
                 context.fb.set_inverted(context.settings.inverted);
