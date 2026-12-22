@@ -59,6 +59,8 @@ struct Fake {
     screensaver: u32,
     usb_ssh: bool,
     autostart: bool,
+    // powerd and wifid say no to every change.
+    refuses: bool,
     bt: bool,
     // Address, name.
     bt_paired: Vec<(String, String)>,
@@ -78,7 +80,13 @@ static FAKE_DEVICE: LazyLock<Mutex<Fake>> = LazyLock::new(|| Mutex::new(Fake {
     screensaver: 600,
     usb_ssh: true,
     autostart: false,
+    refuses: false,
 }));
+
+/// The emulator's powerd and wifid refuse changes (tests).
+pub fn set_fake_refuses(refuses: bool) {
+    fake_device().refuses = refuses;
+}
 
 fn fake_device() -> std::sync::MutexGuard<'static, Fake> {
     FAKE_DEVICE.lock().unwrap_or_else(|e| e.into_inner())
@@ -231,12 +239,16 @@ pub fn set_warmth(level: u32) {
     }
 }
 
-pub fn set_auto_brightness(on: bool) {
+/// False when powerd refused.
+pub fn set_auto_brightness(on: bool) -> bool {
     if fake() {
-        fake_device().auto = on;
-        return;
+        let mut f = fake_device();
+        if !f.refuses {
+            f.auto = on;
+        }
+        return !f.refuses;
     }
-    set_int(POWERD, "flAuto", on as i64);
+    set_int(POWERD, "flAuto", on as i64)
 }
 
 // ---------------------------------------------------------------- Power
@@ -249,12 +261,16 @@ pub fn screensaver_timeout() -> u32 {
     get_int(POWERD, "screenSaverTimeout").map_or(600, |v| v.max(0) as u32)
 }
 
-pub fn set_screensaver_timeout(seconds: u32) {
+/// False when powerd refused.
+pub fn set_screensaver_timeout(seconds: u32) -> bool {
     if fake() {
-        fake_device().screensaver = seconds;
-        return;
+        let mut f = fake_device();
+        if !f.refuses {
+            f.screensaver = seconds;
+        }
+        return !f.refuses;
     }
-    set_int(POWERD, "screenSaverTimeout", seconds as i64);
+    set_int(POWERD, "screenSaverTimeout", seconds as i64)
 }
 
 /// Like a press of the power button: powerd shows its screen saver and suspends.
@@ -443,14 +459,17 @@ pub fn wifi_status() -> WifiStatus {
     WifiStatus { enabled, state, essid, signal }
 }
 
-pub fn set_wifi(on: bool) {
+/// False when wifid refused.
+pub fn set_wifi(on: bool) -> bool {
     if fake() {
         let mut f = fake_device();
-        f.wifi = on;
-        f.connected = on.then(|| "TitosX_5G".to_string());
-        return;
+        if !f.refuses {
+            f.wifi = on;
+            f.connected = on.then(|| "TitosX_5G".to_string());
+        }
+        return !f.refuses;
     }
-    set_int(WIFID, "enable", on as i64);
+    set_int(WIFID, "enable", on as i64)
 }
 
 /// Asks wifid for a new scan (its results come a few seconds later).

@@ -898,10 +898,13 @@ impl SettingsApp {
         }
     }
 
-    /// Turns Wi-Fi on or off.
+    /// Turns Wi-Fi on or off. When wifid refuses, the switch stays as it was.
     fn toggle_wifi(&mut self, hub: &Hub) {
         let on = !self.data.wifi.enabled;
-        sys::set_wifi(on);
+        if !sys::set_wifi(on) {
+            hub.send(Event::Notify(format!("Couldn't turn Wi-Fi {}.", if on { "on" } else { "off" }))).ok();
+            return;
+        }
         self.data.changes += 1;
         // Titos applies `wifi` from its settings when it starts again.
         self.conf.set_wifi(on);
@@ -914,15 +917,21 @@ impl SettingsApp {
         self.watch_wifi(hub, 20, None, Some(on));
     }
 
-    fn set_sleep(&mut self, secs: u32) {
-        sys::set_screensaver_timeout(secs);
-        self.data.changes += 1;
-        self.data.sleep_secs = secs;
+    fn set_sleep(&mut self, secs: u32, hub: &Hub) {
+        if sys::set_screensaver_timeout(secs) {
+            self.data.changes += 1;
+            self.data.sleep_secs = secs;
+        } else {
+            hub.send(Event::Notify("Couldn't change when the Kindle sleeps.".to_string())).ok();
+        }
     }
 
     fn toggle_auto_brightness(&mut self, hub: &Hub) {
         let on = !self.data.light.auto;
-        sys::set_auto_brightness(on);
+        if !sys::set_auto_brightness(on) {
+            hub.send(Event::Notify("Couldn't change auto brightness.".to_string())).ok();
+            return;
+        }
         self.data.changes += 1;
         self.data.light.auto = on;
         if on {
@@ -1759,7 +1768,7 @@ impl SettingsApp {
                 self.refresh_body(rq);
             },
             Action::SetSleep(secs) => {
-                self.set_sleep(secs);
+                self.set_sleep(secs, hub);
                 self.refresh_body(rq);
             },
             Action::SetWifiIdle(min) => {
@@ -2846,6 +2855,7 @@ mod tests {
     fn app() -> (SettingsApp, Hub, std::sync::mpsc::Receiver<Event>, std::sync::MutexGuard<'static, ()>) {
         let device = DEVICE.lock().unwrap_or_else(|e| e.into_inner());
         sys::set_fake(true);
+        sys::set_fake_refuses(false);
         let dir = std::env::temp_dir().join(format!("settings-app-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let conf = TitosConf::load(&dir.join("titos.toml"));
@@ -2853,10 +2863,30 @@ mod tests {
         (SettingsApp::new(rect![0, 0, 1264, 1680], conf), hub, events, device)
     }
 
+    fn notices(events: &std::sync::mpsc::Receiver<Event>) -> Vec<String> {
+        events.try_iter().filter_map(|e| if let Event::Notify(m) = e { Some(m) } else { None }).collect()
+    }
+
     /// Waits for the next job and takes it in.
     fn finish(app: &mut SettingsApp, hub: &Hub, events: &std::sync::mpsc::Receiver<Event>) -> bool {
         while !matches!(events.recv_timeout(Duration::from_secs(10)).unwrap(), Event::Reseed) {}
         app.finish_jobs(hub)
+    }
+
+    #[test]
+    fn a_refused_change_leaves_what_was_shown() {
+        let (mut app, hub, events, _device) = app();
+        app.data.wifi = sys::wifi_status();
+        app.data.sleep_secs = sys::screensaver_timeout();
+        app.data.light = sys::light();
+        let (wifi, sleep, light) = (app.data.wifi.clone(), app.data.sleep_secs, app.data.light);
+        sys::set_fake_refuses(true);
+        app.toggle_wifi(&hub);
+        app.set_sleep(sleep + 60, &hub);
+        app.toggle_auto_brightness(&hub);
+        sys::set_fake_refuses(false);
+        assert_eq!((app.data.wifi.clone(), app.data.sleep_secs, app.data.light), (wifi, sleep, light));
+        assert_eq!(notices(&events).len(), 3);
     }
 
     #[test]
@@ -2875,7 +2905,7 @@ mod tests {
         assert!(!finish(&mut app, &hub, &events));
         // A reading from before a change is dropped, and read again.
         app.probe(&hub, &[Probe::SleepTimeout]);
-        app.set_sleep(1234);
+        app.set_sleep(1234, &hub);
         app.data.sleep_secs = 0;
         finish(&mut app, &hub, &events);
         assert_eq!(app.data.sleep_secs, 0);
