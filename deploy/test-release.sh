@@ -216,10 +216,13 @@ expect "… Titos and the app in it, not the Kindle's settings" 0 "titos/apps/no
 	tar -tzf "$1" | tee "$1.list"; grep -qx notes/notes "$1.list" && ! grep -q titos.toml "$1.list"; s=$?; rm "$1.list"; exit $s' - "$O/$A.tar.gz"
 expect "sign without a key: refused" 1 "TITOS_SIGN_KEY" deploy/titos-sign.sh
 expect "sign with a key Titos doesn't know: refused" 1 "its signature isn't one for" env TITOS_SIGN_KEY="$WORK/other.key" deploy/titos-sign.sh
-expect "… no manifest" 1 "" test -e "$O/latest.json"
-rm -f "$O/$A.tar.gz.minisig"
+expect "… no manifest, no signature left" 1 "" sh -c 'ls "$1" | grep -e latest.json -e minisig' - "$O"
+# One from before this check was there, or copied in by hand.
+minisign -S -s "$WORK/other.key" -m "$O/$A.tar.gz" -t "titos oasis3 1700 0.1.0" > /dev/null
+cp "$O/$A.tar.gz.minisig" "$WORK/bad.minisig"
 export TITOS_SIGN_KEY=$WORK/test.key
-expect "sign" 0 "Signed Titos 0.1.0 build 1700" deploy/titos-sign.sh
+expect "sign, over a signature of another key" 0 "Signed Titos 0.1.0 build 1700" deploy/titos-sign.sh
+expect "… replaced" 1 "" cmp "$WORK/bad.minisig" "$O/$A.tar.gz.minisig"
 expect "… the signature says platform, build, version" 0 "titos oasis3 1700 0.1.0" minisign -V -Q -p "$WORK/test.pub" -m "$O/$A.tar.gz"
 expect "… the manifest" 0 "['build', 'min_build', 'notes', 'packages', 'version'] 1700 ['oasis3'] $A.tar.gz $A.tar.gz.minisig" \
 	json "$O/latest.json" '" ".join(map(str, [sorted(m), m["build"], list(m["packages"]), m["packages"]["oasis3"]["url"], m["packages"]["oasis3"]["minisig"]]))'

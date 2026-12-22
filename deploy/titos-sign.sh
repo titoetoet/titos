@@ -65,12 +65,22 @@ for PLATFORM in "$@"; do
 	# The trusted comment is signed too: the Kindle installs only this platform, and only a build
 	# newer than its own (no going back to an older release signed with the same key).
 	COMMENT="titos $PLATFORM $BUILD $VERSION"
-	# Signed already: the other platform's package, released before this one.
-	[ -f "$OUT/$NAME.minisig" ] ||
-		minisign -S -s "$TITOS_SIGN_KEY" -m "$OUT/$NAME" -t "$COMMENT" -c "Titos $VERSION build $BUILD ($GIT)"
+	SIG=$OUT/$NAME.minisig
 	# As the Kindle will: signed with another key than the one inside Titos, no Kindle takes it.
-	[ "$(minisign -V -Q -p "$PUB" -m "$OUT/$NAME")" = "$COMMENT" ] ||
-		{ echo "$NAME: its signature isn't one for $PUB." >&2; exit 1; }
+	good() { [ "$(minisign -V -Q -p "$PUB" -m "$OUT/$NAME" -x "$1" 2> /dev/null)" = "$COMMENT" ]; }
+	# Signed already, the other platform's package, released before this one: kept if it's good.
+	# One left by a run that went wrong would otherwise be in the way until removed by hand.
+	if [ -f "$SIG" ] && ! good "$SIG"; then
+		echo "$NAME: the signature that was there isn't one for $PUB: signing again." >&2
+		rm -f "$SIG"
+	fi
+	if ! [ -f "$SIG" ]; then
+		# Under another name until it's checked: titos-publish.sh takes any .minisig there is.
+		rm -f "$SIG.new"
+		minisign -S -s "$TITOS_SIGN_KEY" -m "$OUT/$NAME" -x "$SIG.new" -t "$COMMENT" -c "Titos $VERSION build $BUILD ($GIT)"
+		good "$SIG.new" || { rm -f "$SIG.new"; echo "$NAME: its signature isn't one for $PUB." >&2; exit 1; }
+		mv "$SIG.new" "$SIG"
+	fi
 done
 
 python3 -I - "$OUT" "$MANIFEST" "$VERSION" "$BUILD" "$TITOS_RELEASE_NOTES" "$@" <<'EOF'
