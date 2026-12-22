@@ -207,7 +207,7 @@ pub fn dispatch<A: App>(app: &mut A, evt: &Event, hub: &Hub, bus: &mut Bus,
                     app.children_mut().push(Box::new(notif) as Box<dyn View>);
                 }
             }
-            if !quick_panel::open_in(app, evt, rq, context) {
+            if !quick_panel::open_in(app, evt, hub, rq, context) {
                 handle_event(app, evt, hub, bus, rq, context);
             }
         },
