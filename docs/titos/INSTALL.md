@@ -53,7 +53,7 @@ Gói KPM (`system/install/kpm/`):
 |---|---|---|
 | `install.sh` | `;kpm install titos`, `;kpm upgrade` | chép `Titos.sh` vào Library, chạy installer. Titos đã cài thì chỉ dựng lại phần `/mnt/us` |
 | `launch.sh` | `;kpm launch titos` | mở Titos (chưa cài thì cài) |
-| `uninstall.sh` | `;kpm uninstall titos` | bỏ mục Library, tắt Open at startup. Titos, sách, ghi chú vẫn còn |
+| `uninstall.sh` | `;kpm uninstall titos` | bỏ mục Library, tắt Open at startup. Titos, sách, ghi chú vẫn còn. Có file `TITOS_UNINSTALL` ở gốc ổ Kindle: gỡ hẳn (`installer.sh purge`, §2b) |
 
 Version gói là `1.0.<số commit đã sửa installer>`, nên `;kpm upgrade` mang bản installer mới về.
 Bản Titos mới thì đến qua Software update của Titos (`UPDATE.md`). Gói chỉ có shell, chạy được trên cả
@@ -117,6 +117,34 @@ Settings hiện **chưa có công tắc** "Open at startup" trong giao diện (c
 - Lối thoát vẫn như cũ: có `/mnt/us/DISABLE_LAUNCHER` thì không tự mở. Job của Paperwhite chờ
   `/mnt/us` tới 3 phút; hết 3 phút mà vẫn không đọc được (stale) thì **không mở Titos** (không thấy
   được `DISABLE_LAUNCHER` thì không được coi là không có).
+
+## 2b. Gỡ hẳn Titos (`installer.sh purge`)
+
+Người dùng yêu cầu bằng một file rỗng (hoặc thư mục) tên `TITOS_UNINSTALL` ở gốc ổ Kindle, rồi **bấm
+"Titos" trong Library** (mục của trang cài đặt, `Titos.sh`) hoặc `;kpm uninstall titos`. Không có file
+đó thì `;kpm uninstall titos` vẫn như cũ (chưa biết kpm có gọi `uninstall.sh` lúc `;kpm upgrade` hay
+không, nên gỡ hẳn không bao giờ là mặc định). Qua SSH: `sh /mnt/us/documents/Titos.sh purge`.
+
+Thứ tự, dừng ở bước nào thì chưa có gì bị xoá (trừ bước cuối):
+
+1. Từ chối khi Titos hoặc app của nó đang chạy (`pidof titos`, khoá `/tmp/titos-loop.lock`), hoặc khi
+   UI Amazon không chạy (`initctl status lab126_gui`): gỡ lúc đó thì màn hình không còn gì.
+2. Lưu dữ liệu của người dùng trong `/var/local` vào `/mnt/us/titos-uninstall-<ngày-giờ>.tar.gz` (đường
+   dẫn tính từ `/`, như bản sao lưu của Settings): đúng danh sách `SOURCES` của
+   `apps/settings/src/backup.rs` (test kiểm tra hai danh sách khớp) và mọi `<app>/<app>.prefs`; không
+   có `ai.toml` (khoá API). Kiểm chỗ trống, ghi `.part`, đọc lại (`tar -tzf`: đủ từng mục, đủ số file)
+   rồi mới đổi tên. Chưa có gì tự phục hồi file này (Settings chưa có "Restore").
+3. `autostart.sh purge`. Paperwhite 12 có job upstart: phải cắm sạc hoặc pin ≥ 30 % (mã 3: dừng, giữ
+   file `TITOS_UNINSTALL` để thử lại); `mntroot ro` thất bại: dừng, bảo khởi động lại.
+4. Xoá trên `/mnt/us`: launcher của các app (`Applications/<KPM>/`), `Applications/Titos`, các file của
+   Titos trong `custom/` (thư mục chỉ bị xoá khi rỗng), các mục `Titos*.sh` trong Library. Gói kpm
+   "local" được gỡ bằng `kpm-app.sh remove` (chỉ chạy trên máy thật, **không có trong test**).
+5. Xoá trong `/var/local`: thư mục từng app (tên lấy từ `scripts/app-conf/` và `.prev/.dirs`, chỉ khi
+   có file chương trình `<app>/<app>`), rồi `titos/` (kèm `.prev`).
+
+Không đụng: sách, `.metadata.json`, `.reading-states`, `flashcards/`, các bản `titos-backup-*`,
+`/var/local/usb-ssh` (dropbear và cờ SSH Wi-Fi của Titos), `titos-install.log`. Kết quả ghi vào
+`documents/Titos - uninstall.txt`.
 
 ## 3. Các file
 

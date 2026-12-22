@@ -8,6 +8,10 @@
 #   sh installer.sh run       open Titos; not installed yet: install it (tapping "Titos")
 #   sh installer.sh remove    "Titos" was deleted from the Library: don't open Titos at startup
 #                             any more (Titos itself, the books and notes stay)
+#   sh installer.sh purge     take Titos off the Kindle: its folders in /var/local, what it put on
+#                             /mnt/us, opening at startup; the notes and settings are saved first
+#                             in /mnt/us/titos-uninstall-<date>.tar.gz, the books stay. Also what
+#                             `run` does when a file named TITOS_UNINSTALL is on the drive
 #
 # Never leaves half a Titos: everything is checked (the Kindle, the room, the download's size and
 # sha256, its build) before anything is installed, each folder is installed whole by the
@@ -37,7 +41,16 @@ ERROR_TXT="$US/documents/Titos install - error.txt"
 STARTUP_NAME="Titos - open at startup"
 STARTUP_TXT="$US/documents/$STARTUP_NAME.txt"
 LOCK=$STATE/titos-installer.lock
+# Asked for on the drive: Titos removed (purge) by the next tap on "Titos" in the Library, or by
+# ;kpm uninstall titos. How it went is in the Library.
+UNINSTALL_FLAG=$US/TITOS_UNINSTALL
+UNINSTALL_TXT="$US/documents/Titos - uninstall.txt"
+# titos.sh's loop (its pid): Titos or one of its apps is running.
+LOOP_LOCK=${TITOS_LOOP_LOCK:-/tmp/titos-loop.lock}
 FBINK=$US/libkh/bin/fbink
+# tar and df (the tests' can fail, or say there's no room).
+TAR=${TITOS_TAR:-tar}
+DF=${TITOS_DF:-df}
 # Room kept besides the package (KB), as kindle-install.sh does.
 MARGIN=8192
 
@@ -131,7 +144,7 @@ installed() {
 }
 
 free_kb() {
-	df -kP "$1" 2> /dev/null | awk 'NR == 2 { print $4 }'
+	"$DF" -kP "$1" 2> /dev/null | awk 'NR == 2 { print $4 }'
 }
 
 # A field of the package for $PLATFORM in latest.json (titos-release.sh writes it one field a line).
@@ -345,6 +358,11 @@ install() {
 }
 
 run() {
+	# Asked for on the drive: Titos removed (purge), not opened.
+	if [ -e "$UNINSTALL_FLAG" ]; then
+		purge
+		return
+	fi
 	if installed; then
 		# As system/applications/titos.sh: the Library's launcher returns first.
 		sleep 2
@@ -364,9 +382,227 @@ remove() {
 	return 0
 }
 
+# --- purge: Titos taken off the Kindle.
+#
+# What is the user's in /var/local, saved first: the same as Settings > System > Back up my data
+# saves from there (apps/settings/src/backup.rs, SOURCES; tools/test-installer.sh checks the two
+# lists agree), and every app's <app>/<app>.prefs. Not titos/ai.toml (an API key), as there.
+# SAVED-BEGIN
+SAVED="titos/titos.toml
+titos/reading-stats.json
+titos/vocabulary.json
+titos/power.conf
+titos/adblock.toml
+titos/feeds/feeds.toml
+titos/feeds/items.json
+notes/data
+calendar/data
+audiobooks/library.json
+calculator/history.txt
+sudoku/sudoku.state"
+# SAVED-END
+
+# Stops the purge with a reason: on the screen and in the Library. $3 "keep": the request (the
+# file on the drive) stays for the next try.
+PURGE_HEAD="Titos wasn't removed:"
+purge_stop() {
+	say "$PURGE_HEAD"
+	say "$1"
+	[ -n "$2" ] && say "$2"
+	log "PURGE STOPPED: $1 $2"
+	{
+		echo "$PURGE_HEAD"
+		echo
+		echo "$1"
+		[ -n "$2" ] && echo "$2"
+		echo
+		echo "Details: titos-install.log on the Kindle's drive."
+	} > "$UNINSTALL_TXT.new" 2> /dev/null && mv -f "$UNINSTALL_TXT.new" "$UNINSTALL_TXT"
+	[ -n "$DATA" ] && rm -f "$DATA.part"
+	rm -f "$STATE/titos-purge.list"
+	[ "$3" = keep ] || purge_asked_done
+	rm -rf "$LOCK"
+	exit 1
+}
+
+# The request on the drive, a file or an empty folder: answered.
+purge_asked_done() {
+	[ -e "$UNINSTALL_FLAG" ] || return 0
+	rm -f "$UNINSTALL_FLAG" 2> /dev/null || rmdir "$UNINSTALL_FLAG" 2> /dev/null
+}
+
+# The apps that came with Titos: the names of their folders beside Titos' (scripts/app-conf/ of
+# the installed release, and the folders its last update installed).
+purge_apps() {
+	{
+		for conf in "$TITOS"/scripts/app-conf/*.conf; do
+			[ -f "$conf" ] || continue
+			id=${conf##*/}
+			echo "${id%.conf}"
+		done
+		[ -f "$TITOS/.prev/.dirs" ] && sed 's|.*/||' "$TITOS/.prev/.dirs"
+	} | grep -v -e '[^a-z0-9-]' -e '^titos$' -e '^$' | sort -u
+}
+
+# Everything of Titos' goes: its folder and its apps' in /var/local (with the version an update
+# kept), what it put on /mnt/us (custom/, its launchers, its Library entries), opening at startup
+# (the Paperwhite 12's upstart job too). The user's data from /var/local is saved first in
+# /mnt/us/titos-uninstall-<date>.tar.gz (paths from /, as Settings' backups), read back before
+# anything is removed. The books, their highlights and positions, the flashcards and the backups
+# on /mnt/us are not touched. Nothing is removed unless: Titos isn't running, the Amazon UI is,
+# the data is saved, and opening at startup is off for good (Paperwhite 12: on the charger).
+purge() {
+	take_lock
+	trap 'rm -rf "$LOCK"; exit 1' INT TERM
+	clear_screen
+	say "Removing Titos"
+	log "--- purge"
+	DATA=
+	if ! [ -d "$TITOS" ]; then
+		log "No $TITOS: nothing to remove."
+		say "Titos isn't installed."
+		purge_asked_done
+		rm -rf "$LOCK"
+		return 0
+	fi
+
+	# Not from under a running Titos, nor with the Amazon UI stopped: nothing would be left to show.
+	other=$(cat "$LOOP_LOCK/pid" 2> /dev/null)
+	if pidof titos > /dev/null 2>&1 || { [ -n "$other" ] && grep -q 'titos\.sh' "/proc/$other/cmdline" 2> /dev/null; }; then
+		purge_stop "Titos is running." "Go back to the Amazon UI first (Titos' menu), then try again."
+	fi
+	if command -v initctl > /dev/null 2>&1 && ! initctl status lab126_gui 2> /dev/null | grep -q 'start/'; then
+		purge_stop "The Amazon UI isn't running." "Restart the Kindle, then try again."
+	fi
+
+	# The user's data, in one file on the drive.
+	base=${LOCAL%/var/local}
+	[ "$base/var/local" = "$LOCAL" ] || purge_stop "Titos isn't in /var/local ($LOCAL)."
+	list=""
+	for p in $SAVED; do
+		[ -e "$LOCAL/$p" ] && list="$list var/local/$p"
+	done
+	for f in "$LOCAL"/*/*.prefs; do
+		[ -f "$f" ] || continue
+		d=${f%/*}
+		d=${d##*/}
+		[ "${f##*/}" = "$d.prefs" ] || continue
+		case $d in *[!a-z0-9-]*) continue ;; esac
+		list="$list var/local/$d/$d.prefs"
+	done
+	if [ -n "$list" ]; then
+		say "Saving your notes and settings…"
+		# shellcheck disable=SC2086 # list: paths without spaces
+		need=$(($(cd "${base:-/}" && du -sk $list 2> /dev/null | awk '{ s += $1 } END { print s + 0 }') + MARGIN))
+		have=$(free_kb "$US")
+		[ "${have:-0}" -ge "$need" ] || purge_stop "Not enough room on the Kindle to save your data: $((need / 1024)) MB are needed, $((${have:-0} / 1024)) MB are free." "Remove a few books, then try again."
+		DATA=$US/titos-uninstall-$(date +%Y%m%d-%H%M%S).tar.gz
+		# shellcheck disable=SC2086
+		"$TAR" -C "${base:-/}" -czf "$DATA.part" $list 2>> "$LOG" || purge_stop "Your data couldn't be saved to the Kindle's drive."
+		# Read back: every path asked for, and as many files as there are.
+		"$TAR" -tzf "$DATA.part" > "$STATE/titos-purge.list" 2>> "$LOG" || purge_stop "The file your data was saved in can't be read back."
+		for p in $list; do
+			grep -qFx -e "$p" -e "$p/" "$STATE/titos-purge.list" || purge_stop "The file your data was saved in is missing $p."
+		done
+		# shellcheck disable=SC2086
+		files=$(cd "${base:-/}" && find $list ! -type d | wc -l)
+		saved=$(grep -vc '/$' "$STATE/titos-purge.list")
+		[ "$files" -eq "$saved" ] || purge_stop "The file your data was saved in has $saved files, not $files."
+		rm -f "$STATE/titos-purge.list"
+		mv -f "$DATA.part" "$DATA" || purge_stop "Your data couldn't be saved to the Kindle's drive."
+		sync
+		log "Saved $saved files to $DATA."
+	fi
+
+	# Opening at startup off for good, while autostart.sh is still there. Paperwhite 12: the job
+	# comes off the root file system, on the charger only (exit status 3: asked again later).
+	if [ -f "$TITOS/scripts/autostart.sh" ]; then
+		sh "$TITOS/scripts/autostart.sh" purge >> "$LOG" 2>&1
+		case $? in
+			0) ;;
+			3) purge_stop "The Kindle has to be on its charger (or charged to 30 %) for this." "Plug it in, then try again. Nothing was removed." keep ;;
+			*)
+				[ -e "$TITOS/rootfs-writable" ] && purge_stop "The system partition stayed writable: restart the Kindle now." "Nothing was removed. Try again after the restart."
+				purge_stop "Opening at startup couldn't be turned off." "Nothing was removed." ;;
+		esac
+	fi
+
+	say "Removing…"
+	apps=$(purge_apps)
+	# On /mnt/us: the apps' launchers for the Amazon UI, then Titos' own and what it keeps in custom/.
+	for id in $apps; do
+		kpm=$(sed -n 's/^KPM="\{0,1\}\([A-Za-z0-9 _-]*\)"\{0,1\} *$/\1/p' "$TITOS/scripts/app-conf/$id.conf" 2> /dev/null | head -n 1)
+		[ -n "$kpm" ] || continue
+		# Its local kpm package (system/kpm-app.sh, which knows /mnt/us only).
+		[ "$US" = /mnt/us ] && [ -f "$US/custom/kpm-app.sh" ] && [ -d "$US/kmc/kpm" ] && sh "$US/custom/kpm-app.sh" remove "$id" >> "$LOG" 2>&1
+		rm -f "$US/Applications/$kpm/$id.sh"
+		rmdir "$US/Applications/$kpm" 2> /dev/null
+	done
+	# Not the package ;kpm install titos made: kpm removes that one itself.
+	if [ "$US" = /mnt/us ] && [ -f "$US/custom/kpm-app.sh" ] && [ -d "$US/kmc/kpm" ] && ! [ -f "$US/kmc/kpm/packages/titos/manifest.json" ]; then
+		sh "$US/custom/kpm-app.sh" remove titos >> "$LOG" 2>&1
+	fi
+	rm -f "$US/Applications/Titos/titos.sh"
+	rmdir "$US/Applications/Titos" 2> /dev/null
+	for f in custom-mode.sh kaf-holder.lua progress.sh kpm-app.sh titos-autostart.sh .titos-library-entry; do
+		rm -f "$US/custom/$f"
+	done
+	if [ -d "$US/custom/progress" ]; then
+		rm -f "$US/custom/progress/"*
+		rmdir "$US/custom/progress" 2> /dev/null
+	fi
+	# Only when nothing of anyone else's is in it.
+	rmdir "$US/custom" 2> /dev/null
+	for f in "$US"/documents/Titos*.sh "$US"/documents/*/Titos*.sh; do
+		[ -f "$f" ] && grep -q '^# Name: Titos$' "$f" && rm -f "$f"
+	done
+	rm -f "$ERROR_TXT" "$STARTUP_TXT"
+	rm -rf "$DOWNLOADS"
+
+	# In /var/local: the apps' folders (each known by its program, <app>/<app>), then Titos'.
+	left=""
+	for id in $apps; do
+		[ -d "$LOCAL/$id" ] || continue
+		if [ -f "$LOCAL/$id/$id" ]; then
+			rm -rf "${LOCAL:?}/${id:?}"
+			[ -e "$LOCAL/$id" ] && left="$left $id"
+		else
+			log "$LOCAL/$id isn't an app of Titos' (no $id/$id): left."
+		fi
+	done
+	rm -rf "$STAGE" "${LOCAL:?}/titos"
+	[ -e "$TITOS" ] && left="$left titos"
+	sync
+	if [ -n "$left" ]; then
+		PURGE_HEAD="Titos was only partly removed:"
+		DATA=
+		purge_stop "These folders in $LOCAL couldn't be removed:$left." "Restart the Kindle, then try again."
+	fi
+
+	{
+		echo "Titos was removed from this Kindle."
+		echo
+		if [ -n "$DATA" ]; then
+			echo "Your notes, calendar, reading statistics and settings were saved in ${DATA##*/}, at the top of the Kindle's drive. Copy it to a computer if you want to keep it. Nothing puts it back by itself yet: after installing Titos again, its files go back to the folders named in it."
+		else
+			echo "There were no notes or settings to save."
+		fi
+		echo "The books, their highlights and positions, and the flashcards on the drive were not touched."
+		echo
+		echo "You can delete this page."
+	} > "$UNINSTALL_TXT.new" 2> /dev/null && mv -f "$UNINSTALL_TXT.new" "$UNINSTALL_TXT"
+	purge_asked_done
+	say "Titos was removed."
+	[ -n "$DATA" ] && say "Your data: ${DATA##*/} on the drive."
+	log "Purged."
+	rm -rf "$LOCK"
+	return 0
+}
+
 case $1 in
 	install) install ;;
 	run) run ;;
 	remove) remove ;;
-	*) echo "Usage: $0 install|run|remove" >&2; exit 2 ;;
+	purge) purge ;;
+	*) echo "Usage: $0 install|run|remove|purge" >&2; exit 2 ;;
 esac
