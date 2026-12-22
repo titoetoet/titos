@@ -2476,7 +2476,7 @@ impl Home {
             if !trash_path.is_dir() {
                 fs::create_dir(&trash_path)?;
             }
-            let mut trash = Library::new(trash_path, LibraryMode::Database)?;
+            let mut trash = open_trash(trash_path, &context.settings.import)?;
             context.library.move_to(path, &mut trash)?;
             let (mut files, _) = trash.list(&trash.home, None, false);
             let mut size = files.iter().map(|info| info.file.size).sum::<u64>();
@@ -2501,7 +2501,7 @@ impl Home {
 
     fn empty_trash(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         let trash_path = context.library.home.join(TRASH_DIRNAME);
-        let mut trash = match Library::new(trash_path, LibraryMode::Database) {
+        let mut trash = match open_trash(trash_path, &context.settings.import) {
             Ok(trash) => trash,
             Err(e) => {
                 eprintln!("Can't load trash: {:#}.", e);
@@ -2667,6 +2667,20 @@ fn make_cover(job: &CoverJob) {
 }
 
 /// The files and folders in the trash, its library's own files (hidden) left out.
+/// The trash's library. No import ever runs on it (a hidden folder, not one of the settings'
+/// libraries), so a database of its own that was damaged and set aside is listed again here,
+/// from the files: left empty, the trash forgot every book but the one just moved to it, and
+/// none was erased past the size limit.
+fn open_trash(path: PathBuf, settings: &crate::settings::ImportSettings) -> Result<Library, Error> {
+    let mut trash = Library::new(path, LibraryMode::Database)?;
+    if trash.db_set_aside {
+        // Only what the limit needs (the files, their sizes): no book is opened for its title.
+        let settings = crate::settings::ImportSettings { metadata_kinds: Default::default(), ..settings.clone() };
+        trash.import(&settings);
+    }
+    Ok(trash)
+}
+
 fn trash_files(trash: &Path) -> impl Iterator<Item = PathBuf> {
     fs::read_dir(trash).into_iter().flatten().flatten()
         .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
@@ -3546,6 +3560,26 @@ mod tests {
         // The classic layout has nothing to decide.
         let mut classic = LayoutChoice::new(None);
         assert!(classic.decide(turned).is_none() && classic.get().is_none());
+    }
+
+    #[test]
+    fn a_trash_whose_database_was_damaged_knows_its_books_again() {
+        let settings = crate::settings::ImportSettings::default();
+        let trash = std::env::temp_dir().join(format!("titos-trash-{}", std::process::id())).join(TRASH_DIRNAME);
+        fs::remove_dir_all(&trash).ok();
+        fs::create_dir_all(&trash).unwrap();
+        fs::write(trash.join("a.epub"), "AAAA").unwrap();
+        fs::write(trash.join("b.epub"), "BBBBBB").unwrap();
+        fs::write(trash.join(crate::library::METADATA_FILENAME), "{ cut sho").unwrap();
+        let size = |trash: &Library| trash.list(&trash.home, None, false).0.iter().map(|info| info.file.size).sum::<u64>();
+        let mut opened = open_trash(trash.clone(), &settings).unwrap();
+        assert_eq!(size(&opened), 10, "the books in the trash aren't counted");
+        opened.flush();
+        // And for good: the next deletion finds a database, with the books in it.
+        let again = Library::new(&trash, LibraryMode::Database).unwrap();
+        assert!(!again.db_set_aside);
+        assert_eq!(size(&again), 10);
+        fs::remove_dir_all(trash.parent().unwrap()).ok();
     }
 
     #[test]
