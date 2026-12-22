@@ -50,6 +50,7 @@ LOOP_LOCK=${TITOS_LOOP_LOCK:-/tmp/titos-loop.lock}
 FBINK=$US/libkh/bin/fbink
 # tar and df (the tests' can fail, or say there's no room).
 TAR=${TITOS_TAR:-tar}
+GZIP_BIN=${TITOS_GZIP:-gzip}
 DF=${TITOS_DF:-df}
 # Room kept besides the package (KB), as kindle-install.sh does.
 MARGIN=8192
@@ -504,13 +505,15 @@ purge() {
 		# -z, which nothing else there relies on). tar's failure, hidden by the pipe: a file.
 		rm -f "$STATE/titos-purge.failed"
 		# shellcheck disable=SC2086
-		{ "$TAR" -C "${base:-/}" -cf - $list 2>> "$LOG" || echo tar > "$STATE/titos-purge.failed"; } | gzip > "$DATA.part" 2>> "$LOG"
+		{ "$TAR" -C "${base:-/}" -cf - $list 2>> "$LOG" || echo tar > "$STATE/titos-purge.failed"; } | "$GZIP_BIN" > "$DATA.part" 2>> "$LOG"
 		# shellcheck disable=SC2181 # the pipe's status, then tar's
 		if [ $? != 0 ] || [ -e "$STATE/titos-purge.failed" ]; then
 			purge_stop "Your data couldn't be saved to the Kindle's drive."
 		fi
-		# Read back: every path asked for, and as many files as there are.
-		gzip -dc "$DATA.part" 2>> "$LOG" | "$TAR" -tf - > "$STATE/titos-purge.list" 2>> "$LOG" || purge_stop "The file your data was saved in can't be read back."
+		# Read back: the gzip file whole first (in the pipe below only tar's status counts, and a
+		# file cut short can still list), then every path asked for, and as many files as there are.
+		"$GZIP_BIN" -t "$DATA.part" 2>> "$LOG" || purge_stop "The file your data was saved in is damaged (gzip)."
+		"$GZIP_BIN" -dc "$DATA.part" 2>> "$LOG" | "$TAR" -tf - > "$STATE/titos-purge.list" 2>> "$LOG" || purge_stop "The file your data was saved in can't be read back."
 		for p in $list; do
 			grep -qFx -e "$p" -e "$p/" "$STATE/titos-purge.list" || purge_stop "The file your data was saved in is missing $p."
 		done

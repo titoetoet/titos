@@ -521,6 +521,18 @@ EOF
 purge
 check "purge, a file missing from the saved data: refused, everything there" '[ $status = 1 ] && all_there && [ -z "$DATA" ] && grep -q "files, not" "$K/us/documents/Titos - uninstall.txt"'
 unset TITOS_TAR
+# The saved file cut short on its way to the drive (gzip's output): refused before it is listed.
+REALGZIP=$(command -v gzip)
+cat > "$PBIN/gzip" <<- EOF
+	#! /bin/sh
+	[ \$# = 0 ] && { $REALGZIP | head -c 150; exit 0; }
+	exec $REALGZIP "\$@"
+EOF
+chmod +x "$PBIN/gzip"
+export TITOS_GZIP=$PBIN/gzip
+purge
+check "purge, the saved file cut short: refused, everything there, no half file" '[ $status = 1 ] && all_there && [ -z "$DATA" ] && ! ls "$K/us" | grep -q titos-uninstall && grep -q "damaged (gzip)" "$K/us/documents/Titos - uninstall.txt"'
+unset TITOS_GZIP
 # No room on the drive for the data.
 printf '#! /bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "fake 100 0 100 0%% /"\n' > "$PBIN/df"
 chmod +x "$PBIN/df"
