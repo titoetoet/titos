@@ -1501,7 +1501,7 @@ impl NotesApp {
         let Screen::Edit(es) = &mut self.screen else { return };
         rich::normalize(&mut es.editor);
         let mut measure = FontMeasure { fonts, advances: &mut es.advances };
-        es.layout = rich::layout(&es.editor.text, &geo, &mut measure);
+        es.layout = rich::relayout(std::mem::take(&mut es.layout), &es.editor.text, &geo, &mut measure);
         let lines = &es.layout.lines;
         es.cursor_line = es.layout.line_of(es.editor.cursor);
         es.cursor_x = es.layout.x_of(es.editor.cursor);
