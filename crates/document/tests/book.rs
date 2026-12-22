@@ -527,3 +527,58 @@ fn a_chapter_that_cannot_be_read_is_stepped_over() {
     let text = book.page_words(start_3).iter().map(|w| w.text.clone()).collect::<Vec<_>>().join(" ");
     assert!(text.contains("After the damage."), "{}", text);
 }
+
+/// A chapter that couldn't be read for a moment (the storage away) isn't lost until the book
+/// is laid out anew: it's read again when its page is next rendered (the reader coming to it),
+/// and when a reader opens the book again (the same layout, told again).
+#[test]
+fn a_chapter_that_could_not_be_read_is_read_again() {
+    let marker = "Unreadable-marker";
+    let mut damaged = marker.as_bytes().to_vec();
+    damaged[0] ^= 0x01;
+    let damaged = String::from_utf8(damaged).unwrap();
+    let words = |book: &mut dyn Book, page| book.page_words(page).iter().map(|w| w.text.clone()).collect::<Vec<_>>().join(" ");
+    for reopened in [false, true] {
+        let name = if reopened { "unread-reopened" } else { "unread-entered" };
+        let (mut book, chapters) = open_damaged_book(name);
+        let path = std::env::temp_dir().join(format!("book-test-{}-{}.epub", name, std::process::id()));
+        let start_2 = chapters[0].len();
+        let start_3 = start_2 + chapters[1].len();
+        assert_eq!(words(book.as_mut(), start_2), "This chapter can't be shown.");
+        book.render_page(start_2, 1).expect("no pixmap");
+        // The storage is back.
+        damage(&path, &damaged);
+        // The page the reader shows stays the page there is, whatever is asked about it.
+        assert_eq!(words(book.as_mut(), start_2), "This chapter can't be shown.");
+        assert_eq!(book.next_page(start_2), Some(start_3));
+        assert_eq!(book.previous_page(start_3), Some(start_2));
+        if reopened {
+            // The reader closed on that page, the book kept; another reader opens it.
+            book.set_layout(&layout());
+        } else {
+            // The page drawn again: the reader back on it from the next chapter.
+            book.render_page(start_3, 1).expect("no pixmap");
+            book.render_page(start_2, 1).expect("no pixmap");
+        }
+        assert_eq!(words(book.as_mut(), start_2), "Unreadable-marker here.");
+        assert!(!book.failed());
+    }
+}
+
+/// A chapter still unreadable stays one page through those tries.
+#[test]
+fn a_chapter_that_stays_unreadable_stays_one_page() {
+    let (mut book, chapters) = open_damaged_book("unread-still");
+    let start_2 = chapters[0].len();
+    let start_3 = start_2 + chapters[1].len();
+    for _ in 0..3 {
+        book.render_page(start_3, 1).expect("no pixmap");
+        assert_eq!(book.previous_page(start_3), Some(start_2));
+        book.render_page(start_2, 1).expect("no pixmap");
+        assert_eq!(book.next_page(start_2), Some(start_3));
+        book.set_layout(&layout());
+        let text = book.page_words(start_2).iter().map(|w| w.text.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!(text, "This chapter can't be shown.");
+        assert!(!book.failed());
+    }
+}

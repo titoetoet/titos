@@ -73,6 +73,8 @@ pub trait Book: Send {
     fn metadata(&self, key: &str) -> Option<String>;
 
     /// Lays the book out again with `cfg`. Positions don't change; pages do.
+    /// With the layout it already has, nothing is laid out, but a chapter that couldn't be read
+    /// is read again when next gone to: a reader calls this when it opens the book.
     fn set_layout(&mut self, cfg: &LayoutConfig);
     /// The size of a page in pixels.
     fn page_size(&self) -> (f32, f32);

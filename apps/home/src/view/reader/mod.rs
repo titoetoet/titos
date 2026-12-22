@@ -386,11 +386,11 @@ impl Reader {
         let dims = context.display.dims;
         let dims = if bilingual.is_some() && dims.0 > dims.1 { (dims.0 / 2, dims.1) } else { dims };
         let layout_settings = layout_settings(info.reader.as_ref(), settings, dims);
-        let doc = context.prepared.take(&path, &layout_settings).or_else(|| {
-            book::open(&path).map(|mut doc| {
-                doc.set_layout(&layout_settings);
-                doc
-            })
+        // A prepared book has this layout already: it's told all the same, for the chapters
+        // that couldn't be read when it was last open (`Book::set_layout`).
+        let doc = context.prepared.take(&path, &layout_settings).or_else(|| book::open(&path)).map(|mut doc| {
+            doc.set_layout(&layout_settings);
+            doc
         });
 
         doc.and_then(|mut doc| {

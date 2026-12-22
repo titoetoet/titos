@@ -392,9 +392,16 @@ struct Engine {
     fonts: Option<FontContext>,
     /// Least recently used first.
     chapters: Vec<Chapter>,
-    /// The items that couldn't be read or laid out with this layout: `UNSHOWN_CHAPTER` stands
-    /// for them, without another try at each page turn (a layout takes seconds on the Kindle).
+    /// The items that couldn't be laid out with this layout (a panic): `UNSHOWN_CHAPTER`
+    /// stands for them, without another try at each page turn (a layout takes seconds on the
+    /// Kindle, and would panic again).
     unshown: FxHashSet<usize>,
+    /// The items whose source couldn't be read: `UNSHOWN_CHAPTER` stands for them too, but
+    /// not for good. The storage may have been away for a moment (`/mnt/us` while the USB
+    /// drive was on), and the engine outlives the reader (the prepared slot): they are read
+    /// again each time their page is rendered (the reader coming to it: `render`), and when
+    /// a reader opens or closes the book (`set_layout`).
+    unread: FxHashSet<usize>,
     ids: FxHashMap<usize, Arc<FxHashMap<String, usize>>>,
     toc: Option<Vec<TocEntry>>,
     /// The glyphs drawn so far, kept from page to page.
@@ -414,6 +421,7 @@ impl Engine {
             fonts: None,
             chapters: Vec::new(),
             unshown: FxHashSet::default(),
+            unread: FxHashSet::default(),
             ids: FxHashMap::default(),
             toc: None,
             glyphs: Glyphs::default(),
@@ -423,6 +431,12 @@ impl Engine {
     }
 
     fn set_layout(&mut self, cfg: LayoutConfig) {
+        // A reader opening or closing the book, or giving it another look: what couldn't be
+        // read gets another try, its stand-in forgotten.
+        if !self.unread.is_empty() {
+            let unread = std::mem::take(&mut self.unread);
+            self.chapters.retain(|c| !unread.contains(&c.index));
+        }
         if cfg == self.cfg {
             return;
         }
@@ -448,6 +462,11 @@ impl Engine {
         let item = &self.contents.items[index];
         let bytes = self.contents.files.read(&item.path)?;
         Some(Arc::new(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    /// Whether `UNSHOWN_CHAPTER` stands for item `index`.
+    fn stands_in(&self, index: usize) -> bool {
+        self.unshown.contains(&index) || self.unread.contains(&index)
     }
 
     /// The item `pos` is in.
@@ -484,23 +503,22 @@ impl Engine {
         let chapter = if self.unshown.contains(&index) {
             None
         } else {
-            let chapter = match self.source_text(index) {
+            match self.source_text(index) {
                 Some(text) => {
                     let chapter = lay_out(&text, path, item.xml);
                     if chapter.is_none() {
                         eprintln!("The book's item {} ({}) can't be laid out.", index, item.path);
+                        self.unshown.insert(index);
                     }
                     chapter
                 },
+                // Not remembered as `unshown` is: the next try may read it.
                 None => {
                     eprintln!("Can't read the book's item {} ({}).", index, item.path);
+                    self.unread.insert(index);
                     None
                 },
-            };
-            if chapter.is_none() {
-                self.unshown.insert(index);
             }
-            chapter
         };
         let chapter = match chapter.or_else(|| lay_out(UNSHOWN_CHAPTER, None, false)) {
             Some(chapter) => chapter,
@@ -527,6 +545,15 @@ impl Engine {
     }
 
     fn render(&mut self, page: Pos, samples: usize) -> Option<Pixmap> {
+        // The page that stands for an item that couldn't be read is about to be shown: if
+        // the item can be read now, it's laid out instead (`page` is its first page then).
+        // Only here: between two renders the book's pages stay what the reader was told.
+        if let Some(index) = self.item_at(page).filter(|index| self.unread.contains(index)) {
+            if self.source_text(index).is_some() {
+                self.unread.remove(&index);
+                self.chapters.retain(|c| c.index != index);
+            }
+        }
         let mut glyphs = std::mem::take(&mut self.glyphs);
         let pixmap = self.with_page(page, |c, i| {
             let pixmap = c.render(i, samples, &mut glyphs);
@@ -562,7 +589,7 @@ impl Engine {
     fn bytes_per_page(&self) -> Option<f64> {
         let (mut bytes, mut pages) = (0usize, 0usize);
         // Not the stand-ins of the chapters that can't be shown: one page, whatever their size.
-        for c in self.chapters.iter().filter(|c| !c.pages.is_empty() && !self.unshown.contains(&c.index)) {
+        for c in self.chapters.iter().filter(|c| !c.pages.is_empty() && !self.stands_in(c.index)) {
             let end = self.contents.items.get(c.index + 1).map_or(self.contents.end(), |it| it.start);
             bytes += end.saturating_sub(c.start);
             pages += c.pages.len();
@@ -728,7 +755,7 @@ impl Engine {
         }
         let page = self.page_at(0)?;
         // Not the stand-in of a first chapter that can't be shown: no thumbnail then.
-        if self.item_at(page).is_some_and(|index| self.unshown.contains(&index)) {
+        if self.item_at(page).is_some_and(|index| self.stands_in(index)) {
             return None;
         }
         let full = self.render(page, samples)?;
