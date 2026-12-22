@@ -98,6 +98,8 @@ enum ConfirmKind {
     EmptyTrash,
     // The last of `rescues`: opened in the editor.
     Restore,
+    // Not restored: deleted, or kept for the next start.
+    DiscardRescue,
 }
 
 // Indices are into the notes of the current tab's folder.
@@ -164,11 +166,13 @@ fn confirm(path: PathBuf, title: &str, kind: ConfirmKind) -> Confirm {
         ConfirmKind::Trash => ("Move to the trash?", "Move"),
         ConfirmKind::DeleteForever => ("Delete forever?", "Delete"),
         ConfirmKind::Restore => ("Restore an unsaved note?", "Restore"),
+        ConfirmKind::DiscardRescue => ("Delete the unsaved note?", "Delete"),
         ConfirmKind::EmptyTrash => ("Empty the trash?", "Empty"),
     };
     let message = match kind {
         ConfirmKind::EmptyTrash => title.to_string(),
         ConfirmKind::Restore => format!("“{}” couldn't be saved last time.", title),
+        ConfirmKind::DiscardRescue => format!("“{}” is deleted forever. Cancel keeps it for the next time Notes opens.", title),
         _ => format!("“{}”", title),
     };
     Dialog::new(question, message, verb, (path, kind))
@@ -401,11 +405,15 @@ impl NotesApp {
 
     /// On the list: asks whether to restore the next note that couldn't be saved last time.
     fn offer_rescue(&mut self) {
+        self.ask_rescue(ConfirmKind::Restore);
+    }
+
+    fn ask_rescue(&mut self, kind: ConfirmKind) {
         let Some(rescue) = self.rescues.last() else { return };
         match self.store.load(&rescue.path) {
             Ok(text) => {
                 let title = store::title_of(&text).unwrap_or_else(|| "Untitled".to_string());
-                self.confirm = Some(confirm(rescue.path.clone(), &title, ConfirmKind::Restore));
+                self.confirm = Some(confirm(rescue.path.clone(), &title, kind));
             },
             Err(e) => {
                 eprintln!("{:#}", e);
@@ -1104,22 +1112,31 @@ impl NotesApp {
             Action::Confirm(yes) => {
                 if let Some((path, kind)) = self.confirm.take().map(|c| c.action) {
                     if kind == ConfirmKind::Restore {
-                        // Not now: the copy stays, offered again at the next start.
-                        let rescue = self.rescues.pop();
-                        return match rescue.filter(|_| yes) {
-                            Some(rescue) => self.restore(rescue, rq, context),
-                            None => {
-                                self.offer_rescue();
-                                self.full_refresh(rq);
-                            },
-                        };
+                        if let (true, Some(rescue)) = (yes, self.rescues.last().cloned()) {
+                            self.rescues.pop();
+                            return self.restore(rescue, rq, context);
+                        }
+                        self.ask_rescue(ConfirmKind::DiscardRescue);
+                        return self.full_refresh(rq);
+                    }
+                    if kind == ConfirmKind::DiscardRescue {
+                        // The copy only goes when that was asked for: else it's offered again at
+                        // the next start.
+                        if let (Some(rescue), true) = (self.rescues.pop(), yes) {
+                            rescue.remove();
+                            if rescue.path.exists() {
+                                self.notify("Can't delete the unsaved note.");
+                            }
+                        }
+                        self.offer_rescue();
+                        return self.full_refresh(rq);
                     }
                     if yes {
                         let result = match kind {
                             ConfirmKind::Trash => self.store.move_to(&path, Folder::Trash).map(|_| ()),
                             ConfirmKind::DeleteForever => self.store.delete_forever(&path),
                             ConfirmKind::EmptyTrash => self.store.empty_trash(),
-                            ConfirmKind::Restore => Ok(()),
+                            ConfirmKind::Restore | ConfirmKind::DiscardRescue => Ok(()),
                         };
                         // A note in the trash reminds of nothing. Not again when it's deleted for
                         // good: its name may be a newer note's by then (`notes:<file name>`),
@@ -3145,6 +3162,8 @@ mod tests {
         let mut b = Bench::open(b.dir.clone());
         assert!(b.app.confirm.is_some());
         b.event(Event::Back);
+        assert!(b.app.confirm.as_ref().is_some_and(|c| c.action.1 == ConfirmKind::DiscardRescue));
+        b.event(Event::Back);
         assert!(b.app.confirm.is_none());
         b.app.open_list(&mut RenderQueue::new());
         assert!(b.app.confirm.is_none());
@@ -3214,6 +3233,26 @@ mod tests {
         assert_eq!(b.app.store.trash_count(), 0);
         b.act(Action::Tab(Tab::All));
         assert_eq!(b.app.active.len(), 2);
+        clean(b);
+    }
+
+    #[test]
+    fn an_unwanted_copy_is_deleted_when_asked() {
+        let b = Bench::new("discard");
+        for text in ["One", "Two"] {
+            Rescue::write(&[b.dir.join("rescue")], None, text).unwrap();
+        }
+        let mut b = Bench::open(b.dir.clone());
+        b.act(Action::Confirm(false));
+        assert_eq!(b.rescued(), 2, "not yet");
+        b.act(Action::Confirm(true));
+        assert_eq!(b.rescued(), 1);
+        // The other one is offered next, and kept.
+        assert!(b.app.confirm.as_ref().is_some_and(|c| c.action.1 == ConfirmKind::Restore));
+        b.act(Action::Confirm(false));
+        b.act(Action::Confirm(false));
+        assert!(b.app.confirm.is_none());
+        assert_eq!(b.rescued(), 1);
         clean(b);
     }
 }
