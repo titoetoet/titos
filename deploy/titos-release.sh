@@ -14,7 +14,8 @@
 #   TITOS_SIGN_KEY        the minisign secret key (outside the repo); asks for its password
 #   TITOS_RELEASE_NOTES   one line for people, shown on the Kindle
 #   TITOS_RELEASE_CHANNEL stable (latest.json, default) or beta (beta.json)
-#   TITOS_RELEASE_DIRTY=1 allow uncommitted changes (for trying it out, never for a release)
+#   TITOS_RELEASE_DIRTY=1 allow uncommitted changes and a HEAD that isn't origin/main
+#                         (release-guard.sh; for trying it out, never for a release)
 #   TITOS_RELEASE_DIST, TITOS_RELEASE_OUT  another Titos dist/ or output folder (trying updates out)
 #   TITOS_RELEASE_APPS    the apps in it (default: those of apps/multicall; "" for Titos alone)
 #
@@ -26,6 +27,7 @@ set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DIST=${TITOS_RELEASE_DIST:-$ROOT/apps/home/dist}
 OUT=${TITOS_RELEASE_OUT:-$ROOT/target/titos-release}
+"$ROOT/deploy/release-guard.sh"
 # shellcheck disable=SC1091
 . "$ROOT/deploy/target.sh"
 case $KINDLE_TARGET in

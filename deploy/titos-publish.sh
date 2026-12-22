@@ -7,9 +7,15 @@
 #                                         Kindle's [update] url is then
 #                                         https://github.com/OWNER/REPO/releases/latest/download/
 #   TITOS_RELEASE_DEST=host:/srv/titos/     anything rsync takes; the Kindle's url is where it's served
+#
+# Only a build higher than the published one goes up: the Kindles take nothing else, and a lower
+# "latest" tells them all they are up to date. Not knowing what is published counts as a no.
+#   TITOS_PUBLISHED_MANIFEST=path or URL   where to read the published manifest instead
+#   TITOS_PUBLISH_FIRST=1                  nothing is published there yet: don't look
+#   TITOS_RELEASE_OUT                      another release folder than target/titos-release/
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-OUT=$ROOT/target/titos-release
+OUT=${TITOS_RELEASE_OUT:-$ROOT/target/titos-release}
 DEST=$TITOS_RELEASE_DEST
 
 [ -n "$DEST" ] || { echo "TITOS_RELEASE_DEST: github:OWNER/REPO or an rsync destination." >&2; exit 1; }
@@ -29,6 +35,37 @@ echo "Platforms: $(python3 -I -c 'import json,sys; print(" ".join(json.load(open
 
 # titos-0.1.0-b1234-oasis3.tar.gz → v0.1.0-b1234
 TAG=v$(basename "$PKG" | sed 's/^titos-\(.*-b[0-9]*\)-.*$/\1/')
+
+# The published manifest, as the Kindles read it.
+published() {
+	from=$TITOS_PUBLISHED_MANIFEST
+	if [ -z "$from" ]; then
+		case $DEST in
+			github:*) from=https://github.com/${DEST#github:}/releases/latest/download/${MANIFEST##*/} ;;
+			*) rsync -q "${DEST%/}/${MANIFEST##*/}" "$1"; return ;;
+		esac
+	fi
+	case $from in
+		*://*) curl -fsSL --retry 3 --max-time 60 -o "$1" "$from" ;;
+		*) cp "$from" "$1" ;;
+	esac
+}
+build_of() {
+	python3 -I -c 'import json,sys; b=json.load(open(sys.argv[1]))["build"]; assert type(b) is int and b > 0, b; print(b)' "$1"
+}
+
+BUILD=$(build_of "$MANIFEST") || { echo "No build number in $MANIFEST." >&2; exit 1; }
+[ "${TAG##*-b}" = "$BUILD" ] || { echo "$PKG isn't build $BUILD, the one in $MANIFEST." >&2; exit 1; }
+if [ "$TITOS_PUBLISH_FIRST" = 1 ]; then
+	echo "TITOS_PUBLISH_FIRST=1: not comparing build $BUILD with a published one."
+else
+	TMP=$(mktemp)
+	trap 'rm -f "$TMP"' EXIT
+	published "$TMP" || { echo "Can't read the published manifest: not publishing (TITOS_PUBLISH_FIRST=1 if nothing is published yet)." >&2; exit 1; }
+	NOW=$(build_of "$TMP" 2> /dev/null) || { echo "No build number in the published manifest: not publishing." >&2; exit 1; }
+	[ "$BUILD" -gt "$NOW" ] || { echo "Build $BUILD isn't higher than the published build $NOW: not publishing. Is this checkout up to date?" >&2; exit 1; }
+	echo "Published: build $NOW. This one: build $BUILD."
+fi
 
 case $DEST in
 	github:*)
