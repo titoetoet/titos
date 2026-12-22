@@ -617,19 +617,21 @@ mod tests {
         vec![(touch(id, FingerStatus::Down, x, y), 40), (touch(id, FingerStatus::Up, x, y), 40)]
     }
 
+    // (The points of these tests are away from the edges of the screen, upright or turned:
+    // the input tests running beside them set its size.)
     // A thumb resting on the screen (it never lifts in these scripts: whatever comes out
     // didn't wait for it). Each tap beside it is a tap, at once: they used to be queued
     // until the thumb lifted, then one came late, two made a MultiTap, three nothing.
     #[test]
     fn resting_contact_does_not_block_taps() {
-        let mut script = vec![(touch(0, FingerStatus::Down, 300, 1500), 800)];
+        let mut script = vec![(touch(0, FingerStatus::Down, 300, 1100), 800)];
         for i in 0..3 {
             script.extend(tap(1, 600 + 50 * i, 700));
         }
         assert_eq!(gestures(&script), vec!["HoldFingerShort", "Tap", "Tap", "Tap"]);
 
         // A swipe and a hold beside it too.
-        let mut script = vec![(touch(0, FingerStatus::Down, 300, 1500), 800)];
+        let mut script = vec![(touch(0, FingerStatus::Down, 300, 1100), 800)];
         script.extend(stroke(1, pt!(900, 700), pt!(300, 700), 20));
         script.push((touch(1, FingerStatus::Down, 600, 700), 800));
         script.push((touch(1, FingerStatus::Up, 600, 700), 20));
@@ -640,17 +642,17 @@ mod tests {
     // when the thumb has rested for the time of a hold.
     #[test]
     fn contact_resting_since_a_tap_is_parked() {
-        let mut script = vec![(touch(0, FingerStatus::Down, 300, 1500), 200)];
+        let mut script = vec![(touch(0, FingerStatus::Down, 300, 1100), 200)];
         script.extend(tap(1, 600, 700));
-        script.push((touch(0, FingerStatus::Motion, 301, 1500), 700));
+        script.push((touch(0, FingerStatus::Motion, 301, 1100), 700));
         script.extend(tap(1, 650, 700));
         assert_eq!(gestures(&script), vec!["Tap", "Tap"]);
 
         // A slow swipe beside it, still going when the hold would have come: the thumb is
         // parked later (`HOLD_DELAY_LONG`), and the swipe comes then.
-        let mut script = vec![(touch(0, FingerStatus::Down, 300, 1500), 300)];
+        let mut script = vec![(touch(0, FingerStatus::Down, 300, 1100), 300)];
         script.extend(stroke(1, pt!(900, 700), pt!(300, 700), 100));
-        script.push((touch(0, FingerStatus::Motion, 301, 1500), 700));
+        script.push((touch(0, FingerStatus::Motion, 301, 1100), 700));
         assert_eq!(gestures(&script), vec!["Swipe"]);
     }
 
@@ -683,7 +685,7 @@ mod tests {
         ];
         for (name, script) in &cases {
             assert_eq!(gestures(&script()), vec![name.to_string()], "{} alone", name);
-            let mut with_thumb = vec![(touch(0, FingerStatus::Down, 300, 1500), 800)];
+            let mut with_thumb = vec![(touch(0, FingerStatus::Down, 300, 1100), 800)];
             with_thumb.extend(script());
             assert_eq!(gestures(&with_thumb), vec!["HoldFingerShort".to_string(), name.to_string()], "{} beside a thumb", name);
         }
