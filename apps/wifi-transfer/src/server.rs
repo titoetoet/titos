@@ -23,13 +23,15 @@
 //! Neither stops someone else on the same Wi-Fi who opens the page too. So the Kindle shows
 //! a PIN, new each time the server starts ([`Gate`]); the page asks for it once, and the
 //! server answers with a cookie holding a random token. Every `/api/` route but the PIN's
-//! own refuses requests without that cookie (403); wrong PINs lock the PIN out for a while
-//! after [`MAX_TRIES`] in a row, so that it can't be guessed.
+//! own refuses requests without that cookie (403); after [`MAX_TRIES`]
+//! wrong PINs in a row an address is locked out for a while, and so is everyone after
+//! [`MAX_TRIES_ALL`] from any address, so that it can't be guessed.
 //!
 //! A page left open in a browser asks for the state forever: that alone neither keeps the
 //! Kindle awake nor the server open. Only use does ([`Activity`]): a file on its way, a change
 //! made on the page, a tap on the Kindle. After [`CLOSE_AFTER`] without any, the server closes.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
@@ -60,8 +62,12 @@ const CLOSED: &str = "Wi-Fi Transfer has just closed on the Kindle.";
 const CHUNK: usize = 64 * 1024;
 /// Digits in the PIN.
 const PIN_DIGITS: usize = 6;
-/// Wrong PINs in a row before the PIN is locked out for [`LOCKOUT`].
+/// Wrong PINs in a row before an address is locked out for [`LOCKOUT`].
 const MAX_TRIES: u32 = 5;
+/// Wrong PINs from all addresses in [`LOCKOUT`] before everyone is locked out until its end:
+/// one device can't do that to the others, and one with many addresses still can't guess the
+/// PIN (60 tries a minute at most, for a million PINs).
+const MAX_TRIES_ALL: u32 = 30;
 const LOCKOUT: Duration = Duration::from_secs(30);
 /// The cookie that holds [`Gate::token`].
 const COOKIE: &str = "wifi_transfer";
@@ -154,9 +160,10 @@ struct Gate {
     pin: String,
     /// 128 random bits, in hex: what the cookie holds.
     token: String,
-    /// Wrong PINs in a row, and since when the PIN is locked out.
-    wrong: u32,
-    locked: Option<Instant>,
+    /// Each address's wrong PINs in a row and when the last came, forgotten after [`LOCKOUT`].
+    wrong: HashMap<IpAddr, (u32, Instant)>,
+    /// Wrong PINs from everyone since the start of the current [`LOCKOUT`].
+    all: (u32, Instant),
 }
 
 #[derive(Debug, PartialEq)]
@@ -175,28 +182,30 @@ impl Gate {
     }
 
     fn with(pin: String, token: String) -> Gate {
-        Gate { pin, token, wrong: 0, locked: None }
+        Gate { pin, token, wrong: HashMap::new(), all: (0, Instant::now()) }
     }
 
-    /// Checks a PIN typed on the page (spaces ignored) at `now`.
-    fn try_pin(&mut self, typed: &str, now: Instant) -> Result<(), PinError> {
-        if let Some(since) = self.locked {
-            let left = LOCKOUT.saturating_sub(now.saturating_duration_since(since));
-            if !left.is_zero() {
-                return Err(PinError::Locked(left.as_secs().max(1)));
-            }
-            self.locked = None;
+    /// Checks a PIN typed on the page (spaces ignored) by `client` at `now`.
+    fn try_pin(&mut self, client: IpAddr, typed: &str, now: Instant) -> Result<(), PinError> {
+        let left = |since: Instant| LOCKOUT.saturating_sub(now.saturating_duration_since(since));
+        // Never many: only wrong PINs add one, and those are counted in `all`.
+        self.wrong.retain(|_, (_, last)| !left(*last).is_zero());
+        if left(self.all.1).is_zero() {
+            self.all = (0, now);
+        }
+        let own = self.wrong.get(&client).filter(|(n, _)| *n >= MAX_TRIES).map(|(_, last)| left(*last));
+        let all = (self.all.0 >= MAX_TRIES_ALL).then(|| left(self.all.1));
+        if let Some(left) = own.max(all) {
+            return Err(PinError::Locked(left.as_secs().max(1)));
         }
         let typed: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
         if same(&typed, &self.pin) {
-            self.wrong = 0;
+            self.wrong.remove(&client);
             Ok(())
         } else {
-            self.wrong += 1;
-            if self.wrong >= MAX_TRIES {
-                self.wrong = 0;
-                self.locked = Some(now);
-            }
+            let tries = self.wrong.entry(client).or_insert((0, now));
+            *tries = (tries.0 + 1, now);
+            self.all.0 += 1;
             Err(PinError::Wrong)
         }
     }
@@ -507,7 +516,7 @@ fn handle(ctx: &Ctx, request: Request) {
     let refused = refusal(request.method(), request.header("Host"),
                           request.header("Origin"), request.header("Referer"), device);
     if let Some(message) = refused {
-        eprintln!("Refused {} {}: {}", request.method(), request.url(), message);
+        eprintln!("Refused {} {}: {}", request.method(), request.raw_path(), message);
         return error(request, 403, message);
     }
     let (path, params) = split_url(request.url());
@@ -515,7 +524,7 @@ fn handle(ctx: &Ctx, request: Request) {
         return pin(ctx, request, &params);
     }
     if path.starts_with("/api/") && !ctx.gate.lock().unwrap().admits(request.header("Cookie")) {
-        eprintln!("Refused {} {}: no PIN.", request.method(), request.url());
+        eprintln!("Refused {} {}: no PIN.", request.method(), request.raw_path());
         return respond_json(request, 403, json!({ "error": "Type the PIN shown on the Kindle.", "pin": true }));
     }
     match (request.method(), path.as_str()) {
@@ -656,7 +665,7 @@ fn pin(ctx: &Ctx, request: Request, params: &[(String, String)]) {
         return error(request, 405, "Use POST.");
     }
     let mut gate = ctx.gate.lock().unwrap();
-    match gate.try_pin(param(params, "pin"), Instant::now()) {
+    match gate.try_pin(request.client(), param(params, "pin"), Instant::now()) {
         Ok(()) => {
             let set = format!("{}={}; Path=/; HttpOnly; SameSite=Strict", COOKIE, gate.token);
             drop(gate);
@@ -667,7 +676,7 @@ fn pin(ctx: &Ctx, request: Request, params: &[(String, String)]) {
         },
         Err(PinError::Wrong) => {
             drop(gate);
-            eprintln!("Wrong PIN from {}.", request.url());
+            eprintln!("Wrong PIN from {}.", request.client());
             respond_json(request, 403, json!({ "error": "Wrong PIN.", "pin": true }));
         },
         Err(PinError::Locked(s)) => {
@@ -856,22 +865,54 @@ mod tests {
         assert_eq!(spaced_pin("042917"), "042 917");
 
         let t0 = Instant::now();
+        let ip = |n: u32| IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + n));
+        let one = ip(1);
         let mut gate = Gate::with("042917".into(), "t0k3n".into());
-        assert_eq!(gate.try_pin("042917", t0), Ok(()));
-        assert_eq!(gate.try_pin(" 042 917 ", t0), Ok(()));
-        assert_eq!(gate.try_pin("42917", t0), Err(PinError::Wrong));
-        assert_eq!(gate.try_pin("", t0), Err(PinError::Wrong));
-        assert_eq!(gate.try_pin("0429170", t0), Err(PinError::Wrong));
+        assert_eq!(gate.try_pin(one, "042917", t0), Ok(()));
+        assert_eq!(gate.try_pin(one, " 042 917 ", t0), Ok(()));
+        assert_eq!(gate.try_pin(one, "42917", t0), Err(PinError::Wrong));
+        assert_eq!(gate.try_pin(one, "", t0), Err(PinError::Wrong));
+        assert_eq!(gate.try_pin(one, "0429170", t0), Err(PinError::Wrong));
         // A right PIN starts the count again.
-        assert_eq!(gate.try_pin("042917", t0), Ok(()));
+        assert_eq!(gate.try_pin(one, "042917", t0), Ok(()));
         for _ in 0..MAX_TRIES - 1 {
-            assert_eq!(gate.try_pin("000000", t0), Err(PinError::Wrong));
+            assert_eq!(gate.try_pin(one, "000000", t0), Err(PinError::Wrong));
         }
         // The last wrong one locks it out, the right PIN too, until LOCKOUT has passed.
-        assert_eq!(gate.try_pin("000000", t0), Err(PinError::Wrong));
-        assert_eq!(gate.try_pin("042917", t0), Err(PinError::Locked(LOCKOUT.as_secs())));
-        assert_eq!(gate.try_pin("042917", t0 + LOCKOUT - Duration::from_millis(1)), Err(PinError::Locked(1)));
-        assert_eq!(gate.try_pin("042917", t0 + LOCKOUT), Ok(()));
+        assert_eq!(gate.try_pin(one, "000000", t0), Err(PinError::Wrong));
+        assert_eq!(gate.try_pin(one, "042917", t0), Err(PinError::Locked(LOCKOUT.as_secs())));
+        assert_eq!(gate.try_pin(one, "042917", t0 + LOCKOUT - Duration::from_millis(1)), Err(PinError::Locked(1)));
+        assert_eq!(gate.try_pin(one, "042917", t0 + LOCKOUT), Ok(()));
+    }
+
+    #[test]
+    fn pin_lockouts() {
+        let ip = |n: u32| IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + n));
+        let t0 = Instant::now();
+        let mut gate = Gate::with("042917".into(), "t0k3n".into());
+        gate.all.1 = t0;
+        // One device locked out, trying on: the others still get in.
+        for _ in 0..MAX_TRIES {
+            assert_eq!(gate.try_pin(ip(1), "000000", t0), Err(PinError::Wrong));
+        }
+        for _ in 0..1000 {
+            assert!(matches!(gate.try_pin(ip(1), "000000", t0), Err(PinError::Locked(_))));
+        }
+        assert_eq!(gate.try_pin(ip(2), "000000", t0), Err(PinError::Wrong));
+        assert_eq!(gate.try_pin(ip(2), "042917", t0), Ok(()));
+        assert!(matches!(gate.try_pin(ip(1), "042917", t0), Err(PinError::Locked(_))));
+        // Many addresses: everyone waits once there were MAX_TRIES_ALL wrong PINs.
+        let mut wrong = 0;
+        for n in 10..1000 {
+            if gate.try_pin(ip(n), "000000", t0) == Err(PinError::Wrong) {
+                wrong += 1;
+            }
+        }
+        assert_eq!(wrong, MAX_TRIES_ALL - MAX_TRIES - 1);
+        assert!(gate.wrong.len() as u32 <= MAX_TRIES_ALL);
+        assert!(matches!(gate.try_pin(ip(2), "042917", t0), Err(PinError::Locked(_))));
+        assert_eq!(gate.try_pin(ip(2), "042917", t0 + LOCKOUT), Ok(()));
+        assert!(gate.wrong.is_empty());
     }
 
     #[test]
