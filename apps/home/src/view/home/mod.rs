@@ -269,13 +269,22 @@ fn queue_pop(queue: &(Mutex<ThumbQueue>, Condvar)) -> Option<Item> {
 /// or a library database that was damaged (`settings::load_settings`, `Library::new`).
 pub fn startup_notices(context: &Context) -> Vec<String> {
     let mut notices: Vec<String> = crate::settings::take_load_notice().into_iter().collect();
-    if context.library.db_keep {
-        // An error reading it, or no way to set it aside: it isn't written over.
-        notices.push("The library's index can't be read: the books are listed again for now.".to_string());
-    } else if context.library.db_set_aside {
-        notices.push("The library's index was damaged: the books are listed again.".to_string());
-    }
+    notices.extend(index_notice(context.library.db_keep, context.library.db_set_aside).map(String::from));
     notices
+}
+
+/// What to say of a library database that wasn't loaded: one that can't be read or set
+/// aside (`keep`) isn't written over, so what's changed in the library until Titos quits is
+/// lost with the list; one that was set aside is rebuilt and saved.
+fn index_notice(keep: bool, set_aside: bool) -> Option<&'static str> {
+    if keep {
+        Some("The library's index can't be read: the books are listed again for now. Favorites and \
+              other changes to the library won't be kept this time; highlights and positions are.")
+    } else if set_aside {
+        Some("The library's index was damaged: the books are listed again.")
+    } else {
+        None
+    }
 }
 
 /// What to tell the reader when a book's reading wasn't saved (`Library::take_refused`): the
@@ -463,15 +472,25 @@ static IMPORT_RETRIES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8
 /// is then to be rebuilt (now if it's shown, when it's come back to otherwise).
 pub fn finish_import(result: &ImportResult, hub: &Hub, context: &mut Context) -> bool {
     let Some(imported) = result.lock().unwrap_or_else(|e| e.into_inner()).take() else { return false };
-    match context.library.finish_import(imported) {
-        ImportOutcome::Merged => true,
-        ImportOutcome::Unchanged => false,
-        // A book was renamed or removed meanwhile, or another library chosen: once more, on
-        // the library as it is now (not for ever: the next start imports again).
-        ImportOutcome::Stale => {
-            if IMPORT_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
-                import_in_background(hub, context);
-            }
+    let outcome = context.library.finish_import(imported);
+    if retry_import(outcome, context.library.db_set_aside, &IMPORT_RETRIES) {
+        import_in_background(hub, context);
+    }
+    outcome == ImportOutcome::Merged
+}
+
+/// Whether to import once more after `outcome`. A stale result (a book renamed or removed
+/// meanwhile, another library chosen) is run again on the library as it is now, a few times
+/// in a row at most: the next start imports anyway. Not so while a database that was set
+/// aside is still to be rebuilt (`rebuild`): nothing is saved before that import is taken,
+/// and each stale result has an edit of the reader's behind it, so it's run again every time.
+fn retry_import(outcome: ImportOutcome, rebuild: bool, retries: &std::sync::atomic::AtomicU8) -> bool {
+    use std::sync::atomic::Ordering;
+    match outcome {
+        ImportOutcome::Stale => rebuild || retries.fetch_add(1, Ordering::Relaxed) < 2,
+        // Taken: the next stale result is the first of its own row.
+        ImportOutcome::Merged | ImportOutcome::Unchanged => {
+            retries.store(0, Ordering::Relaxed);
             false
         },
     }
@@ -3691,6 +3710,28 @@ mod tests {
         assert!(gate.leave());
         assert!(gate.enter());
         assert!(!gate.leave());
+    }
+
+    #[test]
+    fn a_rebuild_isnt_given_up_for_the_readers_own_edits() {
+        let retries = std::sync::atomic::AtomicU8::new(0);
+        // Stale results in a row: twice more, then no more.
+        let again: Vec<bool> = (0..4).map(|_| retry_import(ImportOutcome::Stale, false, &retries)).collect();
+        assert_eq!(again, [true, true, false, false]);
+        // A database to be rebuilt isn't left unsaved for that.
+        assert!((0..10).all(|_| retry_import(ImportOutcome::Stale, true, &retries)),
+                "the rebuild of a database that was set aside was given up");
+        // An import that was taken ends the row.
+        assert!(!retry_import(ImportOutcome::Stale, false, &retries));
+        assert!(!retry_import(ImportOutcome::Merged, false, &retries));
+        assert!(retry_import(ImportOutcome::Stale, false, &retries));
+    }
+
+    #[test]
+    fn an_index_that_isnt_saved_is_said_to_be() {
+        assert!(index_notice(true, true).is_some_and(|m| m.contains("won't be kept")));
+        assert!(index_notice(false, true).is_some_and(|m| !m.contains("won't be kept")));
+        assert!(index_notice(false, false).is_none());
     }
 
     #[test]
