@@ -508,6 +508,18 @@ impl Home {
     }
 
     pub fn new(rect: Rectangle, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) -> Result<Home, Error> {
+        Home::start(rect, hub, Some(rq), context)
+    }
+
+    /// Home under a book that's opened at start (File Manager → Titos, `--open`): its screen
+    /// isn't made, nothing is drawn and no other book is laid out, the book comes first.
+    /// `Event::Reseed` makes the screen: when the book is closed, or if it can't be opened.
+    pub fn behind_book(rect: Rectangle, hub: &Hub, context: &mut Context) -> Result<Home, Error> {
+        Home::start(rect, hub, None, context)
+    }
+
+    // `rq`: where the first screen is drawn, `None` under a book.
+    fn start(rect: Rectangle, hub: &Hub, rq: Option<&mut RenderQueue>, context: &mut Context) -> Result<Home, Error> {
         let selected_library = context.settings.selected_library;
         let sort_method = context.settings.libraries[selected_library].sort_method;
         let reverse_order = sort_method.reverse_order();
@@ -575,6 +587,8 @@ impl Home {
             home.feeds_articles_due = articles_due;
         }
 
+        // Under a book: the tab an app's bottom bar asked for gives way to it too.
+        let Some(rq) = rq else { return Ok(home) };
         home.rebuild(hub, &mut RenderQueue::new(), context);
         rq.add(RenderData::new(home.id, rect, UpdateMode::Full));
         // An app's bottom bar asked for a tab before quitting (`ui::open_titos`).

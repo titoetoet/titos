@@ -36,12 +36,20 @@ pub fn info_for(path: &Path, context: &Context) -> Option<Info> {
     })
 }
 
-/// Send `Event::Open` for the requested book, or a notification if it can't be found.
-pub fn open_requested(hub: &Sender<Event>, context: &Context) {
-    let Some(path) = requested() else { return };
+/// The book to open at start, when one was asked for: its entry, or what to say when it
+/// can't be found. Read before Home is made: under a book, Home draws nothing
+/// (`Home::behind_book`).
+pub fn take_requested(context: &Context) -> Option<Result<Info, String>> {
+    let path = requested()?;
     println!("Opening {} (hand-off).", path.display());
-    match info_for(&path, context) {
-        Some(info) => { hub.send(Event::Open(Box::new(info))).ok(); },
-        None => { hub.send(Event::Notify(format!("Can't open {}.", path.display()))).ok(); },
+    Some(info_for(&path, context).ok_or_else(|| format!("Can't open {}.", path.display())))
+}
+
+/// `Event::Open` for the requested book, or the notification: the first event of the session.
+pub fn send_requested(requested: Option<Result<Info, String>>, hub: &Sender<Event>) {
+    match requested {
+        Some(Ok(info)) => { hub.send(Event::Open(Box::new(info))).ok(); },
+        Some(Err(message)) => { hub.send(Event::Notify(message)).ok(); },
+        None => (),
     }
 }

@@ -119,8 +119,16 @@ fn main() -> Result<(), Error> {
 
     let mut history: Vec<Box<dyn View>> = Vec::new();
     let mut rq = RenderQueue::new();
-    let mut view: Box<dyn View> = Box::new(Home::new(context.fb.rect(), &tx,
-                                                     &mut rq, &mut context)?);
+    // `TITOS_HANDOFF=<file>` (a hand-off for Titos) or `--open <book>`: as on the Kindle
+    // (`app.rs`), read before Home is made, which draws nothing under the book.
+    let requested = open_path::take_requested(&context);
+    let mut home_unbuilt = matches!(requested, Some(Ok(_)));
+    let mut view: Box<dyn View> = Box::new(if home_unbuilt {
+        Home::behind_book(context.fb.rect(), &tx, &mut context)?
+    } else {
+        Home::new(context.fb.rect(), &tx, &mut rq, &mut context)?
+    });
+    open_path::send_requested(requested, &tx);
 
     // As on the Kindle (`app.rs`): Home first, the import on its own thread.
     if context.settings.import.startup_trigger || context.library.db_set_aside {
@@ -148,9 +156,6 @@ fn main() -> Result<(), Error> {
     for msg in home::view::home::startup_notices(&context) {
         tx.send(Event::Notify(msg)).ok();
     }
-
-    // `TITOS_HANDOFF=<file>` (a hand-off for Titos) or `--open <book>`: as on the Kindle.
-    open_path::open_requested(&tx, &context);
 
     // Scripted session, for checking the UI without a mouse:
     // (commands: home::emulator) TITOS_SCRIPT="wait 2; tap 600 900; swipe 900 1100 300 1100; drag 200 300 800 300; button forward; shot home.png; quit"
@@ -312,6 +317,7 @@ fn main() -> Result<(), Error> {
                     let inverted = context.fb.inverted();
                     context.fb.set_inverted(context.settings.inverted);
                     if let Some(r) = Reader::new(context.fb.rect(), *info, &tx, &mut context) {
+                        home_unbuilt = false;
                         let mut next_view = Box::new(r) as Box<dyn View>;
                         transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
                         history.push(view as Box<dyn View>);
@@ -324,6 +330,10 @@ fn main() -> Result<(), Error> {
                             }
                         }
                         context.fb.set_inverted(inverted);
+                        if std::mem::take(&mut home_unbuilt) {
+                            view.handle_event(&Event::Reseed, &tx, &mut bus, &mut rq, &mut context);
+                            rq.add(RenderData::new(view.id(), *view.rect(), UpdateMode::Full));
+                        }
                         let notif = Notification::new(failure, &tx, &mut rq, &mut context);
                         view.children_mut().push(Box::new(notif) as Box<dyn View>);
                     }

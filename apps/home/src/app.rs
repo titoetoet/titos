@@ -372,8 +372,19 @@ pub fn run() -> Result<(), Error> {
     let mut tasks: Vec<Task> = Vec::new();
     let mut history: Vec<HistoryItem> = Vec::new();
     let mut rq = RenderQueue::new();
-    let mut view: Box<dyn View> = Box::new(Home::new(context.fb.rect(), &tx,
-                                                     &mut rq, &mut context)?);
+    // A book handed over by an app (File Manager) or `--open`: straight into the Reader. The
+    // hand-off is read first: Home used to draw its whole screen, and lay out the book of its
+    // "continue reading" card, before the book that was asked for. `home_unbuilt`: Home has
+    // no screen yet (`Home::behind_book`).
+    let requested = crate::open_path::take_requested(&context);
+    let mut home_unbuilt = matches!(requested, Some(Ok(_)));
+    let mut view: Box<dyn View> = Box::new(if home_unbuilt {
+        Home::behind_book(context.fb.rect(), &tx, &mut context)?
+    } else {
+        Home::new(context.fb.rect(), &tx, &mut rq, &mut context)?
+    });
+    // Before every other event of the start.
+    crate::open_path::send_requested(requested, &tx);
 
     // New books are looked for once Home is built from the database as it was saved, on a
     // thread of its own (it used to run before the first frame, at every start; Titos starts
@@ -409,8 +420,6 @@ pub fn run() -> Result<(), Error> {
     tx.send(Event::WakeUp).ok();
     // Started inside the night: dark mode and Wi-Fi as it wants them, now.
     home::night_schedule::update(&mut context, &tx);
-    // A book handed over by an app (File Manager) or `--open`: straight into the Reader.
-    crate::open_path::open_requested(&tx, &context);
 
     // TITOS_TRACE=1 (in config.sh): log every event handled by the main loop.
     let trace = env::var_os("TITOS_TRACE").is_some();
@@ -776,6 +785,8 @@ pub fn run() -> Result<(), Error> {
                 let inverted = context.fb.inverted();
                 context.fb.set_inverted(context.settings.inverted);
                 if let Some(r) = Reader::new(context.fb.rect(), *info, &tx, &mut context) {
+                    // Home's screen is made when the book is closed (`Event::Reseed`).
+                    home_unbuilt = false;
                     home::reading_stats::start(&path, before.as_ref());
                     let mut next_view = Box::new(r) as Box<dyn View>;
                     transfer_notifications(view.as_mut(), next_view.as_mut(), &mut rq, &mut context);
@@ -798,6 +809,11 @@ pub fn run() -> Result<(), Error> {
                     // As it was: no reader, no dark pages (and no full refresh to undo them).
                     context.fb.set_inverted(inverted);
                     eprintln!("Can't open {}.", path.display());
+                    // The book handed over at start: Home has nothing on screen yet.
+                    if std::mem::take(&mut home_unbuilt) {
+                        view.handle_event(&Event::Reseed, &tx, &mut bus, &mut rq, &mut context);
+                        rq.add(RenderData::new(view.id(), *view.rect(), UpdateMode::Full));
+                    }
                     let notif = Notification::new(failure, &tx, &mut rq, &mut context);
                     view.children_mut().push(Box::new(notif) as Box<dyn View>);
                 }
