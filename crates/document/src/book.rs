@@ -88,6 +88,10 @@ pub trait Book: Send {
     fn page_at(&mut self, pos: Pos) -> Option<Pos>;
     fn next_page(&mut self, page: Pos) -> Option<Pos>;
     fn previous_page(&mut self, page: Pos) -> Option<Pos>;
+    /// Where `page` ends: the start of the next page of its chapter, or the end of the chapter
+    /// (where the next one starts). Unlike `next_page`, it never lays out another chapter, so
+    /// it's cheap for a page that is shown. `None` when the page itself can't be laid out.
+    fn page_end(&mut self, page: Pos) -> Option<Pos>;
     /// The last call came back empty because something failed (a chapter that couldn't be
     /// read, the engine stopped), not because there was nothing there: not the end of the book.
     fn failed(&mut self) -> bool {

@@ -299,6 +299,10 @@ impl Book for BlitzBook {
         self.call(move |e| e.previous_page(page)).flatten()
     }
 
+    fn page_end(&mut self, page: Pos) -> Option<Pos> {
+        self.call(move |e| e.page_end(page)).flatten()
+    }
+
     fn failed(&mut self) -> bool {
         self.failed.load(Ordering::Relaxed)
     }
@@ -539,6 +543,13 @@ impl Engine {
         }
         (0..index).rev()
             .find_map(|j| self.chapter(j).and_then(|c| c.pages.last().map(|p| p.pos)))
+    }
+
+    /// Where `page` ends (`Book::page_end`): only its own chapter is laid out.
+    fn page_end(&mut self, page: Pos) -> Option<Pos> {
+        let index = self.item_at(page)?;
+        let chapter_end = self.contents.items.get(index + 1).map_or(self.contents.end(), |it| it.start);
+        self.with_page(page, |c, i| c.pages.get(i + 1).map_or(chapter_end, |p| p.pos))
     }
 
     fn ids(&mut self, index: usize) -> Option<Arc<FxHashMap<String, usize>>> {

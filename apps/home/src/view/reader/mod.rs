@@ -175,7 +175,7 @@ pub struct Reader {
     // A bookmark, highlight or note was added, changed or removed: saved after the event.
     marks_changed: bool,
     finished: bool,
-    page_end: Option<usize>,                         // Titos: where the next page starts (`update`).
+    page_end: Option<usize>,                         // Titos: where the page shown ends (`update`).
     // Where to hand the document back when the reader goes away, with its path and
     // layout settings (set by `quit`).
     prepared: Option<(PreparedSlot, PathBuf, LayoutSettings)>,
@@ -946,7 +946,7 @@ impl Reader {
             pages_count: self.pages_count,
             bytes_per_page: doc.bytes_per_page().round() as usize,
         };
-        let bookmarked = !self.bookmarks_here(doc.next_page(self.current_page)).is_empty();
+        let bookmarked = !self.bookmarks_here(doc.page_end(self.current_page)).is_empty();
         (chapter, progress, bookmarked)
     }
 
@@ -1406,7 +1406,9 @@ impl Reader {
 
         self.chunks.clear();
         let location = self.current_page;
-        self.page_end = self.doc.lock().unwrap().next_page(location);
+        // Where the page ends, for its bookmarks: from its own chapter (`Book::page_end`).
+        // `next_page` laid out the next chapter here, before a chapter's last page was shown.
+        self.page_end = self.doc.lock().unwrap().page_end(location);
         self.load_pixmap(location);
         self.load_text(location);
         let Resource { frame, scale, .. } = self.cache[&location];
@@ -2501,7 +2503,7 @@ impl Reader {
     }
 
     fn toggle_bookmark(&mut self, rq: &mut RenderQueue) {
-        let end = self.doc.lock().unwrap().next_page(self.current_page);
+        let end = self.doc.lock().unwrap().page_end(self.current_page);
         self.page_end = end;
         let here = self.bookmarks_here(end);
         let page = self.current_page;
