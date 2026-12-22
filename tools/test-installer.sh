@@ -460,6 +460,7 @@ used_kindle() {
 	echo "book" > "$K/us/documents/book.epub"
 	echo "deck" > "$K/us/flashcards/deck.tsv"
 	echo "theirs" > "$K/us/custom/theirs.sh"
+	echo "ON" > "$K/us/custom/custom-mode.log"
 	echo "launcher" > "$K/us/Applications/Notes/notes.sh"
 	cp "$WORK/site/Titos.sh" "$K/us/documents/Titos.sh"
 }
@@ -482,9 +483,9 @@ check "purge: the notes and settings saved on the drive, paths from /" '[ -n "$D
 check "purge: the saved notes read back the same" 'mkdir -p "$K/back" && tar -C "$K/back" -xzf "$DATA" && [ "$(cat "$K/back/var/local/notes/data/sub/b.md")" = another ]'
 check "purge: no API key nor program in the saved file" '! grep -q -e ai.toml -e "titos/titos$" -e VERSION "$K/saved" && ! [ -e "$DATA.part" ]'
 check "purge: no longer opens at startup" '! [ -e "$K/us/emergency.sh" ]'
-check "purge: Titos' files on /mnt/us gone, someone else's kept" '! [ -e "$K/us/custom/custom-mode.sh" ] && ! [ -e "$K/us/custom/progress" ] && ! [ -e "$K/us/custom/titos-autostart.sh" ] && [ -f "$K/us/custom/theirs.sh" ] && ! [ -e "$K/us/Applications/Notes" ] && ! [ -e "$K/us/documents/Titos.sh" ]'
+check "purge: Titos' files on /mnt/us gone, someone else's kept" '! [ -e "$K/us/custom/custom-mode.sh" ] && ! [ -e "$K/us/custom/custom-mode.log" ] && ! [ -e "$K/us/custom/progress" ] && ! [ -e "$K/us/custom/titos-autostart.sh" ] && [ -f "$K/us/custom/theirs.sh" ] && ! [ -e "$K/us/Applications/Notes" ] && ! [ -e "$K/us/documents/Titos.sh" ]'
 check "purge: the books and flashcards untouched" '[ -f "$K/us/documents/book.epub" ] && [ -f "$K/us/flashcards/deck.tsv" ]'
-check "purge: said in the Library, nothing left behind" 'grep -q "titos-uninstall-" "$K/us/documents/Titos - uninstall.txt" && ! [ -e "$K/state/titos-installer.lock" ] && ! [ -e "$K/state/titos-purge.list" ]'
+check "purge: said in the Library (the AI key isn't saved), nothing left behind" 'grep -q "titos-uninstall-" "$K/us/documents/Titos - uninstall.txt" && grep -q "ai.toml" "$K/us/documents/Titos - uninstall.txt" && ! [ -e "$K/state/titos-installer.lock" ] && ! [ -e "$K/state/titos-purge.list" ]'
 purge
 check "purge again: nothing to do" '[ $status = 0 ] && [ -f "$L/system/keep" ]'
 
@@ -506,7 +507,7 @@ check "purge with the Amazon UI stopped: refused, everything there" '[ $status =
 rm -f "$K/gui"
 # The data can't be saved (tar fails), or is saved short of a file: nothing removed.
 REALTAR=$(command -v tar)
-printf '#! /bin/sh\ncase "$*" in *czf*) exit 1 ;; esac\nexec %s "$@"\n' "$REALTAR" > "$PBIN/tar"
+printf '#! /bin/sh\ncase " $* " in *" -cf "*) exit 1 ;; esac\nexec %s "$@"\n' "$REALTAR" > "$PBIN/tar"
 chmod +x "$PBIN/tar"
 export TITOS_TAR=$PBIN/tar
 purge
@@ -514,7 +515,7 @@ check "purge, the data can't be saved: refused, everything there, no half file" 
 cat > "$PBIN/tar" <<- EOF
 	#! /bin/sh
 	# Saves all but the notes' sub-folder.
-	case "\$*" in *czf*) exec $REALTAR --exclude=sub "\$@" ;; esac
+	case " \$* " in *" -cf "*) exec $REALTAR --exclude=sub "\$@" ;; esac
 	exec $REALTAR "\$@"
 EOF
 purge
@@ -528,9 +529,12 @@ purge
 check "purge, no room on the drive for the data: refused, everything there" '[ $status = 1 ] && all_there && [ -z "$DATA" ] && grep -q "Not enough room" "$K/us/documents/Titos - uninstall.txt"'
 unset TITOS_DF
 
-# Tapping "Titos" in the Library with TITOS_UNINSTALL on the drive: removed, not opened.
+# Tapping "Titos" in the Library with TITOS_UNINSTALL on the drive: removed, not opened. Nothing
+# of anyone else's in /mnt/us/custom: the folder goes too.
 : > "$K/us/TITOS_UNINSTALL"
+rm -f "$K/us/custom/theirs.sh"
 purge run
+check "run with TITOS_UNINSTALL: /mnt/us/custom, only Titos' files in it, gone" '! [ -e "$K/us/custom" ]'
 check "run with TITOS_UNINSTALL on the drive: Titos removed, the request gone" '[ $status = 0 ] && ! [ -e "$L/titos" ] && ! [ -e "$L/notes" ] && [ -n "$DATA" ] && ! [ -e "$K/us/TITOS_UNINSTALL" ]'
 
 # Paperwhite 12, opening at startup on (the job on the root file system): only on the charger.
@@ -544,7 +548,7 @@ check "Paperwhite 12, before the purge: the job installed" '[ -f "$K/upstart-tit
 power 10 0
 mkdir "$K/us/TITOS_UNINSTALL"
 purge
-check "Paperwhite 12, purge with the battery low: refused, everything there, the job too, the request kept" '[ $status = 1 ] && all_there && [ -f "$K/upstart-titos.conf" ] && grep -q " ro," "$TITOS_MOUNTS" && [ -d "$K/us/TITOS_UNINSTALL" ] && grep -q charger "$K/us/documents/Titos - uninstall.txt"'
+check "Paperwhite 12, purge with the battery low: refused, everything there, the job too, the request kept, no saved file left" '[ $status = 1 ] && [ -z "$DATA" ] && all_there && [ -f "$K/upstart-titos.conf" ] && grep -q " ro," "$TITOS_MOUNTS" && [ -d "$K/us/TITOS_UNINSTALL" ] && grep -q charger "$K/us/documents/Titos - uninstall.txt"'
 power 10 1
 purge
 check "Paperwhite 12, purge on the charger: the job off the root file system, read-only again, Titos gone" '[ $status = 0 ] && ! [ -e "$K/upstart-titos.conf" ] && grep -q " ro," "$TITOS_MOUNTS" && ! [ -e "$L/titos" ] && ! [ -e "$K/us/TITOS_UNINSTALL" ]'

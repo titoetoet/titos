@@ -386,7 +386,8 @@ remove() {
 #
 # What is the user's in /var/local, saved first: the same as Settings > System > Back up my data
 # saves from there (apps/settings/src/backup.rs, SOURCES; tools/test-installer.sh checks the two
-# lists agree), and every app's <app>/<app>.prefs. Not titos/ai.toml (an API key), as there.
+# lists agree), and every app's <app>/<app>.prefs. Not titos/ai.toml (an API key), as there: said
+# in the Library page.
 # SAVED-BEGIN
 SAVED="titos/titos.toml
 titos/reading-stats.json
@@ -418,8 +419,10 @@ purge_stop() {
 		echo
 		echo "Details: titos-install.log on the Kindle's drive."
 	} > "$UNINSTALL_TXT.new" 2> /dev/null && mv -f "$UNINSTALL_TXT.new" "$UNINSTALL_TXT"
-	[ -n "$DATA" ] && rm -f "$DATA.part"
-	rm -f "$STATE/titos-purge.list"
+	# Nothing was removed (or DATA is empty): the data is still in /var/local, and the file it was
+	# saved in would only be one more on the drive at each try.
+	[ -n "$DATA" ] && rm -f "$DATA.part" "$DATA"
+	rm -f "$STATE/titos-purge.list" "$STATE/titos-purge.failed"
 	[ "$3" = keep ] || purge_asked_done
 	rm -rf "$LOCK"
 	exit 1
@@ -497,10 +500,17 @@ purge() {
 		have=$(free_kb "$US")
 		[ "${have:-0}" -ge "$need" ] || purge_stop "Not enough room on the Kindle to save your data: $((need / 1024)) MB are needed, $((${have:-0} / 1024)) MB are free." "Remove a few books, then try again."
 		DATA=$US/titos-uninstall-$(date +%Y%m%d-%H%M%S).tar.gz
+		# tar to gzip, and back through gzip -dc, as everywhere else on the Kindle (not tar's own
+		# -z, which nothing else there relies on). tar's failure, hidden by the pipe: a file.
+		rm -f "$STATE/titos-purge.failed"
 		# shellcheck disable=SC2086
-		"$TAR" -C "${base:-/}" -czf "$DATA.part" $list 2>> "$LOG" || purge_stop "Your data couldn't be saved to the Kindle's drive."
+		{ "$TAR" -C "${base:-/}" -cf - $list 2>> "$LOG" || echo tar > "$STATE/titos-purge.failed"; } | gzip > "$DATA.part" 2>> "$LOG"
+		# shellcheck disable=SC2181 # the pipe's status, then tar's
+		if [ $? != 0 ] || [ -e "$STATE/titos-purge.failed" ]; then
+			purge_stop "Your data couldn't be saved to the Kindle's drive."
+		fi
 		# Read back: every path asked for, and as many files as there are.
-		"$TAR" -tzf "$DATA.part" > "$STATE/titos-purge.list" 2>> "$LOG" || purge_stop "The file your data was saved in can't be read back."
+		gzip -dc "$DATA.part" 2>> "$LOG" | "$TAR" -tf - > "$STATE/titos-purge.list" 2>> "$LOG" || purge_stop "The file your data was saved in can't be read back."
 		for p in $list; do
 			grep -qFx -e "$p" -e "$p/" "$STATE/titos-purge.list" || purge_stop "The file your data was saved in is missing $p."
 		done
@@ -544,7 +554,8 @@ purge() {
 	fi
 	rm -f "$US/Applications/Titos/titos.sh"
 	rmdir "$US/Applications/Titos" 2> /dev/null
-	for f in custom-mode.sh kaf-holder.lua progress.sh kpm-app.sh titos-autostart.sh .titos-library-entry; do
+	# (custom-mode.log: custom-mode.sh's own, written at each trip to and from the Amazon UI.)
+	for f in custom-mode.sh kaf-holder.lua progress.sh kpm-app.sh titos-autostart.sh .titos-library-entry custom-mode.log; do
 		rm -f "$US/custom/$f"
 	done
 	if [ -d "$US/custom/progress" ]; then
@@ -584,6 +595,7 @@ purge() {
 		echo
 		if [ -n "$DATA" ]; then
 			echo "Your notes, calendar, reading statistics and settings were saved in ${DATA##*/}, at the top of the Kindle's drive. Copy it to a computer if you want to keep it. Nothing puts it back by itself yet: after installing Titos again, its files go back to the folders named in it."
+			echo "Not saved: the AI key (ai.toml). Enter it again in Settings if you install Titos again."
 		else
 			echo "There were no notes or settings to save."
 		fi
