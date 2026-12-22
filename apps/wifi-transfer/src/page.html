@@ -271,14 +271,24 @@ function poll() {
       $("status").className = "status on";
       return;
     }
-    $("status").textContent = "Disconnected";
+    $("status").textContent = "Disconnected: is Wi-Fi Transfer open on the Kindle?";
     $("status").className = "status off";
   });
 }
-// One at a time: the next one 3 s after the last one ends.
+// One at a time: the next one 3 s after the last one ends. Not while the tab is hidden: a page
+// left behind in a browser would call the Kindle for days.
+let polling = false;
+let pollTimer = 0;
 function pollLoop() {
-  poll().finally(() => setTimeout(pollLoop, 3000));
+  if (polling || document.hidden) return;
+  polling = true;
+  clearTimeout(pollTimer);
+  poll().finally(() => {
+    polling = false;
+    pollTimer = setTimeout(pollLoop, 3000);
+  });
 }
+document.addEventListener("visibilitychange", pollLoop);
 pollLoop();
 
 // ---- The AI's API key (Settings → Reading → Explain on the Kindle): pasted here, not typed there.

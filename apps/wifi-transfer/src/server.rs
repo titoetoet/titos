@@ -25,6 +25,10 @@
 //! server answers with a cookie holding a random token. Every `/api/` route but the PIN's
 //! own refuses requests without that cookie (403); wrong PINs lock the PIN out for a while
 //! after [`MAX_TRIES`] in a row, so that it can't be guessed.
+//!
+//! A page left open in a browser asks for the state forever: that alone neither keeps the
+//! Kindle awake nor the server open. Only use does ([`Activity`]): a file on its way, a change
+//! made on the page, a tap on the Kindle. After [`CLOSE_AFTER`] without any, the server closes.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -45,8 +49,14 @@ pub const PORT: u16 = 8080;
 const PAGE: &str = include_str!("page.html");
 /// How often the screen follows a file that arrives.
 const PROGRESS_EVERY: Duration = Duration::from_millis(1500);
-/// How often the Kindle is kept awake while the page is open or a file arrives.
+/// How often the Kindle is kept awake while it's in use ([`Activity`]).
 const KEEP_AWAKE_EVERY: Duration = Duration::from_secs(30);
+/// How long after the last use an open page still keeps the Kindle awake.
+const AWAKE_FOR: Duration = Duration::from_secs(5 * 60);
+/// How long after the last use the server closes.
+pub const CLOSE_AFTER: Duration = Duration::from_secs(15 * 60);
+/// The answer to a file that comes while the server closes.
+const CLOSED: &str = "Wi-Fi Transfer has just closed on the Kindle.";
 const CHUNK: usize = 64 * 1024;
 /// Digits in the PIN.
 const PIN_DIGITS: usize = 6;
@@ -83,6 +93,28 @@ impl Transfer {
     }
 }
 
+/// When Wi-Fi Transfer was last used: what keeps the Kindle awake and the server open.
+#[derive(Debug, Clone, Copy)]
+struct Activity {
+    last: Instant,
+    /// Files on their way, in or out.
+    busy: u32,
+}
+
+impl Activity {
+    fn since(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.last)
+    }
+
+    fn keeps_awake(&self, now: Instant) -> bool {
+        self.busy > 0 || self.since(now) < AWAKE_FOR
+    }
+
+    fn unused_for(&self, limit: Duration, now: Instant) -> bool {
+        self.busy == 0 && self.since(now) >= limit
+    }
+}
+
 pub struct Shared {
     pub destination: String,
     /// This session's files, oldest first.
@@ -90,6 +122,9 @@ pub struct Shared {
     /// When the page last asked for the state.
     pub page_seen: Option<Instant>,
     keep_awake: Option<Instant>,
+    activity: Activity,
+    /// The server is closing: no new transfer starts.
+    closed: bool,
 }
 
 pub struct Server {
@@ -212,9 +247,28 @@ impl Ctx {
         }
     }
 
-    /// Keeps powerd's screen saver away while someone uses the page.
+    /// Someone uses the page: a file sent, a folder chosen. Not the state it asks for by itself.
+    fn touch(&self) {
+        self.shared.lock().unwrap().activity.last = Instant::now();
+    }
+
+    /// A file starts its way, in or out, until the returned guard is dropped. `None` when the
+    /// server is closing.
+    fn begin(&self) -> Option<Busy<'_>> {
+        let mut shared = self.shared.lock().unwrap();
+        if shared.closed {
+            return None;
+        }
+        shared.activity.busy += 1;
+        Some(Busy(self))
+    }
+
+    /// Keeps powerd's screen saver away, but only while Wi-Fi Transfer is in use.
     fn keep_awake(&self) {
         let mut shared = self.shared.lock().unwrap();
+        if !shared.activity.keeps_awake(Instant::now()) {
+            return;
+        }
         if shared.keep_awake.is_none_or(|t| t.elapsed() >= KEEP_AWAKE_EVERY) {
             shared.keep_awake = Some(Instant::now());
             ui::kindle::reset_screensaver_timer();
@@ -226,6 +280,30 @@ impl Ctx {
         if let Some(t) = shared.transfers.iter_mut().find(|t| t.id == id) {
             f(t);
         }
+    }
+}
+
+/// A file on its way ([`Ctx::begin`]).
+struct Busy<'a>(&'a Ctx);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        let mut shared = self.0.shared.lock().unwrap_or_else(|e| e.into_inner());
+        shared.activity.busy = shared.activity.busy.saturating_sub(1);
+        shared.activity.last = Instant::now();
+    }
+}
+
+/// A file being sent, which keeps the Kindle awake as it goes.
+struct Sending<'a> {
+    file: File,
+    ctx: &'a Ctx,
+}
+
+impl Read for Sending<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.ctx.keep_awake();
+        self.file.read(buf)
     }
 }
 
@@ -243,6 +321,8 @@ impl Server {
             transfers: Vec::new(),
             page_seen: None,
             keep_awake: None,
+            activity: Activity { last: Instant::now(), busy: 0 },
+            closed: false,
         }));
         let gate = Gate::new();
         let pin = gate.pin.clone();
@@ -263,12 +343,32 @@ impl Server {
         Ok(Server { stop, shared, pin })
     }
 
+    /// The Kindle itself is used (a tap, a wake-up).
+    pub fn touch(&self) {
+        self.shared.lock().unwrap().activity.last = Instant::now();
+    }
+
+    /// Closes the server if it wasn't used for `limit`. Returns whether it did.
+    pub fn close_if_unused(&self, limit: Duration) -> bool {
+        {
+            // Decided under the lock that `Ctx::begin` takes: no file starts in between.
+            let mut shared = self.shared.lock().unwrap();
+            if shared.closed || !shared.activity.unused_for(limit, Instant::now()) {
+                return false;
+            }
+            shared.closed = true;
+        }
+        self.stop();
+        true
+    }
+
     /// Stops listening and removes the files left half received.
     pub fn stop(&self) {
         // The listener sees it with the next connection: this one.
         self.stop.store(true, Ordering::SeqCst);
         TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, PORT).into(), Duration::from_secs(1)).ok();
-        let shared = self.shared.lock().unwrap();
+        let mut shared = self.shared.lock().unwrap();
+        shared.closed = true;
         for part in shared.transfers.iter().filter_map(|t| t.part.as_ref()) {
             fs::remove_file(part).ok();
         }
@@ -446,6 +546,7 @@ fn handle(ctx: &Ctx, request: Request) {
             let rel = store::normalize(param(&params, "path"));
             match rel.filter(|r| ctx.store.dir(r).is_some()) {
                 Some(rel) => {
+                    ctx.touch();
                     ctx.store.save_destination(&ctx.prefs, &rel);
                     ctx.shared.lock().unwrap().destination = rel;
                     ctx.wake();
@@ -458,6 +559,7 @@ fn handle(ctx: &Ctx, request: Request) {
             let Some(rel) = store::normalize(param(&params, "path")) else {
                 return error(request, 404, "No such folder.");
             };
+            ctx.touch();
             match ctx.store.mkdir(&rel, param(&params, "name")) {
                 Ok(path) => respond_json(request, 200, json!({ "path": path })),
                 Err(e) => error(request, 400, &e.to_string()),
@@ -506,6 +608,7 @@ fn set_ai_key(ctx: &Ctx, mut request: Request) {
     if key.is_empty() || key.len() > 1024 || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return error(request, 400, "That doesn't look like an API key.");
     }
+    ctx.touch();
     let mut config = ui::ai::Config::load(&ctx.titos_dir);
     let mut conf = config.get(provider.id);
     conf.api_key = key.to_string();
@@ -528,12 +631,15 @@ fn download_backup(ctx: &Ctx, request: Request, name: &str) {
     let Some(path) = ctx.store.backup(name) else {
         return error(request, 404, "No such backup.");
     };
-    let mut file = match File::open(&path) {
+    let Some(_busy) = ctx.begin() else {
+        return error(request, 503, CLOSED);
+    };
+    let file = match File::open(&path) {
         Ok(file) => file,
         Err(e) => return error(request, 500, &e.to_string()),
     };
     let len = file.metadata().map_or(0, |m| m.len());
-    ctx.keep_awake();
+    let mut file = Sending { file, ctx };
     // The name is only digits and ASCII (`is_backup`): nothing to escape.
     let disposition = format!("attachment; filename=\"{}\"", name);
     let headers = [("Content-Type", "application/gzip"), ("Cache-Control", "no-store"),
@@ -554,6 +660,7 @@ fn pin(ctx: &Ctx, request: Request, params: &[(String, String)]) {
         Ok(()) => {
             let set = format!("{}={}; Path=/; HttpOnly; SameSite=Strict", COOKIE, gate.token);
             drop(gate);
+            ctx.touch();
             let headers = [("Content-Type", "application/json; charset=utf-8"), ("Cache-Control", "no-store"),
                            ("Set-Cookie", set.as_str())];
             request.respond(200, &headers, b"{}").ok();
@@ -580,6 +687,9 @@ fn upload(ctx: &Ctx, mut request: Request, params: &[(String, String)]) {
     let parts = match &ctx.parts {
         Ok(parts) => parts,
         Err(e) => return error(request, 500, e),
+    };
+    let Some(_busy) = ctx.begin() else {
+        return error(request, 503, CLOSED);
     };
     let id = ctx.next_id.fetch_add(1, Ordering::Relaxed);
     let size = request.body_length();
@@ -762,6 +872,22 @@ mod tests {
         assert_eq!(gate.try_pin("042917", t0), Err(PinError::Locked(LOCKOUT.as_secs())));
         assert_eq!(gate.try_pin("042917", t0 + LOCKOUT - Duration::from_millis(1)), Err(PinError::Locked(1)));
         assert_eq!(gate.try_pin("042917", t0 + LOCKOUT), Ok(()));
+    }
+
+    #[test]
+    fn activity() {
+        let t0 = Instant::now();
+        let used = Activity { last: t0, busy: 0 };
+        assert!(used.keeps_awake(t0));
+        assert!(used.keeps_awake(t0 + AWAKE_FOR - Duration::from_secs(1)));
+        // A page that only asks for the state doesn't move `last`: the Kindle may sleep.
+        assert!(!used.keeps_awake(t0 + AWAKE_FOR));
+        assert!(!used.unused_for(CLOSE_AFTER, t0 + CLOSE_AFTER - Duration::from_secs(1)));
+        assert!(used.unused_for(CLOSE_AFTER, t0 + CLOSE_AFTER));
+        // A file on its way, however long it takes.
+        let busy = Activity { last: t0, busy: 1 };
+        assert!(busy.keeps_awake(t0 + CLOSE_AFTER * 4));
+        assert!(!busy.unused_for(CLOSE_AFTER, t0 + CLOSE_AFTER * 4));
     }
 
     #[test]
