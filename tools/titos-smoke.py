@@ -204,7 +204,10 @@ def make_run_dir(extra=""):
 
 def main():
     print("Building the emulator…")
-    subprocess.run(["cargo", "build", "-q", "-p", "titos", "--features", "titos/emulator", "--bin", "titos-emulator"],
+    # --target-dir: EMULATOR is in this checkout's target/, wherever CARGO_TARGET_DIR or a cargo
+    # config would have the build go (the emulator run would then be an old one, or missing).
+    subprocess.run(["cargo", "build", "-q", "--target-dir", os.path.join(ROOT, "target"),
+                    "-p", "titos", "--features", "titos/emulator", "--bin", "titos-emulator"],
                    cwd=ROOT, check=True)
 
     # The checks below are those of the three columns' taps (a tap in the middle shows the
