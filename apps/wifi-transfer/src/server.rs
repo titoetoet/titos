@@ -32,7 +32,7 @@
 //! Kindle awake nor the server open. Only use does ([`Activity`]): a file on its way, a change
 //! made on the page, a tap on the Kindle. After [`CLOSE_AFTER`] without any, the server closes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
@@ -68,11 +68,12 @@ const CHUNK: usize = 64 * 1024;
 const PIN_DIGITS: usize = 6;
 /// Wrong PINs in a row before an address is locked out for [`LOCKOUT`].
 const MAX_TRIES: u32 = 5;
-/// Wrong PINs from all addresses in [`LOCKOUT`] before everyone is locked out until its end:
-/// one device can't do that to the others, and one with many addresses still can't guess the
-/// PIN (60 tries a minute at most, for a million PINs).
-const MAX_TRIES_ALL: u32 = 30;
-const LOCKOUT: Duration = Duration::from_secs(30);
+/// Wrong PINs from all addresses together in any [`LOCKOUT`]: past that, everyone waits.
+/// So at most 10 guesses a minute for a million PINs, however many addresses they come from (as
+/// when any 5 wrong PINs locked everyone out for 30 s). Twice [`MAX_TRIES`], and an address gets
+/// no more than that in a [`LOCKOUT`]: one device can't lock out the others.
+const MAX_TRIES_ALL: usize = 2 * MAX_TRIES as usize;
+const LOCKOUT: Duration = Duration::from_secs(60);
 /// The cookie that holds [`Gate::token`].
 const COOKIE: &str = "wifi_transfer";
 
@@ -166,8 +167,8 @@ struct Gate {
     token: String,
     /// Each address's wrong PINs in a row and when the last came, forgotten after [`LOCKOUT`].
     wrong: HashMap<IpAddr, (u32, Instant)>,
-    /// Wrong PINs from everyone since the start of the current [`LOCKOUT`].
-    all: (u32, Instant),
+    /// When the wrong PINs of the last [`LOCKOUT`] came, from everyone, oldest first.
+    all: VecDeque<Instant>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -186,7 +187,7 @@ impl Gate {
     }
 
     fn with(pin: String, token: String) -> Gate {
-        Gate { pin, token, wrong: HashMap::new(), all: (0, Instant::now()) }
+        Gate { pin, token, wrong: HashMap::new(), all: VecDeque::new() }
     }
 
     /// Checks a PIN typed on the page (spaces ignored) by `client` at `now`.
@@ -194,11 +195,9 @@ impl Gate {
         let left = |since: Instant| LOCKOUT.saturating_sub(now.saturating_duration_since(since));
         // Never many: only wrong PINs add one, and those are counted in `all`.
         self.wrong.retain(|_, (_, last)| !left(*last).is_zero());
-        if left(self.all.1).is_zero() {
-            self.all = (0, now);
-        }
+        self.all.retain(|&at| !left(at).is_zero());
         let own = self.wrong.get(&client).filter(|(n, _)| *n >= MAX_TRIES).map(|(_, last)| left(*last));
-        let all = (self.all.0 >= MAX_TRIES_ALL).then(|| left(self.all.1));
+        let all = self.all.front().filter(|_| self.all.len() >= MAX_TRIES_ALL).map(|&first| left(first));
         if let Some(left) = own.max(all) {
             return Err(PinError::Locked(left.as_secs().max(1)));
         }
@@ -209,7 +208,7 @@ impl Gate {
         } else {
             let tries = self.wrong.entry(client).or_insert((0, now));
             *tries = (tries.0 + 1, now);
-            self.all.0 += 1;
+            self.all.push_back(now);
             Err(PinError::Wrong)
         }
     }
@@ -919,7 +918,6 @@ mod tests {
         let ip = |n: u32| IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + n));
         let t0 = Instant::now();
         let mut gate = Gate::with("042917".into(), "t0k3n".into());
-        gate.all.1 = t0;
         // One device locked out, trying on: the others still get in.
         for _ in 0..MAX_TRIES {
             assert_eq!(gate.try_pin(ip(1), "000000", t0), Err(PinError::Wrong));
@@ -937,11 +935,40 @@ mod tests {
                 wrong += 1;
             }
         }
-        assert_eq!(wrong, MAX_TRIES_ALL - MAX_TRIES - 1);
-        assert!(gate.wrong.len() as u32 <= MAX_TRIES_ALL);
+        assert_eq!(wrong, MAX_TRIES_ALL - MAX_TRIES as usize - 1);
+        assert!(gate.wrong.len() <= MAX_TRIES_ALL);
         assert!(matches!(gate.try_pin(ip(2), "042917", t0), Err(PinError::Locked(_))));
         assert_eq!(gate.try_pin(ip(2), "042917", t0 + LOCKOUT), Ok(()));
-        assert!(gate.wrong.is_empty());
+        assert!(gate.wrong.is_empty() && gate.all.is_empty());
+    }
+
+    /// Two hours of guessing as fast as allowed, one try a second from each address.
+    #[test]
+    fn pin_guess_rate() {
+        let ip = |n: u32| IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + n));
+        let t0 = Instant::now();
+        let guess = |addresses: u32| {
+            let mut gate = Gate::with("042917".into(), "t0k3n".into());
+            let mut wrong: Vec<u64> = Vec::new();
+            for s in 0..7200 {
+                let now = t0 + Duration::from_secs(s);
+                for n in 0..addresses {
+                    // A new address each time when there are many.
+                    let from = if addresses == 1 { ip(1) } else { ip(10 + s as u32 * addresses + n) };
+                    if gate.try_pin(from, "000000", now) == Err(PinError::Wrong) {
+                        wrong.push(s);
+                    }
+                }
+                // One device alone never locks out another.
+                if addresses == 1 {
+                    assert_eq!(gate.try_pin(ip(2), "042917", now), Ok(()));
+                }
+            }
+            // The most in any minute.
+            wrong.iter().map(|&s| wrong.iter().filter(|&&t| t >= s && t < s + 60).count()).max().unwrap()
+        };
+        assert_eq!(guess(1), MAX_TRIES as usize);
+        assert_eq!(guess(20), 10);
     }
 
     /// A server's context on a folder of its own, for requests sent through `http::serve`.
@@ -1019,8 +1046,16 @@ mod tests {
         assert!(answer.starts_with("HTTP/1.1 200") && answer.contains("\"room\":"), "{}", answer);
         assert_eq!(ctx.shared.lock().unwrap().activity.last, old);
         put(address, "a.txt", "Content-Length: 1\r\n", "x");
-        assert!(ctx.shared.lock().unwrap().activity.last > old);
-        assert_eq!(ctx.shared.lock().unwrap().activity.busy, 0);
+        // The answer arrives before the server's thread is done with the upload.
+        let used = || {
+            let activity = ctx.shared.lock().unwrap().activity;
+            activity.last > old && activity.busy == 0
+        };
+        let start = Instant::now();
+        while !used() && start.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(used());
         fs::remove_dir_all(&root).ok();
     }
 
