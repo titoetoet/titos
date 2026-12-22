@@ -125,12 +125,14 @@ rm -f "$OUT/$NAME.tar"
 	{ echo "The package doesn't hold the whole stage." >&2; exit 1; }
 rm -rf "$STAGE"
 
-python3 -I - "$OUT/$PKG.json" "$VERSION" "$BUILD" "$GIT" "$PLATFORM" "$(sha256sum "$OUT/$NAME" | cut -d ' ' -f 1)" \
+# The whole commit id: titos-publish.sh tags it, not whatever main is by then.
+COMMIT=$(git -C "$ROOT" rev-parse HEAD)
+python3 -I - "$OUT/$PKG.json" "$COMMIT" "$VERSION" "$BUILD" "$GIT" "$PLATFORM" "$(sha256sum "$OUT/$NAME" | cut -d ' ' -f 1)" \
 	"$(stat -c %s "$OUT/$NAME")" "$UNPACKED" "$TITOS_RELEASE_DIRTY" <<'EOF'
 import json, sys
-path, version, build, git, platform, sha, size, unpacked, dirty = sys.argv[1:]
+path, commit, version, build, git, platform, sha, size, unpacked, dirty = sys.argv[1:]
 with open(path, "w") as f:
-    json.dump({"version": version, "build": int(build), "git": git, "platform": platform, "sha256": sha,
+    json.dump({"version": version, "build": int(build), "git": git, "commit": commit, "platform": platform, "sha256": sha,
                "size": int(size), "unpacked": int(unpacked), "trial": dirty == "1"}, f, indent=2)
     f.write("\n")
 EOF

@@ -36,6 +36,15 @@ for p in "$@"; do
 			{ echo "$p is a trial package (TITOS_RELEASE_DIRTY=1), or not made by titos-package.sh: not for GitHub." >&2; exit 1; } ;;
 	esac
 done
+# The commit the packages were built from (titos-package.sh), one for all of them: the release's
+# tag goes there. Without it GitHub tags the tip of main, which may have moved on since the build
+# (in CI the approval comes after it).
+# shellcheck disable=SC2046 # one path per package
+COMMIT=$(python3 -I -c '
+import json, re, sys
+commits = {json.load(open(p[:-len(".tar.gz")] + ".json")).get("commit", "") for p in sys.argv[1:]}
+c = commits.pop() if len(commits) == 1 else ""
+print(c if re.fullmatch("[0-9a-f]{40}", c) else "")' "$@" 2> /dev/null) || COMMIT=
 echo "Platforms: $(python3 -I -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1]))["packages"]))' "$MANIFEST")"
 
 # titos-0.1.0-b1234-oasis3.tar.gz → v0.1.0-b1234
@@ -80,7 +89,8 @@ case $DEST in
 		# Created as a draft with the tarball first, published with the manifest: "latest"
 		# only ever points at a complete release.
 		# shellcheck disable=SC2086 # paths without spaces
-		gh release create "$TAG" --repo "$REPO" --draft --title "Titos $TAG" --notes-file /dev/null $FILES
+		[ -n "$COMMIT" ] || { echo "The packages don't say which commit they are (or not the same one): mise run titos:package." >&2; exit 1; }
+		gh release create "$TAG" --repo "$REPO" --target "$COMMIT" --draft --title "Titos $TAG" --notes-file /dev/null $FILES
 		gh release upload "$TAG" --repo "$REPO" "$MANIFEST"
 		gh release edit "$TAG" --repo "$REPO" --draft=false --latest
 		;;

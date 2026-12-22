@@ -75,7 +75,7 @@ release() { # BUILD: a finished release of it in $O
 	for p in oasis2 oasis3; do
 		echo "$p" > "$O/titos-0.1.0-b$1-$p.tar.gz"
 		echo sig > "$O/titos-0.1.0-b$1-$p.tar.gz.minisig"
-		echo '{"trial": false}' > "$O/titos-0.1.0-b$1-$p.json"
+		echo "{\"trial\": false, \"commit\": \"${2:-0123456789abcdef0123456789abcdef01234567}\"}" > "$O/titos-0.1.0-b$1-$p.json"
 	done
 	echo "{\"build\": $1, \"packages\": {\"oasis2\": {}, \"oasis3\": {}}}" > "$O/latest.json"
 }
@@ -110,12 +110,21 @@ expect "… the packages in a draft first, latest last" 0 "" sh -c '
 	[ "$(sed "s/ --.*//" "$1")" = "gh release create v0.1.0-b1664
 gh release upload v0.1.0-b1664
 gh release edit v0.1.0-b1664" ] && sed -n 3p "$1" | grep -q -- "--draft=false --latest"' - "$WORK/gh.log"
+expect "… the tag on the commit that was built" 0 "--target 0123456789abcdef0123456789abcdef01234567 --draft" sed -n 1p "$WORK/gh.log"
 rm -f "$WORK/gh.log"
 expect "higher build, manifest by URL: published" 0 "Published v0.1.0-b1664" \
 	env TITOS_PUBLISHED_MANIFEST="file://$WORK/published.json" deploy/titos-publish.sh
 rm -f "$WORK/gh.log" "$WORK/published.json"
 expect "TITOS_PUBLISH_FIRST=1: nothing to compare with" 0 "Published v0.1.0-b1664" env TITOS_PUBLISH_FIRST=1 deploy/titos-publish.sh
 rm -f "$WORK/gh.log"
+
+release 1664 main
+expect "packages that don't say their commit: refused" 1 "don't say which commit" env TITOS_PUBLISH_FIRST=1 deploy/titos-publish.sh
+release 1664
+sed -i 's/0123/abcd/' "$O/titos-0.1.0-b1664-oasis2.json"
+expect "packages of two commits: refused" 1 "don't say which commit" env TITOS_PUBLISH_FIRST=1 deploy/titos-publish.sh
+no_gh "packages without one commit"
+release 1664
 
 if command -v rsync > /dev/null; then
 	unset TITOS_PUBLISHED_MANIFEST
@@ -225,6 +234,7 @@ expect "… both in the manifest" 0 "['oasis2', 'oasis3']" json "$O/latest.json"
 expect "… the first one's signature stays" 0 "" cmp "$WORK/first.minisig" "$O/$A.tar.gz.minisig"
 published 1699
 expect "… published" 0 "Published v0.1.0-b1700" deploy/titos-publish.sh
+expect "… tagged where it was built" 0 "--target $(git rev-parse HEAD) --draft" cat "$WORK/gh.log"
 expect "… both packages, signed" 0 "$B.tar.gz $O/$B.tar.gz.minisig $O/$A.tar.gz $O/$A.tar.gz.minisig" cat "$WORK/gh.log"
 rm -f "$WORK/gh.log"
 
