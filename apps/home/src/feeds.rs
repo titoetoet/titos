@@ -39,6 +39,14 @@ const ARTICLES_VERSION: u32 = 2;
 /// downloading its page.
 const FULL_CONTENT_LEN: usize = 1500;
 
+/// A larger feed, picture or page is refused: several are downloaded at once, in memory.
+const MAX_FEED_SIZE: u64 = 2 << 20;
+const MAX_IMAGE_SIZE: u64 = 3 << 20;
+pub const MAX_PAGE_SIZE: u64 = 5 << 20;
+/// A picture of more pixels isn't decoded for its thumbnail: a few MB can hold a huge one
+/// (a progressive JPEG takes several bytes per pixel, in each of the threads making thumbnails).
+const MAX_IMAGE_PIXELS: u64 = 16_000_000;
+
 /// Articles kept per feed (saved articles are always kept).
 const MAX_ITEMS_PER_FEED: usize = 40;
 /// Length of the plain-text summary shown in the list.
@@ -521,25 +529,35 @@ pub fn host(url: &str) -> String {
 
 // ------------------------------------------------------------------ Fetching
 
-/// Downloads `url` with curl.
-pub fn download(url: &str, max_time: u32) -> Result<Vec<u8>, Error> {
-    curl(url, None, max_time)
+/// Downloads `url` with curl, `max_size` bytes at most.
+pub fn download(url: &str, max_time: u32, max_size: u64) -> Result<Vec<u8>, Error> {
+    curl(url, None, max_time, max_size)
 }
 
 /// GET `url`, or POST the form `body` to it.
-fn curl(url: &str, body: Option<&str>, max_time: u32) -> Result<Vec<u8>, Error> {
+fn curl(url: &str, body: Option<&str>, max_time: u32, max_size: u64) -> Result<Vec<u8>, Error> {
     // Wi-Fi may have been turned off to save the battery (`ui::net`).
-    ui::net::ensure_online(ui::net::WAIT);
+    let online = ui::net::ensure_online(ui::net::WAIT);
     let mut command = Command::new("curl");
-    command.args(["-fsSL", "--compressed", "--max-redirs", "5"])
+    command.args(["-fsSL", "--compressed", "--max-redirs", "5", "--proto", "=https,http"])
+           .args(["--max-filesize", &max_size.to_string()])
            .args(["-m", &max_time.to_string(), "--connect-timeout", "10"])
            .args(["-A", "Mozilla/5.0 (Linux; Kindle) Titos/1.0 RSS"]);
     if let Some(body) = body {
         command.args(["-H", "Content-Type: application/x-www-form-urlencoded;charset=UTF-8"])
                .args(["--data-binary", body]);
     }
-    let output = command.arg("--").arg(url).output()?;
+    let output = ui::net::output_within(command.arg("--").arg(url), max_size)?
+        .ok_or_else(|| too_large(max_size))?;
     if !output.status.success() {
+        // `--max-filesize`, from the size the server says.
+        if output.status.code() == Some(63) {
+            return Err(too_large(max_size));
+        }
+        // What a prefetch and the user are told; `prefetch_articles` knows it.
+        if !online {
+            return Err(format_err!("no connection"));
+        }
         let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let message = message.strip_prefix("curl: ").unwrap_or(&message).to_string();
         return Err(format_err!("{}", if message.is_empty() { format!("curl failed ({})", output.status) } else { message }));
@@ -547,10 +565,14 @@ fn curl(url: &str, body: Option<&str>, max_time: u32) -> Result<Vec<u8>, Error> 
     Ok(output.stdout)
 }
 
+fn too_large(max_size: u64) -> Error {
+    format_err!("over {} MB", max_size >> 20)
+}
+
 /// Downloads and parses one feed.
 pub fn fetch(feed: &Feed) -> FetchResult {
     let now = Utc::now().timestamp();
-    match download(&feed.url, 40).and_then(|buf| parse_feed(&decode_text(&buf), &feed.url, now)) {
+    match download(&feed.url, 40, MAX_FEED_SIZE).and_then(|buf| parse_feed(&decode_text(&buf), &feed.url, now)) {
         Ok((title, items)) => FetchResult { url: feed.url.clone(), title, items: Ok(items) },
         Err(e) => FetchResult { url: feed.url.clone(), title: None, items: Err(format!("{:#}", e)) },
     }
@@ -567,7 +589,10 @@ pub fn make_thumb(item: &Item) -> bool {
     if path.exists() {
         return false;
     }
-    let result = download(url, 30).and_then(|buf| {
+    let result = download(url, 30, MAX_IMAGE_SIZE).and_then(|buf| {
+        if !decodable(&buf) {
+            return Err(format_err!("unsupported or oversized image"));
+        }
         let thumb = crate::document::image::thumbnail_gray(&buf, THUMB_WIDTH, THUMB_HEIGHT)
             .ok_or_else(|| format_err!("unsupported or corrupt image"))?;
         if let Some(parent) = path.parent() {
@@ -588,11 +613,18 @@ pub fn make_thumb(item: &Item) -> bool {
     }
 }
 
+/// Whether the picture's header says a size worth decoding.
+fn decodable(buf: &[u8]) -> bool {
+    image::ImageReader::new(io::Cursor::new(buf)).with_guessed_format().ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .is_some_and(|(width, height)| width as u64 * height as u64 <= MAX_IMAGE_PIXELS)
+}
+
 /// Downloads the web page of `item` and saves the article's text found in it
 /// (see `Item::cached_article`).
 pub fn fetch_article(item: &Item) -> Result<(), Error> {
     let link = resolve_link(&item.link)?;
-    let page = download(&link, 25)?;
+    let page = download(&link, 25, MAX_PAGE_SIZE)?;
     let body = crate::readable::article(&decode_text(&page), &link)
         .ok_or_else(|| format_err!("no article found in the page"))?;
     let path = item.article_path();
@@ -692,7 +724,7 @@ fn google_news_target(link: &str) -> Result<String, Error> {
     let id = link.split("/articles/").nth(1).and_then(|rest| rest.split(['?', '#', '/']).next())
                  .filter(|id| !id.is_empty())
                  .ok_or_else(|| format_err!("not a Google News article link"))?;
-    let page = decode_text(&download(&format!("https://news.google.com/rss/articles/{}", id), 25)?);
+    let page = decode_text(&download(&format!("https://news.google.com/rss/articles/{}", id), 25, MAX_PAGE_SIZE)?);
     let attr = |name: &str| {
         let start = page.find(&format!("{}=\"", name))? + name.len() + 2;
         page[start..].find('"').map(|end| page[start..start + end].to_string())
@@ -705,7 +737,7 @@ fn google_news_target(link: &str) -> Result<String, Error> {
         id, timestamp.parse::<i64>().unwrap_or(0), signature]);
     let form = serde_json::json!([[["Fbv4je", request.to_string(), null, "generic"]]]).to_string();
     let body = format!("f.req={}", percent_encoding::utf8_percent_encode(&form, percent_encoding::NON_ALPHANUMERIC));
-    let answer = decode_text(&curl("https://news.google.com/_/DotsSplashUi/data/batchexecute", Some(&body), 25)?);
+    let answer = decode_text(&curl("https://news.google.com/_/DotsSplashUi/data/batchexecute", Some(&body), 25, MAX_PAGE_SIZE)?);
     google_news_answer(&answer).ok_or_else(|| format_err!("unexpected answer from Google News"))
 }
 
@@ -1471,6 +1503,51 @@ mod tests {
                 assert!(soup[i..].is_char_boundary(parse_tag(&soup[i..]).2), "{}", soup);
             }
         }
+    }
+
+    #[test]
+    fn oversized_pictures_are_not_decoded() {
+        let png = |width, height| {
+            let mut buf = Vec::new();
+            image::DynamicImage::ImageLuma8(image::GrayImage::new(width, height))
+                .write_to(&mut io::Cursor::new(&mut buf), image::ImageFormat::Png).unwrap();
+            buf
+        };
+        assert!(decodable(&png(1200, 800)));
+        // Its header is enough to refuse it.
+        let mut huge = png(1, 1);
+        huge[16..20].copy_from_slice(&5000u32.to_be_bytes());
+        huge[20..24].copy_from_slice(&5000u32.to_be_bytes());
+        let crc = png_crc(&huge[12..29]);
+        huge[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert!(!decodable(&huge));
+        assert!(!decodable(b"not a picture"));
+    }
+
+    fn png_crc(data: &[u8]) -> u32 {
+        !data.iter().fold(!0u32, |crc, &b| (0..8).fold(crc ^ b as u32, |c, _| (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg())))
+    }
+
+    /// curl against a server of our own: the size caps hold whatever the server says.
+    #[test]
+    fn downloads_are_capped() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (header, body) in [("Content-Length: 1000\r\n", 1000), ("Content-Length: 3000\r\n", 3000), ("", 3000)] {
+                let mut stream = listener.accept().unwrap().0;
+                stream.read(&mut [0; 4096]).ok();
+                stream.write_all(format!("HTTP/1.1 200 OK\r\n{}Connection: close\r\n\r\n", header).as_bytes()).ok();
+                stream.write_all(&vec![b'a'; body]).ok();
+            }
+        });
+        assert_eq!(download(&url, 5, 2000).unwrap().len(), 1000);
+        for _ in 0..2 {
+            assert!(download(&url, 5, 2000).unwrap_err().to_string().starts_with("over"));
+        }
+        // Other protocols aren't followed.
+        assert!(download("file:///etc/hostname", 5, 2000).is_err());
     }
 
     #[test]

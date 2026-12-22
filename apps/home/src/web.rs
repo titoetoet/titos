@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Error, Context, format_err};
 use dom_query::{Document, NodeRef};
 use url::Url;
-use crate::feeds::{self, decode_text, escape};
+use crate::feeds::{self, decode_text, escape, MAX_PAGE_SIZE};
 use ui::adblock::Engine;
 
 /// `<meta name="titos-url" content="…">`: the original address of a page made here.
@@ -32,8 +32,6 @@ const MAX_ASSETS: usize = 40;
 const MAX_ASSET_SIZE: u64 = 2 << 20;
 /// The files of a page, at most (the page itself apart).
 const MAX_ASSETS_SIZE: u64 = 8 << 20;
-/// A larger page is refused.
-const MAX_PAGE_SIZE: u64 = 5 << 20;
 /// Downloads at once.
 const THREADS: usize = 6;
 /// Pages kept in the cache, and their size: `/var/tmp` is in memory on the Kindle (64 MB for all
@@ -143,7 +141,7 @@ fn save_page(link: &str, dir: &Path) -> Result<PathBuf, Error> {
 /// styled like `feeds::article_html`'s, with the `URL_META` meta. Blocking.
 pub fn reader_page(url: &str) -> Result<String, Error> {
     let link = feeds::resolve_link(url)?;
-    let html = decode_text(&feeds::download(&link, 25)?);
+    let html = decode_text(&feeds::download(&link, 25, MAX_PAGE_SIZE)?);
     let body = crate::readable::article(&html, &link).ok_or_else(|| format_err!("no article found in the page"))?;
     let doc = Document::from(html.as_str());
     let title = doc.select("meta[property=\"og:title\"]").attr("content")
