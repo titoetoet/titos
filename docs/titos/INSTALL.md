@@ -35,7 +35,8 @@ installer.sh:
   /proc/usid → máy có được hỗ trợ không (Oasis 2, Oasis 3, Paperwhite 12)
   /lib/ld-linux-armhf.so.3 → oasis3 (hard-float) | /lib/ld-linux.so.3 → oasis2 (soft-float):
     gói theo ABI của firmware, không theo model (không có loader nào: theo model)
-  GET releases/latest/download/latest.json (curl của Kindle, HTTPS)
+  GET releases/latest/download/latest.json (curl của Kindle; chỉ HTTPS, kể cả redirect:
+    --proto =https --proto-redir =https; URL gói trong manifest không phải https thì từ chối)
   kiểm tra chỗ trống trên /mnt/us (gói) và /var/local (giải nén)
   tải gói → /mnt/us/.titos-install (tiếp tục được), kiểm tra size + sha256
   giải nén vào /var/local/.titos-install, kiểm tra build trong titos/VERSION
@@ -137,6 +138,27 @@ Settings hiện **chưa có công tắc** "Open at startup" trong giao diện (c
 `kindle-setup.sh` chạy sau **mỗi** deploy và cập nhật (`post-update.sh`), nên `custom-mode.sh` và màn
 hình tiến trình trên `/mnt/us/custom` luôn cùng phiên bản với Titos. File được thay bằng file mới
 (`mv`, inode khác), không ghi đè lên chỗ cũ: `progress.sh` đang chạy nền vẫn đọc trọn bản cũ.
+
+## 3b. Chữ ký của lần cài đầu (chưa làm)
+
+Lần cài đầu chỉ tin `sha256` trong `latest.json`, mà `latest.json` không có chữ ký: thứ bảo vệ duy nhất
+là TLS tới GitHub (từ 2026-12-22 installer chỉ nhận https, cả ở redirect lẫn URL gói). Bản cập nhật thì
+Titos tự kiểm chữ ký minisign (`UPDATE.md`). Để lần cài đầu cũng kiểm chữ ký cần:
+
+1. Một bộ kiểm minisign (Ed25519) chạy được trước khi có Titos: binary tĩnh, **hai bản** (soft-float cho
+   Oasis 2, hard-float cho Oasis 3 / Paperwhite 12), ví dụ một `titos-verify` nhỏ viết bằng Rust với
+   crate `minisign-verify` đang dùng, khoá công khai `deploy/titos-update.pub` nhúng sẵn. `openssl`
+   trên Kindle không dùng được cho việc này (không chắc có Ed25519, và minisign ký BLAKE2b của file).
+2. Đưa hai binary vào gói KPM (`deploy/installer-build.sh`; `Titos.sh` chép tay qua USB chỉ là một file
+   shell nên phải nhúng base64, ~200–400 KB mỗi bản, hoặc bỏ đường chép tay). Installer chọn bản theo
+   loader như `platform()`.
+3. Installer tải thêm `<gói>.minisig` (đã có tên trong `latest.json`), chạy bộ kiểm với gói, và so
+   `build` trong trusted comment (`titos <build> <version>`) với manifest, như `apps/home/src/update.rs`.
+   Kiểm không được thì không cài.
+4. CI build hai binary đó, và `tools/test-installer.sh` ký gói giả bằng một khoá test (installer cần
+   một biến `TITOS_PUBKEY` chỉ cho test, hoặc bộ kiểm nhận khoá qua tham số).
+
+Việc này đụng `deploy/` và `.github/`, nên để riêng.
 
 ## 4. Phải thử trên máy thật
 

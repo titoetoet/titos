@@ -36,7 +36,6 @@ ERROR_TXT="$US/documents/Titos install - error.txt"
 # Paperwhite 12: how to have Titos open at startup (titos.sh writes there how it went).
 STARTUP_NAME="Titos - open at startup"
 STARTUP_TXT="$US/documents/$STARTUP_NAME.txt"
-HANDOFF=${TITOS_HANDOFF_FILE:-/tmp/titos_handoff.json}
 LOCK=$STATE/titos-installer.lock
 FBINK=$US/libkh/bin/fbink
 # Room kept besides the package (KB), as kindle-install.sh does.
@@ -156,8 +155,13 @@ sha256() {
 	fi
 }
 
+# HTTPS only, redirects too (GitHub's go to another host): the manifest's sha256 is all that
+# vouches for the package (no signature is checked here yet, docs/titos/INSTALL.md §4), so
+# neither may come over a connection anyone on the Wi-Fi can rewrite.
+HTTPS_ONLY="--proto =https --proto-redir =https"
 fetch() {
-	curl -fsSL --connect-timeout 20 --max-time 60 --proto =https,http "$1" -o "$2"
+	# shellcheck disable=SC2086 # HTTPS_ONLY: four words
+	curl -fsSL --connect-timeout 20 --max-time 60 $HTTPS_ONLY "$1" -o "$2"
 }
 
 # Opens Titos (it stops the Amazon UI first), detached: this script ends, Titos stays.
@@ -202,6 +206,10 @@ install() {
 		return 0
 	fi
 
+	case $RELEASES in
+		https://*) ;;
+		*) fail "The address of Titos' releases isn't https." ;;
+	esac
 	mkdir -p "$DOWNLOADS" || fail "Can't write to the Kindle's drive."
 	MANIFEST=$DOWNLOADS/latest.json
 	say "Looking for the latest release…"
@@ -221,7 +229,8 @@ install() {
 	[ -n "$URL" ] || fail "There's no Titos for this Kindle ($PLATFORM) in the latest release."
 	case $SIZE$UNPACKED$BUILD in *[!0-9]* | "") fail "The release's manifest isn't readable." ;; esac
 	case $URL in
-		http://* | https://*) ;;
+		https://*) ;;
+		*://*) fail "The release's manifest names a download that isn't https." ;;
 		*/* | *[!A-Za-z0-9._-]*) fail "The release's manifest isn't readable." ;;
 		*) URL=${RELEASES%/}/$URL ;;
 	esac
@@ -242,8 +251,9 @@ install() {
 	if ! [ -f "$PKG" ] || [ "$(sha256 "$PKG")" != "$SHA" ]; then
 		rm -f "$PKG"
 		say "Downloading Titos $VERSION ($((SIZE / 1048576)) MB)…"
+		# shellcheck disable=SC2086 # HTTPS_ONLY: four words
 		curl -fsSL -C - --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
-			--proto =https,http --max-filesize "$SIZE" -o "$PKG.part" "$URL" 2>> "$LOG" &
+			$HTTPS_ONLY --max-filesize "$SIZE" -o "$PKG.part" "$URL" 2>> "$LOG" &
 		CURL=$!
 		last=""
 		while kill -0 $CURL 2> /dev/null; do

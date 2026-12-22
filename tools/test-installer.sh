@@ -1,8 +1,10 @@
 #! /bin/sh
 # Host test of the installer (system/install/installer.sh, inside the built Titos.sh) and of
-# scripts/autostart.sh, without a Kindle: a fake release served over HTTP on 127.0.0.1, and
+# scripts/autostart.sh, without a Kindle: a fake release served over HTTPS on 127.0.0.1 (a
+# certificate made here, which curl is told to trust: the installer takes nothing but https), and
 # /var/local, /mnt/us, /proc/usid moved into a temporary folder (installer.sh's TITOS_*).
 #   tools/test-installer.sh        (mise run installer:test)
+# shellcheck disable=SC2034 # out, status: read by check's eval
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/titos-installer-test.XXXXXX")
@@ -63,7 +65,7 @@ manifest() {
 	      "unpacked": 1
 	    },
 	    "oasis3": {
-	      "url": "titos-0.9.0-b4242-oasis3.tar.gz",
+	      "url": "${2:-titos-0.9.0-b4242-oasis3.tar.gz}",
 	      "size": $SIZE,
 	      "sha256": "$1",
 	      "minisig": "titos-0.9.0-b4242-oasis3.tar.gz.minisig",
@@ -75,12 +77,50 @@ manifest() {
 }
 manifest "$SHA"
 
-PORT=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-python3 -I -m http.server "$PORT" --bind 127.0.0.1 --directory "$REL" > /dev/null 2>&1 &
+# HTTPS, with a certificate of its own for 127.0.0.1; curl (the installer's too) trusts it.
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
+	-keyout "$WORK/key.pem" -out "$WORK/cert.pem" > /dev/null 2>&1
+export CURL_CA_BUNDLE=$WORK/cert.pem
+python3 -I - "$REL" "$WORK/cert.pem" "$WORK/key.pem" "$WORK/port" > /dev/null 2>&1 <<- 'EOF2' &
+	import functools, http.server, os, ssl, sys
+	class Handler(http.server.SimpleHTTPRequestHandler):
+	    # /to-http/<file>: sent on to the same file over plain http (HTTP_PORT, written later).
+	    def do_GET(self):
+	        if self.path.startswith("/to-http/"):
+	            port = open(sys.argv[4] + ".http").read().strip()
+	            self.send_response(302)
+	            self.send_header("Location", "http://127.0.0.1:%s/%s" % (port, self.path[9:]))
+	            self.end_headers()
+	        else:
+	            super().do_GET()
+	handler = functools.partial(Handler, directory=sys.argv[1])
+	server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+	context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+	context.load_cert_chain(sys.argv[2], sys.argv[3])
+	server.socket = context.wrap_socket(server.socket, server_side=True)
+	open(sys.argv[4] + ".new", "w").write(str(server.server_address[1]))
+	os.rename(sys.argv[4] + ".new", sys.argv[4])
+	server.serve_forever()
+EOF2
 SERVER=$!
 i=0
-until curl -fs -o /dev/null "http://127.0.0.1:$PORT/latest.json"; do
+until [ -s "$WORK/port" ] && curl -fs -o /dev/null "https://127.0.0.1:$(cat "$WORK/port")/latest.json"; do
 	i=$((i + 1)); [ $i -lt 50 ] || { echo "The test server didn't start." >&2; exit 1; }; sleep 0.1
+done
+PORT=$(cat "$WORK/port")
+# The same files over plain http, for the redirect the installer must not follow.
+python3 -I - "$REL" "$WORK/port.http" > /dev/null 2>&1 <<- 'EOF2' &
+	import functools, http.server, os, sys
+	handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
+	server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+	open(sys.argv[2] + ".new", "w").write(str(server.server_address[1]))
+	os.rename(sys.argv[2] + ".new", sys.argv[2])
+	server.serve_forever()
+EOF2
+SERVER="$SERVER $!"
+i=0
+until [ -s "$WORK/port.http" ] && curl -fsL -o /dev/null "https://127.0.0.1:$PORT/to-http/latest.json"; do
+	i=$((i + 1)); [ $i -lt 50 ] || { echo "The test's http server didn't start." >&2; exit 1; }; sleep 0.1
 done
 
 # One Kindle: /var/local, /mnt/us, /proc/usid. $1: a serial number.
@@ -89,7 +129,7 @@ kindle() {
 	rm -rf "$K"
 	mkdir -p "$K/local" "$K/us/documents" "$K/state" "$K/lib"
 	echo "$1" > "$K/usid"
-	export TITOS_RELEASES="http://127.0.0.1:$PORT/" TITOS_LOCAL=$K/local TITOS_USERSTORE=$K/us TITOS_USID=$K/usid TITOS_LIB=$K/lib \
+	export TITOS_RELEASES="https://127.0.0.1:$PORT/" TITOS_LOCAL=$K/local TITOS_USERSTORE=$K/us TITOS_USID=$K/usid TITOS_LIB=$K/lib \
 		TITOS_STATE=$K/state TITOS_HANDOFF_FILE=$K/handoff.json TITOS_QUIET=1 TITOS_NO_START=1 \
 		TITOS_EMERGENCY=$K/us/emergency.sh TITOS_AUTOSTART=$K/us/custom/titos-autostart.sh TITOS_UPSTART=$K/upstart-titos.conf
 }
@@ -161,6 +201,29 @@ check "Damaged download: refused, nothing installed" '! [ -e "$K/local/titos" ] 
 manifest "$SHA"
 sh "$INSTALLER" install > /dev/null 2>&1 || true
 check "Tried again: installed, the error gone" '[ -x "$K/local/titos/titos" ] && ! [ -e "$K/us/documents/Titos install - error.txt" ]'
+
+# https only: the releases' address, and the download the manifest names.
+kindle G000WP0000000000
+TITOS_RELEASES="http://127.0.0.1:$PORT/" sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Releases over http: refused, nothing fetched" '! [ -e "$K/local/titos" ] && ! [ -e "$K/us/.titos-install/latest.json" ] && grep -q "isn.t https" "$K/us/documents/Titos install - error.txt"'
+for url in "http://127.0.0.1:$PORT/titos-0.9.0-b4242-oasis3.tar.gz" "ftp://127.0.0.1/titos-0.9.0-b4242-oasis3.tar.gz"; do
+	manifest "$SHA" "$url"
+	kindle G000WP0000000000
+	sh "$INSTALLER" install > /dev/null 2>&1 || true
+	check "Manifest naming a download over ${url%%:*}: refused, nothing downloaded" '! [ -e "$K/local/titos" ] && ! ls "$K/us/.titos-install" | grep -q titos- && grep -q "isn.t https" "$K/us/documents/Titos install - error.txt"'
+done
+# An https address that redirects to http (the test's curl follows it, see above): not followed.
+manifest "$SHA" "https://127.0.0.1:$PORT/to-http/titos-0.9.0-b4242-oasis3.tar.gz"
+kindle G000WP0000000000
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Download redirected from https to http: not followed, nothing installed" '! [ -e "$K/local/titos" ] && grep -q "stopped" "$K/us/documents/Titos install - error.txt"'
+manifest "$SHA" "https://127.0.0.1:$PORT/titos-0.9.0-b4242-oasis3.tar.gz"
+kindle G000WP0000000000
+sh "$INSTALLER" install > /dev/null 2>&1 || true
+check "Manifest naming a download over https: installed" '[ -x "$K/local/titos/titos" ]'
+manifest "$SHA"
+kindle G000WP0000000000
+sh "$INSTALLER" install > /dev/null 2>&1 || true
 
 # ------------------------------------------------------------------ autostart.sh
 
