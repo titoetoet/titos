@@ -17,6 +17,9 @@ fn checking() -> Row {
     Row::new(Kind::Text("Checking…".to_string()), None)
 }
 
+/// What a tap says on a control whose value isn't read yet.
+const STILL_CHECKING: &str = "Still checking: a moment.";
+
 /// The orientations: the rotation lock's value, the choice's label, what it does.
 const ORIENTATIONS: [(Option<&str>, &str, &str); 4] = [
     (None, "Auto", "The screen turns with the Kindle"),
@@ -76,9 +79,15 @@ impl SettingsApp {
             },
 
             // ---------------------------------------------------------------- Resting
-            Page::AutoSleep => SLEEP_CHOICES.iter().map(|&m| {
-                radio(&format!("After {} minutes", m), d.sleep_secs == m * 60, Action::SetSleep(m * 60))
-            }).collect(),
+            Page::AutoSleep => {
+                let known = d.known.contains(&Probe::SleepTimeout);
+                let mut rows: Vec<Row> = if known { Vec::new() } else { vec![checking()] };
+                rows.extend(SLEEP_CHOICES.iter().map(|&m| {
+                    let action = if known { Action::SetSleep(m * 60) } else { Action::Unavailable(STILL_CHECKING) };
+                    radio(&format!("After {} minutes", m), known && d.sleep_secs == m * 60, action)
+                }));
+                rows
+            },
             Page::WifiIdle => {
                 let mut rows = vec![Row::new(Kind::Text("Wi-Fi turns off by itself after this long without traffic. \
                     Never while an SSH session or Wi-Fi Transfer uses it, nor while SSH over Wi-Fi is on \
@@ -510,7 +519,9 @@ impl SettingsApp {
         }
         rows.push(section("Day"));
         // powerd's automatic brightness needs the light sensor (only the Signature Edition of the Paperwhite 12).
-        if CURRENT_DEVICE.has_lightsensor() {
+        if CURRENT_DEVICE.has_lightsensor() && !self.data.known.contains(&Probe::Light) {
+            rows.push(Row::new(Kind::Text("Auto brightness: checking…".to_string()), None));
+        } else if CURRENT_DEVICE.has_lightsensor() {
             rows.push(toggle("sun-auto", "Auto brightness", Some("The light follows the room's"), self.data.light.auto, Action::ToggleAutoBrightness));
         }
         if warm {
@@ -1068,14 +1079,18 @@ impl SettingsApp {
         if d.usb_drive {
             usb.push_str(" Drive mode is on now (exported to the computer).");
         }
-        let switch = |on: bool| if d.usb_switching { Action::Unavailable("Switching the USB mode…") } else { Action::SetUsbSsh(on) };
+        // Not read yet: neither is chosen, and a tap changes nothing ("SSH" when it's already on
+        // would restart it under a running session).
+        let usb_known = d.known.contains(&Probe::Usb);
+        let switch = |on: bool| if d.usb_switching { Action::Unavailable("Switching the USB mode…") }
+            else if !usb_known { Action::Unavailable(STILL_CHECKING) } else { Action::SetUsbSsh(on) };
         vec![
             nav("wifi", "Wi-Fi", Some(wifi), None, Action::Open(Page::Network)),
             nav("bluetooth", "Bluetooth", Some(bt), None, Action::Open(Page::Bluetooth)),
             section("USB cable"),
             choice("usb", "On a computer",
-                   if d.usb_switching { Some("Switching…") } else { (!d.known.contains(&Probe::Usb)).then_some("Checking…") },
-                   &[("USB drive", switch(false)), ("SSH", switch(true))], d.usb_ssh as usize),
+                   if d.usb_switching { Some("Switching…") } else { (!usb_known).then_some("Checking…") },
+                   &[("USB drive", switch(false)), ("SSH", switch(true))], if usb_known { d.usb_ssh as usize } else { 2 }),
             Row::new(Kind::Text(usb), None),
             nav("terminal", &format!("SSH: {}", self.read_or(Probe::Ssh, if d.ssh { "running" } else { "stopped" })), Some("Remote access (advanced)".to_string()),
                 None, Action::Open(Page::Ssh)),

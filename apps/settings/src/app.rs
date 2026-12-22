@@ -2925,6 +2925,24 @@ mod tests {
     }
 
     #[test]
+    fn what_is_not_read_yet_cannot_be_changed() {
+        let (mut app, _hub, _events, _device) = app();
+        let offers = |app: &SettingsApp| app.rows().iter().any(|row| {
+            let changes = |a: &Action| matches!(a, Action::SetSleep(_) | Action::SetUsbSsh(_));
+            match &row.kind {
+                Kind::Choice { actions, .. } => actions.iter().any(changes),
+                _ => row.action.as_ref().is_some_and(changes),
+            }
+        });
+        for (page, probe) in [(Page::AutoSleep, Probe::SleepTimeout), (Page::Connections, Probe::Usb)] {
+            app.stack.push(page);
+            assert!(!offers(&app));
+            app.data.known.insert(probe);
+            assert!(offers(&app));
+        }
+    }
+
+    #[test]
     fn a_scan_waits_for_the_fresh_reading() {
         let (mut app, hub, events, _device) = app();
         // Known off from before, on by now.
