@@ -318,7 +318,7 @@ pub fn check(settings: &UpdateSettings, auto: bool) -> Result<Option<Available>,
 pub fn due(settings: &UpdateSettings, woke: bool) -> bool {
     let every = if woke { WAKE_CHECK_EVERY } else { CHECK_EVERY };
     settings.daily_check && !settings.url.trim().is_empty()
-        && chrono::Utc::now().timestamp() - read_state().last_check >= every
+        && chrono::Utc::now().timestamp().saturating_sub(read_state().last_check) >= every
 }
 
 fn free_kb(path: &Path) -> Option<u64> {
@@ -619,7 +619,7 @@ impl Updater {
         match pending.left(&downloads(), version::build()) {
             Some(Left::Ready(r)) => {
                 let now = chrono::Utc::now().timestamp();
-                if !asked && now - told >= CHECK_EVERY {
+                if !asked && now.saturating_sub(told) >= CHECK_EVERY {
                     hub.send(Event::Notify(format!("Titos {} is ready to install: Settings → This Kindle → Software update.",
                                                    r.available.name()))).ok();
                     change_state(|s| if let Some(p) = s.pending.as_mut() { p.told = now });

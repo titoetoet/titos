@@ -614,7 +614,7 @@ pub fn download(lists: &[String]) -> Result<Filters, String> {
     let mut errors = Vec::new();
     for url in lists {
         let output = Command::new("curl")
-            .args(["-sSL", "--fail", "-m", "120", "--connect-timeout", "15", "--compressed"])
+            .args(["-sSL", "--fail", "-m", "120", "--connect-timeout", "15", "--compressed", "--proto", "=https,http"])
             .args(["--max-filesize", &MAX_LIST_SIZE.to_string()])
             .arg(url)
             .output();

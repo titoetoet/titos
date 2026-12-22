@@ -661,7 +661,7 @@ impl NoArticle {
             .filter(|known: &NoArticle| known.version == ARTICLES_VERSION)
             .unwrap_or_default();
         known.version = ARTICLES_VERSION;
-        known.items.retain(|_, seen| (0..NO_ARTICLE_FOR).contains(&(now - *seen)));
+        known.items.retain(|_, seen| (0..NO_ARTICLE_FOR).contains(&now.saturating_sub(*seen)));
         known
     }
 
@@ -1632,6 +1632,9 @@ mod tests {
         let text = fs::read_to_string(dir.join(NO_ARTICLE_FILE)).unwrap();
         fs::write(dir.join(NO_ARTICLE_FILE), text.replace(&format!("\"version\":{}", ARTICLES_VERSION), "\"version\":0")).unwrap();
         assert!(!NoArticle::load(&dir, now + 20).contains("a"));
+        // Nonsense in a damaged file.
+        fs::write(dir.join(NO_ARTICLE_FILE), format!(r#"{{"version":{},"items":{{"x":{},"y":{}}}}}"#, ARTICLES_VERSION, i64::MIN, i64::MAX)).unwrap();
+        assert!(NoArticle::load(&dir, now).items.is_empty());
         // The reasons that last, and those that don't.
         assert!(too_large(1 << 20).is::<Useless>() && Error::from(Useless::NoArticle).is::<Useless>());
         assert!(!format_err!("The requested URL returned error: 503").is::<Useless>());
