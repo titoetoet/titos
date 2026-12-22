@@ -258,8 +258,6 @@ pub struct RefreshRatePair {
 #[derive(Debug, Clone)]
 pub struct ReaderSettings {
     pub finished: FinishedAction,
-    /// `reading.touch.bottom-right-gesture`.
-    pub bottom_right_gesture: BottomRightGestureAction,
     /// `reading.touch.edge-width`, `corner-width`: the touch regions of two-finger taps,
     /// relative to half the screen's smaller side.
     pub strip_width: f32,
@@ -416,12 +414,6 @@ pub enum FinishedAction {
     Close,
 }
 
-#[derive(Debug, Copy, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum BottomRightGestureAction {
-    ToggleDithered,
-    ToggleInverted,
-}
 
 impl Default for RefreshRateSettings {
     fn default() -> Self {
@@ -458,7 +450,6 @@ impl Default for ReaderSettings {
     fn default() -> Self {
         ReaderSettings {
             finished: FinishedAction::Notify,
-            bottom_right_gesture: BottomRightGestureAction::ToggleDithered,
             strip_width: 0.6,
             corner_width: 0.4,
             font_path: DEFAULT_FONT_PATH.to_string(),

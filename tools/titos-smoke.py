@@ -5,6 +5,8 @@ Run it before a deploy (`mise run titos:smoke`): it builds the emulator, makes a
 its own in a temporary folder (a test book, a test dictionary, no network needed) and checks:
 
   1. a page-turn button turns the page;
+  1b. a swipe with a sharp bend, or two at once (Plato's arrows, corners, cross and diamond),
+      does nothing in a book: no bars, no search, no way out of the book, no page turn;
   2. a held word is selected (drawn black) and the selection bar shows at the bottom when the
      finger lifts, without the reader's bars;
   3. Look Up, in the bar, without dictionaries says how to add one;
@@ -69,9 +71,6 @@ LAST_LINE_BOX = (330, 1500, 490, 1540)
 GAP = (632, 722)           # between the second and the third paragraph
 SEARCH_ICON = (1078, 130)
 MORE = (1094, 1620)        # the toolbar's More
-REFRESH_TRACK = (80, 1220, 140, 1300)    # the More sheet's auto refresh track, left of "4"
-REFRESH_16 = (908, 1260)   # its "16"
-REFRESH_16_BOX = (840, 1230, 870, 1290)  # inside it, left of the label
 SEARCH_ICON_BOX = (30, 925, 90, 975)  # the search bar's magnifier, above the keyboard (the page's margin else)
 SEARCH_BUTTON = (1160, 1575)  # Home's search button
 # Global Search's keyboard: the keys of "viet", the strip's first word, where words are drawn
@@ -236,6 +235,16 @@ def main():
           "the selection bar shows when the finger lifts, the reader's bars don't")
     check('Dictionary: "traveller": no dictionary.' in log, "Look Up without dictionaries says how to add one")
     check("Explain: opened for" in log, "Explain opens its popup")
+
+    print("Bent swipes…")
+    shapes = ["arrow-west", "arrow-east", "arrow-north", "arrow-south", "corner-nw", "corner-ne", "corner-sw",
+              "corner-se", "multicorner-nw", "multicorner-ne", "cross", "diamond"]
+    names = ["g-%s.png" % s for s in shapes]
+    run(run_dir, "; ".join([open_book, "shot g.png"] +
+                           ["shape %s; wait 1; shot %s" % (s, n) for s, n in zip(shapes, names)]))
+    g = read_png(shot("g.png"))
+    changed = [s for s, n in zip(shapes, names) if read_png(shot(n)) != g]
+    check(not changed, "a bent swipe does nothing in a book" + (" (not so: %s)" % ", ".join(changed) if changed else ""))
 
     print("Look Up with a dictionary…")
     make_dictionary(os.path.join(run_dir, "dictionaries", "smoke"))

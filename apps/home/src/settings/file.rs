@@ -13,7 +13,7 @@ use crate::metadata::TextAlign;
 use crate::frontlight::LightLevels;
 use crate::warmth_schedule::WarmthSchedule;
 use crate::night_schedule::NightSchedule;
-use super::{Settings, ButtonScheme, RotationLock, FinishedAction, BottomRightGestureAction, ButtonHoldSettings,
+use super::{Settings, ButtonScheme, RotationLock, FinishedAction, ButtonHoldSettings,
             ParagraphBreakerSettings, RefreshRatePair, TapZones, RefreshRateSettings, ReaderSettings, HomeSettings, HomeLayout,
             LibrarySettings, ImportSettings, BatterySettings, Intermissions, LightPreset};
 
@@ -92,8 +92,6 @@ pub struct Touch {
     /// smaller side.
     pub edge_width: f32,
     pub corner_width: f32,
-    /// A swipe into the bottom right corner: "toggle-dithered" or "toggle-inverted".
-    pub bottom_right_gesture: BottomRightGestureAction,
     /// Where taps turn pages: "kindle" (the left quarter back, the rest forward, the top and
     /// bottom bands the bars) or "columns" (1/5 back, 3/5 the bars, 1/5 forward).
     pub tap_zones: TapZones,
@@ -204,7 +202,6 @@ impl From<Settings> for TitosToml {
                 touch: Touch {
                     edge_width: r.strip_width,
                     corner_width: r.corner_width,
-                    bottom_right_gesture: r.bottom_right_gesture,
                     tap_zones: r.tap_zones,
                 },
             },
@@ -270,7 +267,6 @@ impl From<TitosToml> for Settings {
                                  name: t.home.name.trim().to_string() },
             reader: ReaderSettings {
                 finished: r.finished,
-                bottom_right_gesture: r.touch.bottom_right_gesture,
                 strip_width: r.touch.edge_width,
                 corner_width: r.touch.corner_width,
                 font_path: r.font_folder,
@@ -455,7 +451,6 @@ warmth = 16.666666
         assert_eq!(s.home.max_trash_size, 33_554_432);
         let r = &s.reader;
         assert!(matches!(r.finished, FinishedAction::Close));
-        assert!(matches!(r.bottom_right_gesture, BottomRightGestureAction::ToggleDithered));
         assert_eq!((r.strip_width, r.corner_width), (0.6, 0.4));
         assert_eq!(r.font_path, "/mnt/us/fonts");
         assert_eq!(r.font_family, "Libertinus Serif");
@@ -516,5 +511,14 @@ warmth = 16.666666
         assert_eq!(s.libraries.len(), d.libraries.len());
         assert_eq!(s.time_format, d.time_format);
         assert!(s.frontlight);
+    }
+
+    /// A file written before the reader's bent swipes went: its key is read past, and gone
+    /// at the next save.
+    #[test]
+    fn a_removed_key_is_read_past() {
+        let s: Settings = toml::from_str("[reading.touch]\nbottom-right-gesture = \"toggle-inverted\"\ncorner-width = 0.3\n").unwrap();
+        assert_eq!(s.reader.corner_width, 0.3);
+        assert!(!toml::to_string(&s).unwrap().contains("bottom-right-gesture"));
     }
 }

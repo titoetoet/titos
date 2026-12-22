@@ -46,13 +46,12 @@ use crate::view::notification::Notification;
 use crate::view::explain::Explain;
 use crate::view::footnote::Footnote;
 use crate::view::picture::Picture;
-use crate::settings::{guess_frontlight, FinishedAction, BottomRightGestureAction, ButtonHoldAction, TapZones, TapZone};
+use crate::settings::{FinishedAction, ButtonHoldAction, TapZones, TapZone};
 
 /// The largest text the reading settings offer, in points, whatever `titos.toml` says
 /// (it used to stop at 1.5 times the default size).
 const MAX_FONT_SIZE: f32 = 28.0;
 use crate::document::prepared::{layout_settings, LayoutSettings, PreparedSlot};
-use crate::frontlight::LightLevels;
 use crate::gesture::{GestureEvent, QuickHolds};
 use crate::document::book::{self, Book, Chapter, Pos, Target, Word, ResolvedToc};
 use crate::document::{SimpleTocEntry, TocLocation};
@@ -744,34 +743,6 @@ impl Reader {
         }
     }
 
-    fn text_location_range(&self) -> Option<[Pos; 2]> {
-        let mut min_loc = None;
-        let mut max_loc = None;
-        for chunk in &self.chunks {
-            for word in &self.text[&chunk.location] {
-                let rect = (word.rect * chunk.scale).to_rect();
-                if rect.overlaps(&chunk.frame) {
-                    if let Some(ref mut min) = min_loc {
-                        if word.pos < *min {
-                            *min = word.pos;
-                        }
-                    } else {
-                        min_loc = Some(word.pos);
-                    }
-                    if let Some(ref mut max) = max_loc {
-                        if word.pos > *max {
-                            *max = word.pos;
-                        }
-                    } else {
-                        max_loc = Some(word.pos);
-                    }
-                }
-            }
-        }
-
-        min_loc.and_then(|min| max_loc.map(|max| [min, max]))
-    }
-
     /// The bookmarks on the page shown, which ends at `end` (`Book::page_end`). A bookmark
     /// is where its page started when it was set: with another font size, margins or the
     /// screen turned, the same text is in the middle of a page.
@@ -779,46 +750,6 @@ impl Reader {
         self.info.reader.as_ref()
             .map(|r| bookmarks_on_page(&r.bookmarks, self.current_page, end))
             .unwrap_or_default()
-    }
-
-    fn go_to_bookmark(&mut self, dir: CycleDir, hub: &Hub, rq: &mut RenderQueue, context: &Context) {
-        // Past the ones on this page.
-        let after = self.page_end.unwrap_or(0).max(self.current_page + 1);
-        let loc_bkm = self.info.reader.as_ref().and_then(|r| {
-            match dir {
-                CycleDir::Next => r.bookmarks.range(after ..)
-                                   .next().cloned(),
-                CycleDir::Previous => r.bookmarks.range(.. self.current_page)
-                                       .next_back().cloned(),
-            }
-        });
-
-        if let Some(location) = loc_bkm {
-            self.go_to_page(location, true, hub, rq, context);
-        }
-    }
-
-    fn go_to_annotation(&mut self, dir: CycleDir, hub: &Hub, rq: &mut RenderQueue, context: &Context) {
-        let loc_annot = self.info.reader.as_ref().and_then(|r| {
-            match dir {
-                CycleDir::Next => self.text_location_range().and_then(|[_, max]| {
-                    r.annotations.iter()
-                     .filter(|annot| annot.selection[0] > max)
-                     .map(|annot| annot.selection[0]).min()
-                     
-                }),
-                CycleDir::Previous => self.text_location_range().and_then(|[min, _]| {
-                    r.annotations.iter()
-                     .filter(|annot| annot.selection[1] < min)
-                     .map(|annot| annot.selection[1]).max()
-                     
-                }),
-            }
-        });
-
-        if let Some(location) = loc_annot {
-            self.go_to_page(location, true, hub, rq, context);
-        }
     }
 
     fn go_to_last_page(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &Context) {
@@ -3341,85 +3272,12 @@ impl Reader {
                 }
                 true
             },
-            Event::Gesture(GestureEvent::Arrow { dir, .. }) => {
-                match dir {
-                    Dir::West => {
-                        if self.search.is_none() {
-                            self.go_to_chapter(CycleDir::Previous, hub, rq, context);
-                        } else {
-                            self.go_to_results_page(0, hub, rq, context);
-                        }
-                    },
-                    Dir::East => {
-                        if self.search.is_none() {
-                            self.go_to_chapter(CycleDir::Next, hub, rq, context);
-                        } else {
-                            if let Some(last_page) = self.search.as_ref().unwrap().highlights.len().checked_sub(1) {
-                                self.go_to_results_page(last_page, hub, rq, context);
-                            }
-                        }
-                    },
-                    Dir::North => {
-                        self.search_direction = LinearDir::Backward;
-                        self.toggle_search_bar(true, hub, rq, context);
-                    },
-                    Dir::South => {
-                        self.search_direction = LinearDir::Forward;
-                        self.toggle_search_bar(true, hub, rq, context);
-                    },
-                }
-                true
-            },
-            Event::Gesture(GestureEvent::Corner { dir, .. }) => {
-                match dir {
-                    DiagDir::NorthWest => self.go_to_bookmark(CycleDir::Previous, hub, rq, context),
-                    DiagDir::NorthEast => self.go_to_bookmark(CycleDir::Next, hub, rq, context),
-                    DiagDir::SouthEast => match context.settings.reader.bottom_right_gesture {
-                        BottomRightGestureAction::ToggleDithered => {
-                            hub.send(Event::Select(EntryId::ToggleDithered)).ok();
-                        },
-                        BottomRightGestureAction::ToggleInverted => {
-                            hub.send(Event::Select(EntryId::ToggleInverted)).ok();
-                        },
-                    },
-                    DiagDir::SouthWest => {
-                        if context.settings.frontlight_presets.len() > 1 {
-                            if context.settings.frontlight {
-                                let lightsensor_level = if CURRENT_DEVICE.has_lightsensor() {
-                                    context.lightsensor.level().ok()
-                                } else {
-                                    None
-                                };
-                                if let Some(ref frontlight_levels) = guess_frontlight(lightsensor_level, &context.settings.frontlight_presets) {
-                                    let LightLevels { intensity, warmth } = *frontlight_levels;
-                                    context.frontlight.set_intensity(intensity);
-                                    context.frontlight.set_warmth(warmth);
-                                }
-                            }
-                        } else {
-                            hub.send(Event::ToggleFrontlight).ok();
-                        }
-                    },
-                };
-                true
-            },
-            Event::Gesture(GestureEvent::MultiCorner { dir, .. }) => {
-                match dir {
-                    DiagDir::NorthWest => self.go_to_annotation(CycleDir::Previous, hub, rq, context),
-                    DiagDir::NorthEast => self.go_to_annotation(CycleDir::Next, hub, rq, context),
-                    _ => (),
-                }
-                true
-            },
-            Event::Gesture(GestureEvent::Cross(_)) => {
-                self.quit(context);
-                hub.send(Event::Back).ok();
-                true
-            },
-            Event::Gesture(GestureEvent::Diamond(_)) => {
-                self.toggle_bars(None, hub, rq, context);
-                true
-            },
+            // A swipe with a sharp bend, or two at once (Plato's arrows, corners, cross and
+            // diamond, which jumped chapters, toggled the light, left the book… with nothing
+            // on the screen saying so): nothing here.
+            Event::Gesture(GestureEvent::Arrow { .. } | GestureEvent::Corner { .. } |
+                           GestureEvent::MultiCorner { .. } | GestureEvent::Cross(..) |
+                           GestureEvent::Diamond(..)) => true,
             // A held page-turn button: its action (Settings → Page-turn buttons), and no
             // page turn when it comes up. With no action, it turns the page as a press does.
             Event::Gesture(GestureEvent::HoldButtonShort(code, ..)) => {
