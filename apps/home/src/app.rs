@@ -921,6 +921,9 @@ pub fn run() -> Result<(), Error> {
             Event::Home(HomeAction::Imported(ref result)) if !view.is::<Home>() => {
                 home::view::home::finish_import(result, &tx, &mut context);
             },
+            Event::Home(HomeAction::ImportAgain) if !view.is::<Home>() => {
+                home::view::home::import_in_background(&tx, &context);
+            },
             // Titos: the reader's Next and the article it waits for, for Home below it; and the
             // feeds' update, finished while a reader was open (else stuck on "Updating…").
             Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..) |

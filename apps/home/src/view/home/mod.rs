@@ -181,6 +181,9 @@ pub enum Action {
     FeedsLoaded(Arc<Mutex<Option<FeedStore>>>),
     /// From the import thread (`import_in_background`): what it found, to be taken once.
     Imported(ImportResult),
+    /// From the import thread, as it ends: an import was asked for while it ran (its result
+    /// was outdated, or the library it was at is the one shown now), to be started now.
+    ImportAgain,
 }
 
 /// What a background import found, for whoever handles `Action::Imported` first.
@@ -279,7 +282,14 @@ pub fn startup_notices(context: &Context) -> Vec<String> {
 /// it is being enough to show Home: walking the folders takes a `stat` per file, and reading a
 /// new book's metadata means opening it. The other libraries follow, as at every start.
 /// `Action::Imported` brings what was found back (`finish_import`).
+///
+/// One import at a time: asked for while one runs (an outdated result, another library
+/// chosen), it starts when that one ends (`Action::ImportAgain`), on the library as it is then.
 pub fn import_in_background(hub: &Hub, context: &Context) {
+    if !IMPORT_GATE.enter() {
+        return;
+    }
+    set_shown_library(&context.library.home);
     let job = context.library.import_job();
     let settings = context.settings.import.clone();
     let selected = context.settings.selected_library;
@@ -289,6 +299,16 @@ pub fn import_in_background(hub: &Hub, context: &Context) {
         .collect();
     let hub = hub.clone();
     thread::spawn(move || {
+        // Leaves the gate when the thread ends, however it ends.
+        struct Leave(Hub);
+        impl Drop for Leave {
+            fn drop(&mut self) {
+                if IMPORT_GATE.leave() {
+                    self.0.send(Event::Home(Action::ImportAgain)).ok();
+                }
+            }
+        }
+        let _leave = Leave(hub.clone());
         // The first screen is being drawn: it comes first.
         unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
         if let Some(job) = job {
@@ -301,12 +321,81 @@ pub fn import_in_background(hub: &Hub, context: &Context) {
             hub.send(Event::Home(Action::Imported(Arc::new(Mutex::new(Some(imported)))))).ok();
         }
         for (path, mode) in others {
-            if let Ok(mut library) = Library::new(&path, mode).map_err(|e| eprintln!("{:#?}", e)) {
-                library.import(&settings);
-                library.flush();
+            if !import_shelved(&path, mode, &settings, &mut |_| ()) {
+                // Home has that library now: its import is Home's, once this thread is done.
+                IMPORT_GATE.ask_again();
             }
         }
     });
+}
+
+/// Lets one import run at a time.
+struct ImportGate {
+    running: std::sync::atomic::AtomicBool,
+    again: std::sync::atomic::AtomicBool,
+}
+
+impl ImportGate {
+    const fn new() -> ImportGate {
+        ImportGate { running: std::sync::atomic::AtomicBool::new(false), again: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    /// Whether an import may start. If one is running, it's noted that another is wanted.
+    fn enter(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        if self.running.swap(true, Ordering::SeqCst) {
+            self.again.store(true, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
+    fn ask_again(&self) {
+        self.again.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The import is over. Whether another was asked for meanwhile.
+    fn leave(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        self.running.store(false, Ordering::SeqCst);
+        self.again.swap(false, Ordering::SeqCst)
+    }
+}
+
+static IMPORT_GATE: ImportGate = ImportGate::new();
+
+lazy_static! {
+    /// The folder of the library Home shows (`context.library`). Held by the import thread
+    /// while it saves one of the others: Home doesn't load a library that's being written.
+    static ref SHOWN_LIBRARY: Mutex<Option<PathBuf>> = Mutex::new(None);
+}
+
+fn set_shown_library(home: &Path) {
+    *SHOWN_LIBRARY.lock().unwrap_or_else(|e| e.into_inner()) = Some(home.to_path_buf());
+}
+
+/// Imports a library that isn't the one shown, on the import thread, and saves it. Not if
+/// Home shows it, or loaded it while its folders were walked (`during` is the walk's
+/// `announce`): two `Library` on one folder would save over each other. The walk changes no
+/// file (`ImportJob`), so dropping its result leaves the library as Home loaded it.
+/// Whether the library was dealt with (`false`: it's Home's now, to be imported there).
+fn import_shelved(path: &Path, mode: LibraryMode, settings: &crate::settings::ImportSettings,
+                  during: &mut dyn FnMut(usize)) -> bool {
+    let shown = |path: &Path| SHOWN_LIBRARY.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(path);
+    if shown(path) {
+        return false;
+    }
+    let Ok(mut library) = Library::new(path, mode).map_err(|e| eprintln!("{:#?}", e)) else { return true };
+    let Some(job) = library.import_job() else { return true };
+    let found = job.run(settings, during);
+    // Held until the library is saved.
+    let shown = SHOWN_LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
+    if shown.as_deref() == Some(path) {
+        return false;
+    }
+    library.finish_import(found);
+    library.flush();
+    true
 }
 
 /// Imports that had to be run again because the library changed under them.
@@ -2448,6 +2537,8 @@ impl Home {
             return;
         }
         let library_settings = context.settings.libraries[index].clone();
+        // Not while the import thread saves it; and from here on that thread leaves it alone.
+        let mut shown = SHOWN_LIBRARY.lock().unwrap_or_else(|e| e.into_inner());
         let library = match Library::new(&library_settings.path, library_settings.mode) {
             Ok(library) => library,
             Err(e) => {
@@ -2455,6 +2546,8 @@ impl Home {
                 return;
             },
         };
+        *shown = Some(library.home.clone());
+        drop(shown);
         context.library.flush();
         context.library = library;
         context.settings.selected_library = index;
@@ -2919,6 +3012,7 @@ impl View for Home {
                     Action::Imported(result) => if finish_import(result, hub, context) {
                         self.reseed(hub, rq, context);
                     },
+                    Action::ImportAgain => import_in_background(hub, context),
                     Action::FeedThumbs => {
                         if let Some(index) = self.feeds_panel_index() {
                             self.children[index].downcast_ref::<FeedsPanel>().unwrap().refresh_thumbs(rq);
@@ -3452,6 +3546,48 @@ mod tests {
         // The classic layout has nothing to decide.
         let mut classic = LayoutChoice::new(None);
         assert!(classic.decide(turned).is_none() && classic.get().is_none());
+    }
+
+    #[test]
+    fn one_import_at_a_time() {
+        let gate = ImportGate::new();
+        assert!(gate.enter());
+        // Asked for while it runs (an outdated result): not a second thread, noted.
+        assert!(!gate.enter());
+        assert!(!gate.enter());
+        assert!(gate.leave(), "the import asked for meanwhile is forgotten");
+        // Nothing asked for meanwhile: nothing to start.
+        assert!(gate.enter());
+        assert!(!gate.leave());
+        // The import thread came upon the library Home shows now.
+        assert!(gate.enter());
+        gate.ask_again();
+        assert!(gate.leave());
+    }
+
+    #[test]
+    fn a_library_home_loaded_meanwhile_isnt_saved_by_the_import_thread() {
+        let settings = crate::settings::ImportSettings { metadata_kinds: Default::default(), ..Default::default() };
+        let root = std::env::temp_dir().join(format!("titos-import-shelved-{}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        let (other, shown) = (root.join("other"), root.join("shown"));
+        for home in [&other, &shown] {
+            fs::create_dir_all(home).unwrap();
+            fs::write(home.join("a.epub"), "AAAA").unwrap();
+        }
+        let db = |home: &Path| home.join(crate::library::METADATA_FILENAME);
+        set_shown_library(&shown);
+        // The library Home shows is Home's.
+        assert!(!import_shelved(&shown, LibraryMode::Database, &settings, &mut |_| ()));
+        assert!(!db(&shown).exists());
+        // Home switches to the other one while its folders are walked: not saved from here.
+        assert!(!import_shelved(&other, LibraryMode::Database, &settings, &mut |_| set_shown_library(&other)));
+        assert!(!db(&other).exists(), "a library Home has loaded was saved by the import thread");
+        // Left alone by Home: imported and saved.
+        set_shown_library(&shown);
+        assert!(import_shelved(&other, LibraryMode::Database, &settings, &mut |_| ()));
+        assert!(db(&other).exists());
+        fs::remove_dir_all(&root).ok();
     }
 
     #[test]

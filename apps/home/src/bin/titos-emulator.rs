@@ -401,6 +401,9 @@ fn main() -> Result<(), Error> {
                 Event::Home(HomeAction::Imported(ref result)) if !view.is::<Home>() => {
                     home::view::home::finish_import(result, &tx, &mut context);
                 },
+                Event::Home(HomeAction::ImportAgain) if !view.is::<Home>() => {
+                    home::view::home::import_in_background(&tx, &context);
+                },
                 Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..) |
                             HomeAction::ArticleRead(..) |
                             HomeAction::Chapter(..) | HomeAction::ChapterDropped(..)) if !view.is::<Home>() => {
