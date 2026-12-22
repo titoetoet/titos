@@ -36,7 +36,7 @@ pub const INDEX_SIG: &str = "index.json.minisig";
 /// file holds no key, catalogs aren't signed and are taken from HTTPS as they are; once it
 /// holds one, an unsigned or badly signed catalog is refused.
 const PUBLIC_KEY: &str = include_str!("../../../deploy/titos-extras.pub");
-/// What a catalog's signature says it is.
+/// What a catalog's signature says it is, followed by `serial N` for a catalog with a serial.
 const TRUSTED_COMMENT: &str = "titos-extras catalog";
 /// The catalog formats this code reads.
 const FORMAT: u32 = 1;
@@ -174,6 +174,9 @@ pub struct Pack {
 #[derive(Debug, Deserialize)]
 struct RawCatalog {
     format: u32,
+    /// Higher with every catalog published: an older one isn't taken back.
+    #[serde(default)]
+    serial: Option<u64>,
     #[serde(default)]
     packs: Vec<serde_json::Value>,
 }
@@ -304,10 +307,40 @@ fn verify_index(index: &[u8], signature: Option<&[u8]>, key: &str) -> Result<(),
     let signature = signature.ok_or("The extras' catalog isn't signed.")?;
     let sig = Signature::decode(&String::from_utf8_lossy(signature)).map_err(|_| "Bad signature on the extras' catalog.".to_string())?;
     key.verify(index, &sig, false).map_err(|_| "The extras' catalog isn't signed by Titos' key.".to_string())?;
-    if !sig.trusted_comment().starts_with(TRUSTED_COMMENT) {
+    let Some(rest) = sig.trusted_comment().strip_prefix(TRUSTED_COMMENT) else {
         return Err("The signature isn't for an extras catalog.".to_string());
+    };
+    // The signature says which catalog it is, as the index does.
+    let mut words = rest.split_whitespace();
+    let signed = (words.next() == Some("serial")).then(|| words.next().and_then(|n| n.parse::<u64>().ok())).flatten();
+    if signed != serial(index) {
+        return Err("The signature is for another extras catalog.".to_string());
     }
     Ok(())
+}
+
+/// The serial of a catalog, when it has one.
+fn serial(index: &[u8]) -> Option<u64> {
+    serde_json::from_slice::<RawCatalog>(index).ok()?.serial
+}
+
+/// `index` isn't older than the catalog `kept`: an old one, signed as it is, would offer old
+/// packs as updates. Without a serial, only while the one kept has none.
+fn not_older(index: &[u8], kept: Option<&[u8]>) -> Result<(), String> {
+    match (serial(index), kept.and_then(serial)) {
+        (new, Some(old)) if new.is_none_or(|new| new < old) => {
+            Err("The extras' catalog is older than the one already here: not used.".to_string())
+        },
+        _ => Ok(()),
+    }
+}
+
+/// The catalog kept in `places`, as long as its signature holds.
+fn kept_index(places: &Places, key: &str) -> Option<Vec<u8>> {
+    let index = fs::read(places.state.join(INDEX)).ok()?;
+    let signature = fs::read(places.state.join(INDEX_SIG)).ok();
+    verify_index(&index, signature.as_deref(), key).ok()?;
+    Some(index)
 }
 
 /// The packs in a catalog that this Titos (`build`, 0 if unknown) can use, by kind then name.
@@ -336,9 +369,7 @@ fn valid_id(id: &str) -> bool {
 /// The catalog last downloaded from `base`, checked again (none: never downloaded, or no
 /// longer valid).
 pub fn cached(places: &Places, base: &str, build: u32) -> Option<Catalog> {
-    let index = fs::read(places.state.join(INDEX)).ok()?;
-    let signature = fs::read(places.state.join(INDEX_SIG)).ok();
-    verify_index(&index, signature.as_deref(), PUBLIC_KEY).ok()?;
+    let index = kept_index(places, PUBLIC_KEY)?;
     let fetched = fs::metadata(places.state.join(INDEX)).ok()?.modified().ok()?
         .duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
     let url = index_url(base);
@@ -355,17 +386,26 @@ pub fn refresh(places: &Places, base: &str, build: u32) -> Result<Catalog, Strin
     } else {
         None
     };
-    verify_index(&index, signature.as_deref(), PUBLIC_KEY)?;
-    let packs = parse(&index, build)?;
-    fs::create_dir_all(&places.state).map_err(|e| format!("Can't create {}: {}.", places.state.display(), e))?;
-    write_atomic(&places.state.join(INDEX), &index).ok();
-    match &signature {
-        Some(s) => { write_atomic(&places.state.join(INDEX_SIG), s).ok(); },
-        None => { fs::remove_file(places.state.join(INDEX_SIG)).ok(); },
-    }
+    let packs = keep(places, &index, signature.as_deref(), PUBLIC_KEY, build)?;
     // The packs' URLs are relative to where the catalog was found.
     let packs = packs.into_iter().map(|mut p| { p.url = join(&url, &p.url); p }).collect();
     Ok(Catalog { packs, fetched: chrono::Utc::now().timestamp() })
+}
+
+/// Checks a downloaded catalog, against the one kept too, and keeps it in its place.
+fn keep(places: &Places, index: &[u8], signature: Option<&[u8]>, key: &str, build: u32) -> Result<Vec<Pack>, String> {
+    verify_index(index, signature, key)?;
+    let packs = parse(index, build)?;
+    // Two at once (Settings, the reader): the older mustn't be written last.
+    let _one_at_a_time = lock();
+    not_older(index, kept_index(places, key).as_deref())?;
+    fs::create_dir_all(&places.state).map_err(|e| format!("Can't create {}: {}.", places.state.display(), e))?;
+    write_atomic(&places.state.join(INDEX), index).ok();
+    match signature {
+        Some(s) => { write_atomic(&places.state.join(INDEX_SIG), s).ok(); },
+        None => { fs::remove_file(places.state.join(INDEX_SIG)).ok(); },
+    }
+    Ok(packs)
 }
 
 /// Downloads `pack` (its URL as [`refresh`] made it), checks it and installs it, in place of
@@ -517,7 +557,7 @@ pub fn remove(places: &Places, id: &str) -> Result<(), String> {
     registry.save(places)
 }
 
-/// One install or removal at a time: two at once (two themes needing the same font) would each
+/// One install or removal (or catalog kept) at a time: two at once (two themes needing the same font) would each
 /// find the other's folder there but not yet in installed.json, and save over its registry.
 fn lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -978,6 +1018,38 @@ dark-mode = false
         assert_eq!(by_hand(&p, &Registry::load(&p), ExtraKind::Layouts), vec!["mine"]);
         assert!(!on_kindle(&p, ExtraKind::Pictures, "wibu"));
         assert_eq!(fs::read(p.icons.join("wibu/ui-extra.svg")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn never_takes_an_older_catalog_back() {
+        let p = places("serial");
+        // Unsigned (no key): the serial alone.
+        let keep_it = |index: &str| keep(&p, index.as_bytes(), None, "", 0);
+        let kept = || fs::read_to_string(p.state.join(INDEX)).unwrap();
+        keep_it(r#"{"format": 1, "packs": []}"#).unwrap();
+        keep_it(r#"{"format": 1, "packs": []}"#).unwrap();
+        keep_it(r#"{"format": 1, "serial": 5, "packs": []}"#).unwrap();
+        keep_it(r#"{"format": 1, "serial": 5, "packs": []}"#).unwrap();
+        keep_it(r#"{"format": 1, "serial": 7, "packs": []}"#).unwrap();
+        for old in [r#"{"format": 1, "serial": 6, "packs": []}"#, r#"{"format": 1, "packs": []}"#] {
+            assert!(keep_it(old).unwrap_err().contains("older"));
+            assert!(kept().contains("\"serial\": 7"));
+        }
+    }
+
+    #[test]
+    fn the_signature_names_the_serial() {
+        // A key of its own, made like test.pub.
+        let key = include_str!("../tests/fixtures/extras/serial.pub");
+        let index = include_bytes!("../tests/fixtures/extras/serial.json");
+        let good = include_bytes!("../tests/fixtures/extras/serial.json.minisig");
+        assert_eq!(serial(index), Some(7));
+        verify_index(index, Some(good), key).unwrap();
+        // A comment naming another serial than the index's, or none.
+        for bad in [&include_bytes!("../tests/fixtures/extras/serial.wrong.minisig")[..],
+                    &include_bytes!("../tests/fixtures/extras/serial.unnamed.minisig")[..]] {
+            assert!(verify_index(index, Some(bad), key).unwrap_err().contains("another"));
+        }
     }
 
     #[test]
