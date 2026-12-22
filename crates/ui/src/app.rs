@@ -16,7 +16,7 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 use anyhow::{Context as ResultExt, Error};
@@ -263,14 +263,30 @@ fn next_event(rx: &Receiver<Event>, pending: &mut VecDeque<Event>, dropped: &mut
     pending.pop_front()
 }
 
-fn clock_ticks(tx: &Sender<Event>) {
+/// A `ClockTick` at each minute. The returned sender re-aims it: a tick at once, then at the
+/// next minute by the clock. For a wake-up: the wait for the minute doesn't advance while the
+/// Kindle is suspended, so the first tick after it came up to a minute late (the clock on
+/// the screen, a reminder).
+fn clock_ticks(tx: &Sender<Event>) -> Sender<()> {
+    let (aim, aimed) = mpsc::channel();
     let tx = tx.clone();
-    thread::spawn(move || loop {
-        thread::sleep(until_next_minute());
+    thread::spawn(move || tick(&tx, &aimed, until_next_minute));
+    aim
+}
+
+fn tick(tx: &Sender<Event>, aimed: &Receiver<()>, until_next: fn() -> Duration) {
+    loop {
+        match aimed.recv_timeout(until_next()) {
+            // The minute, or a wake-up: a tick now. Several wake-ups waiting are one.
+            Err(RecvTimeoutError::Timeout) => (),
+            Ok(()) => while aimed.try_recv().is_ok() {},
+            // Nobody to re-aim it (the emulator): the minutes only.
+            Err(RecvTimeoutError::Disconnected) => thread::sleep(until_next()),
+        }
         if tx.send(Event::ClockTick).is_err() {
             break;
         }
-    });
+    }
 }
 
 /// The app on the Kindle, until it quits.
@@ -317,7 +333,7 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
     gesture_events_into(device_events(raw_receiver, context.display, context.button_scheme), tx.clone());
     forward(kindle::system_events(), &tx, Event::Device);
     forward(termination, &tx, Event::Device);
-    clock_ticks(&tx);
+    let ticker = clock_ticks(&tx);
     println!("[{:7.1} ms] input and system event threads", ms(start));
 
     let mut app = make(&mut context, &tx)?;
@@ -352,6 +368,11 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
             line.truncate(line.char_indices().nth(120).map_or(line.len(), |(i, _)| i));
             eprintln!("[{:9.1} ms] {}", ms(start), line);
         }
+        // Awake for a moment behind the sleep screen (an alarm, the charger): the minute ticker
+        // is re-aimed, as when waking up (below).
+        if let Event::Device(DeviceEvent::WakeupFromSuspend) = evt {
+            ticker.send(()).ok();
+        }
         match evt {
             Event::Device(DeviceEvent::ScreenSaverOn) => {
                 app.on_sleep();
@@ -365,6 +386,9 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
             Event::Device(DeviceEvent::ScreenSaverOff) if !asleep => (),
             Event::Device(DeviceEvent::ScreenSaverOff) => {
                 asleep = false;
+                // The clock and the reminders now, not when the minute that was being
+                // waited for before the suspend ends.
+                ticker.send(()).ok();
                 app.on_wake();
                 rq.add(RenderData::new(app.id(), *app.rect(), UpdateMode::Full));
                 if let Some(n) = turned.take() {
@@ -636,6 +660,26 @@ mod tests {
         assert!(next_event(&rx, &mut pending, &mut dropped).is_some());
         drop(tx);
         assert!(next_event(&rx, &mut pending, &mut dropped).is_none());
+    }
+
+    // The ticker waits for the minute (here: far away), but ticks at once when re-aimed,
+    // once for several wake-ups; left alone it ticks at each "minute".
+    #[test]
+    fn ticker_re_aims() {
+        let (tx, rx) = mpsc::channel();
+        let (aim, aimed) = mpsc::channel();
+        thread::spawn(move || tick(&tx, &aimed, || Duration::from_secs(30)));
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+        aim.send(()).unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Event::ClockTick)));
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+
+        let (tx, rx) = mpsc::channel();
+        let (_aim, aimed) = mpsc::channel();
+        thread::spawn(move || tick(&tx, &aimed, || Duration::from_millis(20)));
+        for _ in 0..3 {
+            assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Ok(Event::ClockTick)));
+        }
     }
 
     #[test]
