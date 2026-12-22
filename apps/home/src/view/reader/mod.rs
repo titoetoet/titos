@@ -716,14 +716,12 @@ impl Reader {
         min_loc.and_then(|min| max_loc.map(|max| [min, max]))
     }
 
-    /// The bookmarks on the page shown, which ends where the next starts (`end`). A bookmark
+    /// The bookmarks on the page shown, which ends at `end` (`Book::page_end`). A bookmark
     /// is where its page started when it was set: with another font size, margins or the
     /// screen turned, the same text is in the middle of a page.
     fn bookmarks_here(&self, end: Option<usize>) -> Vec<usize> {
-        let start = self.current_page;
-        let end = end.unwrap_or(usize::MAX).max(start + 1);
         self.info.reader.as_ref()
-            .map(|r| r.bookmarks.range(start..end).copied().collect())
+            .map(|r| bookmarks_on_page(&r.bookmarks, self.current_page, end))
             .unwrap_or_default()
     }
 
@@ -4730,6 +4728,15 @@ impl Drop for Reader {
     }
 }
 
+/// The bookmarks on the page from `start` to `end`. An unknown end (the page couldn't be laid
+/// out) is no page at all, not "to the end of the book": only a bookmark at `start` itself is
+/// then on it. Toggling the bookmark removes these, so taking every later one for this page's
+/// deleted them all.
+fn bookmarks_on_page(bookmarks: &std::collections::BTreeSet<usize>, start: usize, end: Option<usize>) -> Vec<usize> {
+    let end = end.unwrap_or(0).max(start + 1);
+    bookmarks.range(start..end).copied().collect()
+}
+
 /// Where the text of the link to `uri` starts in `html` (after its tag), if it's written as is.
 fn link_offset(html: &str, uri: &str) -> Option<usize> {
     let attr = ['"', '\''].iter().find_map(|q| html.find(&format!("href={q}{uri}{q}")))?;
@@ -4808,6 +4815,16 @@ mod tests {
         }
         let refs: Vec<&Word> = words.iter().collect();
         assert_eq!(sentence_span(&refs, [3, 3], 150), Some((2, 4)));
+    }
+
+    #[test]
+    fn bookmarks_of_a_page() {
+        let bookmarks: std::collections::BTreeSet<usize> = [100, 150, 200, 900].into_iter().collect();
+        assert_eq!(bookmarks_on_page(&bookmarks, 100, Some(200)), vec![100, 150]);
+        assert_eq!(bookmarks_on_page(&bookmarks, 120, Some(200)), vec![150]);
+        // The page's end unknown: the later bookmarks aren't on it (they were all removed).
+        assert_eq!(bookmarks_on_page(&bookmarks, 100, None), vec![100]);
+        assert_eq!(bookmarks_on_page(&bookmarks, 120, None), Vec::<usize>::new());
     }
 
     #[test]
