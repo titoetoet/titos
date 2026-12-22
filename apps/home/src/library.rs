@@ -60,6 +60,10 @@ pub struct Library {
     /// The readers opened without a reading state (`note_open`), by the path they save
     /// under: what they have isn't saved over a state the book turns out to have.
     blank_opens: FxHashSet<PathBuf>,
+    /// The books a blank reader's save was refused for: to be said (`take_refused`), and
+    /// already said (once per opening).
+    refused: Vec<PathBuf>,
+    refusals_told: FxHashSet<PathBuf>,
     /// The copy an import walks the folders with (`import_job`) changes no file: what it
     /// would rename or remove is listed here, for `finish_import` to do once the result is
     /// taken. `None`: the library does it at once.
@@ -347,6 +351,8 @@ impl Library {
             edits: 0,
             refingerprinted: Vec::new(),
             blank_opens: FxHashSet::default(),
+            refused: Vec::new(),
+            refusals_told: FxHashSet::default(),
             pending_ops: None,
             removed: false,
             progress_done: false,
@@ -489,6 +495,8 @@ impl Library {
                 edits: self.edits,
                 refingerprinted: Vec::new(),
                 blank_opens: FxHashSet::default(),
+                refused: Vec::new(),
+                refusals_told: FxHashSet::default(),
                 pending_ops: Some(Vec::new()),
                 removed: false,
                 progress_done: false,
@@ -924,11 +932,27 @@ impl Library {
     /// A reader is being opened on the book at `path` (as it saves it: `Info::file.path`),
     /// with the reading state the book had, or without one.
     pub fn note_open<P: AsRef<Path>>(&mut self, path: P, with_state: bool) {
+        self.refusals_told.remove(path.as_ref());
         if with_state {
             self.blank_opens.remove(path.as_ref());
         } else {
             self.blank_opens.insert(path.as_ref().to_path_buf());
         }
+    }
+
+    /// A blank reader's save isn't kept: logged, and to be said to the reader once.
+    fn refuse(&mut self, path: &Path) {
+        eprintln!("Not saving a new reading state over the one {} has.", path.display());
+        if self.refusals_told.insert(path.to_path_buf()) {
+            self.refused.push(path.to_path_buf());
+        }
+    }
+
+    /// A book whose reader, opened blank, had its save refused since the last call (the
+    /// state the book had is intact, and is what the next opening gets): the reader is to
+    /// be told, what's read in this opening isn't kept. Once per opening of a book.
+    pub fn take_refused(&mut self) -> Option<PathBuf> {
+        self.refused.pop()
     }
 
     /// The fingerprint the database has for a file whose own is `fp`, when it's one second
@@ -1343,13 +1367,13 @@ impl Library {
                         LibraryMode::Database => self.db[&fp].reader = Some(saved),
                         LibraryMode::Filesystem => { self.reading_states.insert(fp, saved); },
                     }
-                    eprintln!("Not saving a new reading state over the one {} has.", path.as_ref().display());
+                    self.refuse(path.as_ref());
                     return;
                 }
             }
             match known {
                 Some(true) => {
-                    eprintln!("Not saving a new reading state over the one {} has.", path.as_ref().display());
+                    self.refuse(path.as_ref());
                     return;
                 },
                 // The book's first reading state: this reader's, from now on.
@@ -1823,6 +1847,13 @@ mod tests {
         let again = Library::new(&home, LibraryMode::Database).unwrap();
         let state = again.db.values().find_map(|i| i.reader.as_ref()).unwrap();
         assert!(state.current_page == 42 && state.bookmarks.contains(&42));
+        // Said once per opening, not at every page saved.
+        assert_eq!(library.take_refused().as_deref(), Some(handed.as_path()), "a reading that isn't kept goes unsaid");
+        library.sync_reader_info(&handed, &ReaderInfo::default());
+        assert!(library.take_refused().is_none());
+        library.note_open(&handed, false);
+        library.sync_reader_info(&handed, &ReaderInfo::default());
+        assert!(library.take_refused().is_some());
 
         // A new book's first reading state is its reader's, and the ones after it.
         library.note_open("new.epub", false);
@@ -1839,6 +1870,9 @@ mod tests {
         library.flush();
         let again = Library::new(&home, LibraryMode::Database).unwrap();
         assert!(again.db[&fp].reader.as_ref().is_some_and(|r| r.current_page == 4));
+        // The entry has its state back: the next opening is the right one.
+        assert!(library.db[&fp].reader.as_ref().is_some_and(|r| r.current_page == 4));
+        assert!(library.take_refused().is_some());
         fs::remove_dir_all(&home).ok();
     }
 

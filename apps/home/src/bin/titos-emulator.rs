@@ -589,6 +589,11 @@ fn main() -> Result<(), Error> {
         }
 
         reader::follow_dark(view.as_ref(), &mut rq, &mut context);
+        // A reader that was opened blank on a book that has a reading state.
+        if let Some(msg) = home::view::home::unsaved_reading_notice(&mut context) {
+            tx.send(Event::Notify(msg)).ok();
+        }
+
         process_render_queue(view.as_ref(), &mut rq, &mut context, &mut updating);
 
         while let Some(ce) = bus.pop_front() {

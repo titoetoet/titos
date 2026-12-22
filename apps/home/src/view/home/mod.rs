@@ -278,6 +278,14 @@ pub fn startup_notices(context: &Context) -> Vec<String> {
     notices
 }
 
+/// What to tell the reader when a book's reading wasn't saved (`Library::take_refused`): the
+/// reader had been opened without the highlights and the position the book has.
+pub fn unsaved_reading_notice(context: &mut Context) -> Option<String> {
+    context.library.take_refused()?;
+    Some("This book already has highlights and a position: this reading isn't saved over them. \
+          Open the book again to go on from where it was.".to_string())
+}
+
 /// Looks for new, moved and removed books on a thread of its own, the library's database as
 /// it is being enough to show Home: walking the folders takes a `stat` per file, and reading a
 /// new book's metadata means opening it. The other libraries follow, as at every start.
