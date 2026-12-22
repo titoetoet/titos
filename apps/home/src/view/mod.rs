@@ -351,7 +351,6 @@ pub enum Event {
     StorePixmap(usize, usize, Arc<Mutex<Option<Pixmap>>>),
     Update(UpdateMode),
     RefreshBookPreview(PathBuf, Option<PathBuf>),
-    Invalid(PathBuf),
     Notify(String),
     Page(CycleDir),
     ResultsPage(CycleDir),

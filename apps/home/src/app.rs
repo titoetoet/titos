@@ -770,7 +770,9 @@ pub fn run() -> Result<(), Error> {
                         }
                     }
                     context.fb.set_dithered(dithered);
-                    handle_event(view.as_mut(), &Event::Invalid(path), &tx, &mut bus, &mut rq, &mut context);
+                    // Said: the tap otherwise did nothing at all (and "Opening…" was a lie).
+                    eprintln!("Can't open {}.", path.display());
+                    tx.send(Event::Notify(home::view::reader::cant_open_message(&path))).ok();
                 }
             },
             Event::Select(EntryId::About) => {

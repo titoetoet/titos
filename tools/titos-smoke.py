@@ -35,6 +35,9 @@ in a run directory of its own, the Kindle's, the default:
      the top shows the bars, and with the bars up a tap puts them away without a page turn;
      with a held word, a tap further on stretches the selection.
 
+In a third one, whose book is no book:
+  10. a tap on it says it can't be opened (it did nothing at all), and Home stays.
+
 Screenshots are kept in the run directory, printed at the end, for a look when a check fails.
 """
 
@@ -72,6 +75,7 @@ LAST_LINE_BOX = (330, 1500, 490, 1540)
 GAP = (632, 722)           # between the second and the third paragraph
 SEARCH_ICON = (1078, 130)
 MORE = (1094, 1620)        # the toolbar's More
+CANT_OPEN_ICON = (370, 262, 446, 338)    # the notification's round icon, over Home
 DISPLAY = (478, 1620)      # the toolbar's Display
 SHEET_CLOSE = (1156, 844)  # the Display sheet's close button
 FONT_SMALLER = (212, 1254)  # its A−
@@ -399,13 +403,24 @@ def main():
     check(dark_share(n5, BETWEEN_BOX) > 0.5 and dark_share(n5, PARA_START_BOX) < 0.3,
           "with a held word, a tap further on stretches the selection, and turns no page")
 
-    print("Screenshots in", run_dir, kdir)
+    print("A book that can't be opened…")
+    bdir = make_run_dir()
+    with open(os.path.join(bdir, "books", "smoke.epub"), "wb") as f:
+        f.write(b"not a book at all " * 100)
+    log = run(bdir, "; ".join(["wait 2", "shot x0.png", "tap %d %d" % BOOK_ON_HOME, "wait 2", "shot x1.png"]))
+    x0, x1 = read_png(os.path.join(bdir, "x0.png")), read_png(os.path.join(bdir, "x1.png"))
+    check("Can't open smoke.epub." in log and dark_share(x1, CANT_OPEN_ICON) > 0.5 and dark_share(x0, CANT_OPEN_ICON) < 0.1 and
+          x1[1500:] == x0[1500:],
+          "a tap on a book that can't be opened says so, and Home stays")
+
+    print("Screenshots in", run_dir, kdir, bdir)
     if failures:
         print("%d check(s) failed." % len(failures))
         sys.exit(1)
     if os.environ.get("TITOS_SMOKE_CLEAN"):
         shutil.rmtree(run_dir)
         shutil.rmtree(kdir)
+        shutil.rmtree(bdir)
     print("All checks passed.")
 
 
