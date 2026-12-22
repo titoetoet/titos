@@ -115,8 +115,13 @@ fn run_within(limit: Duration, cmd: &str, args: &[&str]) -> Option<String> {
 /// Titos' scripts that change the system (the root file system, the USB gadget): never cut
 /// off half way.
 fn run_script(args: &[&str]) -> bool {
+    script_status(args) == Some(0)
+}
+
+/// `run_script`, for a script whose exit status says why. `None`: not started, or killed.
+fn script_status(args: &[&str]) -> Option<i32> {
     Command::new("sh").args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-        .status().is_ok_and(|s| s.success())
+        .status().ok()?.code()
 }
 
 /// `run` without `$TZ`: the zone is the one in `/etc/localtime` (`/var/local/system/tz`),
@@ -972,11 +977,14 @@ pub fn set_usb_ssh(on: bool) -> Result<(), String> {
 /// Titos' script that makes it open when the Kindle starts, or not (/mnt/us/emergency.sh's block,
 /// the Paperwhite's upstart job).
 const AUTOSTART: &str = "/var/local/titos/scripts/autostart.sh";
+/// autostart.sh's exit status 3 (`POWER_MIN` there).
+const AUTOSTART_POWER: &str = "Plug the Kindle into its charger (or charge it to 30%), then try again.";
 /// Left by older installers, whose first start of Settings asked about opening at startup:
 /// Settings turns it on.
 const WELCOME: &str = "/var/local/titos/.welcome";
 
-/// Titos opens by itself when the Kindle starts (always on: the installer turns it on).
+/// Titos opens by itself when the Kindle starts (the installer turns it on, except on the
+/// Paperwhite 12, where that writes the root file system: asked for there).
 pub fn autostart() -> bool {
     if fake() {
         return fake_device().autostart;
@@ -984,16 +992,25 @@ pub fn autostart() -> bool {
     run("sh", &[AUTOSTART, "status"]).is_some()
 }
 
+/// Slow the first time on the Paperwhite 12 (the root file system is written): on a thread.
 pub fn set_autostart(on: bool) -> Result<(), String> {
     if fake() {
-        fake_device().autostart = on;
+        let mut f = fake_device();
+        if f.refuses {
+            return Err(AUTOSTART_POWER.to_string());
+        }
+        f.autostart = on;
         return Ok(());
     }
     if !std::path::Path::new(AUTOSTART).exists() {
         return Err("Titos' autostart.sh is missing: update Titos.".to_string());
     }
-    run_script(&[AUTOSTART, if on { "on" } else { "off" }]).then_some(())
-        .ok_or_else(|| "Couldn't change how Titos starts (Logs: the installer's).".to_string())
+    match script_status(&[AUTOSTART, if on { "on" } else { "off" }]) {
+        Some(0) => Ok(()),
+        // Nothing was written: neither on the charger nor charged enough.
+        Some(3) => Err(AUTOSTART_POWER.to_string()),
+        _ => Err("Couldn't change how Titos starts (details: Titos' info.log).".to_string()),
+    }
 }
 
 /// Left by autostart.sh when `mntroot ro` failed after it wrote the Paperwhite's upstart job.

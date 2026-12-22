@@ -100,7 +100,9 @@ mục) tên `TITOS_AUTOSTART_ON` ở gốc ổ Kindle (cạnh `documents`), rồ
 File chỉ được giữ lại khi `autostart.sh` thoát với mã 3 (chưa cắm sạc, xem dưới) để lần mở sau thử lại.
 File không xoá được (thư mục có nội dung, ổ chỉ đọc) chỉ được trả lời **một lần**: `titos.sh` ghi
 `.autostart-asked` (bật/tắt + ngày của file) và bỏ qua nó ở các lần mở sau.
-Settings hiện **chưa có công tắc** "Open at startup" trong giao diện (chỉ có hàm `sys::set_autostart`).
+
+**Trong Settings → This Kindle → Open at startup** (mọi máy): cùng `autostart.sh on|off`, chạy ở luồng
+riêng. Trên Paperwhite 12, bật thì hỏi lại trước (lần đầu ghi rootfs); mã 3 thì báo cắm sạc.
 
 - **Oasis 2 / Oasis 3**: `kmc.conf` của jailbreak chạy `/mnt/us/emergency.sh` ở `framework_ready`.
   File đó có thể là của người khác, nên Titos chỉ giữ **một khối có đánh dấu** gọi
@@ -169,7 +171,7 @@ phần việc cũ (bỏ mục Library, tắt Open at startup) và báo Titos cù
 | `system/scripts/autostart.sh` | bật/tắt tự mở khi khởi động |
 | `system/scripts/kindle-setup.sh` | những gì Titos cần trên `/mnt/us`, từ `scripts/kindle/` của bản phát hành |
 | `apps/home/dist.sh` | thêm `scripts/kindle/`: custom-mode.sh, kaf-holder.lua, progress, titos-autostart.sh, launcher, titos.conf |
-| `apps/settings`: `sys::autostart`, `set_autostart`, `take_welcome` | hàm bật/tắt (chưa có công tắc trong giao diện); `titos/.welcome` của installer cũ thì bật |
+| `apps/settings`: `sys::autostart`, `set_autostart`, `take_welcome` | công tắc Open at startup (This Kindle); `titos/.welcome` của installer cũ thì bật, trừ Paperwhite 12 |
 | `tools/test-installer.sh` | test trên host (`mise run installer:test`) |
 
 `kindle-setup.sh` chạy sau **mỗi** deploy và cập nhật (`post-update.sh`), nên `custom-mode.sh` và màn

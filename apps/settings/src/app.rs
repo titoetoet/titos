@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use ui::color::{GRAY06, WHITE, BLACK};
 use ui::extras::{self, ExtraKind};
 use ui::context::Context;
+use ui::device::CURRENT_DEVICE;
 use ui::font::{Fonts, UiFont};
 use ui::framebuffer::{Framebuffer, Pixmap, UpdateMode};
 use ui::geom::{Dir, LinearDir, Point, Rectangle};
@@ -324,6 +325,7 @@ enum Action {
     BtForget(String, String),
     ToggleAutoBrightness,
     SetUsbSsh(bool),
+    ToggleAutostart,
     Unavailable(&'static str),
     SetClock24(bool),
     Connect(String),
@@ -554,6 +556,8 @@ enum Probe {
     Usb,
     // The SSH server and the Wi-Fi address.
     Ssh,
+    // Titos opens when the Kindle starts.
+    Autostart,
     Profiles,
     Connection,
     Offset,
@@ -570,6 +574,7 @@ enum Reading {
     Paired(Vec<BtDevice>),
     Usb { ssh: bool, drive: bool },
     Ssh { running: bool, ip: Option<String> },
+    Autostart(bool),
     Profiles(Vec<Profile>),
     Connection(Vec<(String, String)>),
     Offset(i32),
@@ -586,6 +591,7 @@ fn read(probe: Probe) -> Reading {
         Probe::Paired => Reading::Paired(sys::bt_paired()),
         Probe::Usb => Reading::Usb { ssh: sys::usb_ssh(), drive: sys::usb_drive_mode() },
         Probe::Ssh => Reading::Ssh { running: sys::ssh_running(), ip: sys::ip_address() },
+        Probe::Autostart => Reading::Autostart(sys::autostart()),
         Probe::Profiles => Reading::Profiles(sys::profiles()),
         Probe::Connection => Reading::Connection(sys::connection_info()),
         Probe::Offset => Reading::Offset(sys::current_offset()),
@@ -614,6 +620,8 @@ enum Done {
     Sizes(Vec<(u64, u64)>, u64),
     Notify(String),
     UsbSsh(Result<bool, String>),
+    // Asked to open at startup (true) or not, and how it went.
+    Autostart(bool, Result<(), String>),
     JoinFailed(String),
     Light(Light),
     // The radio switched (or not), then what it shows.
@@ -674,7 +682,9 @@ struct Data {
     /// Wi-Fi is being switched (the tap's `changes`): wifid may still say what it was, so
     /// only what its watcher settles on is taken.
     wifi_switching: Option<u32>,
-    // Titos opens by itself when the Kindle starts.
+    // Titos opens by itself when the Kindle starts; changing it.
+    autostart: bool,
+    autostart_switching: bool,
     syncing: bool,
     connecting: Option<String>,
     bt: BtStatus,
@@ -764,8 +774,9 @@ impl SettingsApp {
             save_warned: false,
         };
         app.load_main_files();
-        // Left by an older installer, that asked here: Titos now always opens at startup.
-        if sys::take_welcome() {
+        // Left by an older installer, that asked here. Not on the Paperwhite 12, whose root file
+        // system isn't written unasked: the switch is in This Kindle.
+        if sys::take_welcome() && !CURRENT_DEVICE.is_mtk() {
             sys::set_autostart(true).ok();
         }
         app
@@ -880,6 +891,7 @@ impl SettingsApp {
                 let changed = put(&mut d.ssh, running);
                 put(&mut d.ip, ip) || changed
             },
+            Reading::Autostart(v) => !d.autostart_switching && put(&mut d.autostart, v),
             Reading::Profiles(v) => put(&mut d.profiles, v),
             Reading::Connection(v) => put(&mut d.connection, v),
             Reading::Offset(v) => put(&mut d.offset, v),
@@ -922,6 +934,18 @@ impl SettingsApp {
             self.data.networks.clear();
         }
         self.watch_wifi(hub, 20, None, Some(on));
+    }
+
+    /// Titos opens when the Kindle starts, or no longer. On a thread: a script, which may write
+    /// the root file system.
+    fn toggle_autostart(&mut self, hub: &Hub) {
+        if self.data.autostart_switching {
+            return;
+        }
+        let on = !self.data.autostart;
+        self.data.autostart_switching = true;
+        self.data.changes += 1;
+        self.spawn(hub, move || Done::Autostart(on, sys::set_autostart(on)));
     }
 
     fn set_sleep(&mut self, secs: u32, hub: &Hub) {
@@ -1136,6 +1160,15 @@ impl SettingsApp {
                     };
                     hub.send(Event::Notify(msg)).ok();
                 },
+                Done::Autostart(on, result) => {
+                    self.data.autostart_switching = false;
+                    self.data.changes += 1;
+                    match result {
+                        Ok(()) => self.data.autostart = on,
+                        Err(e) => { hub.send(Event::Notify(e)).ok(); },
+                    }
+                    self.probe(hub, &[Probe::Autostart]);
+                },
                 Done::AiTested(id, result) => {
                     if let Some(Page::AiProvider(f)) = self.stack.last_mut().filter(|p| matches!(p, Page::AiProvider(f) if f.id == id)) {
                         f.testing = false;
@@ -1338,6 +1371,9 @@ impl SettingsApp {
             Page::Kindle | Page::DateTime | Page::TimeZone => {
                 self.data.zone = sys::time_zone();
                 self.probe(hub, &[Probe::Offset]);
+                if page == Page::Kindle {
+                    self.probe(hub, &[Probe::Autostart]);
+                }
                 self.data.backups = backup::existing();
                 if page == Page::Kindle && self.data.storage.is_none() {
                     self.spawn(hub, || Done::Storage(storage()));
@@ -1927,6 +1963,17 @@ impl SettingsApp {
                     self.refresh_body(rq);
                 }
             },
+            // The Paperwhite 12's system partition is written the first time: asked first.
+            Action::ToggleAutostart => {
+                if !self.data.autostart && CURRENT_DEVICE.is_mtk() {
+                    self.confirm = Some(Confirm::new("Open Titos at startup?".to_string(),
+                        "The first time, this writes a small file to the Kindle's system partition. Keep the Kindle on its charger, and don't turn it off meanwhile.".to_string(),
+                        "Turn on".to_string(), Action::ToggleAutostart));
+                } else {
+                    self.toggle_autostart(hub);
+                }
+                self.refresh_body(rq);
+            },
             Action::SyncTime => {
                 if !self.data.syncing {
                     self.data.syncing = true;
@@ -2116,6 +2163,7 @@ impl SettingsApp {
                 self.spawn(hub, || Done::Storage(storage()));
             },
             Action::BtForget(address, _) => self.bt_forget(address, hub),
+            Action::ToggleAutostart => self.toggle_autostart(hub),
             Action::ExtraRemove(id) => {
                 // The theme in use: the settings from before it come back first.
                 if self.conf.theme().as_ref() == Some(&id) {
@@ -2904,6 +2952,44 @@ mod tests {
         sys::set_fake_refuses(false);
         assert_eq!((app.data.wifi.clone(), app.data.sleep_secs, app.data.light), (wifi, sleep, light));
         assert_eq!(notices(&events).len(), 3);
+    }
+
+    #[test]
+    fn opening_at_startup_is_switched_on_a_thread() {
+        let (mut app, hub, events, _device) = app();
+        app.stack.push(Page::Kindle);
+        let row = |app: &SettingsApp| app.rows().into_iter().find_map(|r| match r.kind {
+            Kind::Toggle { ref title, on, .. } if title == "Open at startup" => Some((on, r.action == Some(Action::ToggleAutostart))),
+            _ => None,
+        });
+        // Not read yet: no switch to tap.
+        assert_eq!(row(&app), None);
+        app.apply_reading(Probe::Autostart, Reading::Autostart(false));
+        assert_eq!(row(&app), Some((false, true)));
+        app.toggle_autostart(&hub);
+        // Changing: a second tap does nothing, a reading from before isn't taken.
+        assert_eq!(row(&app), Some((false, false)));
+        assert!(!app.apply_reading(Probe::Autostart, Reading::Autostart(true)));
+        finish(&mut app, &hub, &events);
+        assert!(sys::autostart());
+        assert_eq!(row(&app), Some((true, true)));
+        // Refused (no charger): it stays as it was, and that's said.
+        finish(&mut app, &hub, &events);
+        sys::set_fake_refuses(true);
+        app.toggle_autostart(&hub);
+        let mut said = Vec::new();
+        while app.data.autostart_switching {
+            match events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Event::Reseed => { app.finish_jobs(&hub); },
+                Event::Notify(m) => said.push(m),
+                _ => (),
+            }
+        }
+        sys::set_fake_refuses(false);
+        said.extend(notices(&events));
+        assert_eq!(row(&app), Some((true, true)));
+        assert!(said.iter().any(|m| m.contains("charger")), "{:?}", said);
+        sys::set_autostart(false).unwrap();
     }
 
     #[test]

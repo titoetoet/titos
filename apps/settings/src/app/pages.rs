@@ -1118,6 +1118,12 @@ impl SettingsApp {
                 })), None, if d.backing_up { Action::Unavailable("Backing up…") } else { Action::Backup }),
             nav("refresh", "Software update", Some(format!("{}: look for a newer Titos", titos_version())), None,
                 Action::TitosUpdate(UpdateRequest::Check)),
+            if d.known.contains(&Probe::Autostart) {
+                toggle("play", "Open at startup", Some(if d.autostart_switching { "Changing…" } else { "Titos opens when the Kindle starts" }), d.autostart,
+                       if d.autostart_switching { Action::Unavailable("Wait a moment…") } else { Action::ToggleAutostart })
+            } else {
+                nav("play", "Open at startup", Some("Checking…".to_string()), None, Action::Unavailable(STILL_CHECKING))
+            },
             nav("rotate-cw", "Restart Titos", Some("Reload launcher and apps".to_string()), None, Action::RestartTitos),
             nav("power", "Restart the Kindle", Some("About a minute".to_string()), None, Action::Reboot),
             nav("info", "About", Some(format!("Titos · {}", CURRENT_DEVICE.marketing_name())), None, Action::Open(Page::About)),
