@@ -402,7 +402,8 @@ fn main() -> Result<(), Error> {
                     home::view::home::finish_import(result, &tx, &mut context);
                 },
                 Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..) |
-                            HomeAction::ArticleRead(..)) if !view.is::<Home>() => {
+                            HomeAction::ArticleRead(..) |
+                            HomeAction::Chapter(..) | HomeAction::ChapterDropped(..)) if !view.is::<Home>() => {
                     if let Some(home) = history.get_mut(0).filter(|view| view.is::<Home>()) {
                         home.handle_event(&evt, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), &mut context);
                     } else if let Event::Home(HomeAction::ArticleRead(ref id)) = evt {

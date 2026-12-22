@@ -158,6 +158,9 @@ pub enum Action {
     Quick(QuickAction),
     /// Chapter title and the opening words of the page at a reading position.
     Chapter(PathBuf, usize, String, String),
+    /// The book of that position was never looked at (its preparation gave way to another
+    /// book's, or it couldn't be opened): the chapter can be asked for again.
+    ChapterDropped(PathBuf, usize),
     Feeds(FeedsAction),
     /// From the fetching thread: one feed was downloaded.
     FeedFetched(Box<FetchResult>),
@@ -1378,21 +1381,7 @@ impl Home {
             self.chapters.insert(key, chapter.clone());
             return (Some(chapter), None);
         }
-        let hub = hub.clone();
-        let path = path.clone();
-        (None, Some(Box::new(move |doc: &mut dyn Book| {
-            let toc = doc.toc();
-            let title = doc.chapter(offset, &toc)
-                .map(|(entry, _)| entry.title.trim().to_string())
-                .unwrap_or_default();
-            let excerpt = page_excerpt(doc, offset);
-            let note = ChapterNote { offset, title, excerpt };
-            // Kept even when there's nothing to show: the book isn't looked at again.
-            note.save(&note_path);
-            if !note.is_empty() {
-                hub.send(Event::Home(Action::Chapter(path, offset, note.title, note.excerpt))).ok();
-            }
-        })))
+        (None, Some(chapter_inspect(hub.clone(), path.clone(), offset, note_path)))
     }
 
     // ---------------------------------------------------------------- Navigation
@@ -2618,6 +2607,44 @@ fn layout_has_content(layout: &Layout, area: Rectangle) -> bool {
     })
 }
 
+/// Reads the chapter and the first words of the page at `offset` from the book's document,
+/// keeps them beside its cover and tells Home (`Action::Chapter`).
+///
+/// The document is the one being prepared for "Read" (`PreparedSlot`): when that gives way
+/// to another book's, or the book can't be opened, this is dropped without being run. Home
+/// is told then too (`Action::ChapterDropped`), or the position, asked for once, would stay
+/// without its chapter for the whole session.
+fn chapter_inspect(hub: Hub, path: PathBuf, offset: usize, note_path: PathBuf) -> Inspect {
+    struct Asked {
+        hub: Hub,
+        path: PathBuf,
+        offset: usize,
+        answered: bool,
+    }
+    impl Drop for Asked {
+        fn drop(&mut self) {
+            if !self.answered {
+                self.hub.send(Event::Home(Action::ChapterDropped(self.path.clone(), self.offset))).ok();
+            }
+        }
+    }
+    let mut asked = Asked { hub, path, offset, answered: false };
+    Box::new(move |doc: &mut dyn Book| {
+        asked.answered = true;
+        let toc = doc.toc();
+        let title = doc.chapter(offset, &toc)
+            .map(|(entry, _)| entry.title.trim().to_string())
+            .unwrap_or_default();
+        let excerpt = page_excerpt(doc, offset);
+        let note = ChapterNote { offset, title, excerpt };
+        // Kept even when there's nothing to show: the book isn't looked at again.
+        note.save(&note_path);
+        if !note.is_empty() {
+            asked.hub.send(Event::Home(Action::Chapter(asked.path.clone(), offset, note.title, note.excerpt))).ok();
+        }
+    })
+}
+
 /// Beside a book's cover: the marker of a book that has none (`Library::cover_extras`).
 fn no_cover_marker(cover: &Path) -> PathBuf {
     cover.with_extension("none")
@@ -2863,6 +2890,9 @@ impl View for Home {
                         if let Some(index) = self.feeds_panel_index() {
                             self.children[index].downcast_ref::<FeedsPanel>().unwrap().refresh_thumbs(rq);
                         }
+                    },
+                    Action::ChapterDropped(path, offset) => {
+                        self.chapter_requests.remove(&(path.clone(), *offset));
                     },
                     Action::Chapter(path, offset, title, excerpt) => {
                         self.chapters.insert((path.clone(), *offset), (title.clone(), excerpt.clone()));
@@ -3351,6 +3381,25 @@ mod tests {
         assert!(!cover.exists());
         assert!(!no_cover_marker(&cover).exists(), "a book that can't be opened is never tried again");
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_chapter_that_was_never_read_can_be_asked_for_again() {
+        use crate::document::prepared::{PreparedSlot, LayoutSettings};
+        let (hub, events) = std::sync::mpsc::channel();
+        let note = std::env::temp_dir().join(format!("titos-chapter-dropped-{}.json", std::process::id()));
+        // Its book can't be opened: the look-up is dropped by the preparing thread.
+        let slot = PreparedSlot::default();
+        slot.prepare_in_background(PathBuf::from("/nonexistent/a.epub"), LayoutSettings::default(), 7,
+                                   Some(chapter_inspect(hub.clone(), PathBuf::from("a.epub"), 7, note.clone())));
+        match events.recv_timeout(Duration::from_secs(5)) {
+            Ok(Event::Home(Action::ChapterDropped(path, 7))) => assert_eq!(path, Path::new("a.epub")),
+            other => panic!("Home wasn't told the chapter was never read: {:?}", other.map(|_| ())),
+        }
+        // Given way to another book before it started.
+        drop(chapter_inspect(hub, PathBuf::from("b.epub"), 9, note.clone()));
+        assert!(matches!(events.recv_timeout(Duration::from_secs(5)), Ok(Event::Home(Action::ChapterDropped(_, 9)))));
+        assert!(!note.exists());
     }
 
     #[test]
