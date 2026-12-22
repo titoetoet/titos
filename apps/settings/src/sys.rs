@@ -98,6 +98,11 @@ fn fake_device() -> std::sync::MutexGuard<'static, Fake> {
 /// hung `wifid` or `btfd` must not freeze Settings.
 const ANSWER: Duration = Duration::from_secs(5);
 
+/// What btfd and wifid get to carry out what takes them seconds (pairing, the radio, saving a
+/// network): given up on sooner, only the lipc client dies, and a change that goes through
+/// is reported as failed.
+const SLOW_ANSWER: Duration = Duration::from_secs(30);
+
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
     run_within(ANSWER, cmd, args)
 }
@@ -173,11 +178,20 @@ fn set_str(publisher: &str, prop: &str, value: &str) -> bool {
     run("lipc-set-prop", &["-s", "--", publisher, prop, value]).is_some()
 }
 
+/// `set_str` for a change that takes its time.
+fn set_str_slowly(publisher: &str, prop: &str, value: &str) -> bool {
+    run_within(SLOW_ANSWER, "lipc-set-prop", &["-s", "--", publisher, prop, value]).is_some()
+}
+
 /// A hash array property (`lipc-hash-prop`), sending `input` (`{ key = "value" … }`).
 fn hash_prop(publisher: &str, prop: &str, input: &str) -> Option<Vec<BTreeMap<String, String>>> {
+    hash_prop_within(ANSWER, publisher, prop, input)
+}
+
+fn hash_prop_within(limit: Duration, publisher: &str, prop: &str, input: &str) -> Option<Vec<BTreeMap<String, String>>> {
     let mut cmd = Command::new("lipc-hash-prop");
     cmd.args([publisher, prop]);
-    output(&mut cmd, Some(input), ANSWER).map(|text| parse_hashes(&text))
+    output(&mut cmd, Some(input), limit).map(|text| parse_hashes(&text))
 }
 
 /// `lipc-hash-prop`'s output: `Hash Index: 0`, then `\tkey = "value"` or `\tkey = (42)`.
@@ -554,7 +568,7 @@ pub fn add_network(essid: &str, password: Option<&str>) -> Result<(), String> {
         Some(psk) => format!("{{ essid = \"{}\", secured = \"yes\", psk = \"{}\", store_nw_user_pref = (1) }}", essid, psk),
         None => format!("{{ essid = \"{}\", secured = \"no\", store_nw_user_pref = (1) }}", essid),
     };
-    hash_prop(WIFID, "createProfile", &input).ok_or_else(|| "wifid refused the network.".to_string())?;
+    hash_prop_within(SLOW_ANSWER, WIFID, "createProfile", &input).ok_or_else(|| "wifid refused the network.".to_string())?;
     connect(essid).then_some(()).ok_or_else(|| "Can't connect.".to_string())
 }
 
@@ -685,7 +699,7 @@ pub fn bt_set(on: bool) -> Result<Option<String>, String> {
     }
     if !on {
         if btfd_running() {
-            set_str(BTFD, "BTenable", "0:1");
+            set_str_slowly(BTFD, "BTenable", "0:1");
             run_within(Duration::from_secs(30), "stop", &["btfd"]);
         }
         return Ok(None);
@@ -701,7 +715,7 @@ pub fn bt_set(on: bool) -> Result<Option<String>, String> {
         }
         thread::sleep(Duration::from_millis(500));
     }
-    if !set_str(BTFD, "BTenable", "1:1") {
+    if !set_str_slowly(BTFD, "BTenable", "1:1") {
         return Err("Can't turn the Bluetooth radio on.".to_string());
     }
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -804,7 +818,7 @@ pub fn bt_connect(address: &str) -> Result<String, String> {
         f.bt_connected = Some(address.to_string());
         return f.bt_paired.iter().find(|p| p.0 == address).map(|p| p.1.clone()).ok_or_else(|| "Not paired.".to_string());
     }
-    if !set_str(BTFD, "Connect", address) {
+    if !set_str_slowly(BTFD, "Connect", address) {
         return Err("Bluetooth refused to connect.".to_string());
     }
     bt_wait_audio(20).ok_or_else(|| "The device didn't connect: is it on and nearby?".to_string())
@@ -821,7 +835,7 @@ pub fn bt_pair(address: &str, name: &str) -> Result<String, String> {
         f.bt_connected = Some(address.to_string());
         return Ok(name.to_string());
     }
-    if !set_str(BTFD, "Bond", address) {
+    if !set_str_slowly(BTFD, "Bond", address) {
         return Err(format!("Couldn't pair with {}.", name));
     }
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -863,7 +877,7 @@ pub fn bt_forget(address: &str) -> bool {
         set_str(BTFD, "Disconnect", address);
         thread::sleep(Duration::from_secs(1));
     }
-    set_str(BTFD, "Unbond", address)
+    set_str_slowly(BTFD, "Unbond", address)
 }
 
 // ---------------------------------------------------------------- Storage
