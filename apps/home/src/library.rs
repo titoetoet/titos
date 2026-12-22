@@ -92,6 +92,8 @@ struct Checkpoint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DiskOp {
     Rename(PathBuf, PathBuf),
+    /// A reading state to its book's new fingerprint: never over one that says more.
+    RenameState(PathBuf, PathBuf),
     Remove(PathBuf),
 }
 
@@ -99,8 +101,57 @@ impl DiskOp {
     fn apply(&self) -> bool {
         match self {
             DiskOp::Rename(from, to) => fs::rename(from, to).is_ok(),
+            DiskOp::RenameState(from, to) => rename_state(from, to),
             DiskOp::Remove(path) => fs::remove_file(path).is_ok(),
         }
+    }
+}
+
+/// What a reading state holds that a reader would miss: its marks (bookmarks, highlights,
+/// notes), then whether it has a position at all. `None`: a blank one (a book just opened).
+fn state_weight(reader: &ReaderInfo) -> Option<usize> {
+    let marks = reader.bookmarks.len() + reader.annotations.len();
+    (marks > 0 || reader.current_page > 0).then_some(marks)
+}
+
+/// Moves a reading state to the name its book has now. There may be one already (an import
+/// that was cut short after its files and before its database did this once; a reader opened
+/// since on the book as the old database has it wrote the other): the one that has content
+/// stays, of two the one with more marks (the moved one if they have as many), and the other
+/// is set aside with the orphans, not deleted. Only a blank state is dropped.
+/// Whether there's a state under the new name.
+fn rename_state(from: &Path, to: &Path) -> bool {
+    if !from.exists() {
+        return false;
+    }
+    if !to.exists() {
+        return fs::rename(from, to).is_ok();
+    }
+    let weight = |path: &Path| load_json::<ReaderInfo, _>(path).ok().map(|reader| state_weight(&reader));
+    let set_aside = |path: &Path| {
+        let Some((dir, name)) = path.parent().zip(path.file_name()) else { return false };
+        if dir.file_name().is_some_and(|n| n == ORPHANS_DIRNAME) {
+            return true;
+        }
+        let orphans = dir.join(ORPHANS_DIRNAME);
+        fs::create_dir_all(&orphans).ok();
+        fs::rename(path, orphans.join(name)).is_ok()
+    };
+    match (weight(from), weight(to)) {
+        // Nothing in the one to move: the one that's there is the book's.
+        (Some(None), _) => { fs::remove_file(from).ok(); true },
+        // It can't be read, the other is there: kept aside, in case.
+        (None, _) => { set_aside(from); true },
+        // Nothing (that can be read) in the one that's there.
+        (Some(Some(_)), Some(None)) | (Some(Some(_)), None) => fs::rename(from, to).is_ok(),
+        (Some(Some(moved)), Some(Some(there))) => {
+            if moved >= there {
+                set_aside(to) && fs::rename(from, to).is_ok()
+            } else {
+                set_aside(from);
+                true
+            }
+        },
     }
 }
 
@@ -629,7 +680,7 @@ impl Library {
                 self.db[&fp].file.size = md.len();
                 self.paths.insert(relat.to_path_buf(), fp);
                 self.refingerprinted.push((fp2, fp));
-                self.disk(DiskOp::Rename(self.reading_state_path(fp2), self.reading_state_path(fp)));
+                self.disk(DiskOp::RenameState(self.reading_state_path(fp2), self.reading_state_path(fp)));
                 self.disk(DiskOp::Remove(self.thumbnail_preview_path(fp2)));
                 self.disk(DiskOp::Remove(self.cover_path(fp2)));
                 for extra in self.cover_extras(fp2) {
@@ -642,7 +693,7 @@ impl Library {
                     let Some(info) = self.db.swap_remove(&nfp) else { continue };
                     self.db.insert(fp, info);
                     self.refingerprinted.push((nfp, fp));
-                    self.disk(DiskOp::Rename(self.reading_state_path(nfp), self.reading_state_path(fp)));
+                    self.disk(DiskOp::RenameState(self.reading_state_path(nfp), self.reading_state_path(fp)));
                     self.disk(DiskOp::Rename(self.thumbnail_preview_path(nfp), self.thumbnail_preview_path(fp)));
                     self.disk(DiskOp::Rename(self.cover_path(nfp), self.cover_path(fp)));
                     for (from, to) in self.cover_extras(nfp).into_iter().zip(self.cover_extras(fp)) {
@@ -718,17 +769,27 @@ impl Library {
         }
     }
 
-    /// The books whose fingerprint the import replaced and that have no reading state in
-    /// memory: the one on disk under the new fingerprint, if any (left there by an import
-    /// that was cut short between its files and its database: the book looked new, and
-    /// reading it would have saved over that state).
+    /// The books whose fingerprint the import replaced get the reading state that's on disk
+    /// under the new one, now that the files are moved (`rename_state` may have kept another
+    /// than the one in memory: left by an import that was cut short between its files and
+    /// its database, the book looked new, and reading it would have saved over that state).
+    /// What isn't saved yet stays, unless it's blank and the disk's isn't.
     fn settle_refingerprinted(&mut self) {
-        for (_, fp) in self.refingerprinted.clone() {
-            if self.db.get(&fp).is_some_and(|info| info.reader.is_none()) && !self.modified_reading_states.contains(&fp) {
-                if let Some(saved) = self.saved_reader_info(fp) {
-                    self.db[&fp].reader = Some(saved);
-                }
+        for (old, fp) in self.refingerprinted.clone() {
+            if !self.db.contains_key(&fp) {
+                continue;
             }
+            let unsaved = self.modified_reading_states.contains(&old) || self.modified_reading_states.contains(&fp);
+            if unsaved && self.db[&fp].reader.as_ref().is_some_and(|reader| state_weight(reader).is_some()) {
+                continue;
+            }
+            let Some(saved) = self.saved_reader_info(fp) else { continue };
+            if unsaved && state_weight(&saved).is_none() {
+                continue;
+            }
+            self.db[&fp].reader = Some(saved);
+            self.modified_reading_states.remove(&old);
+            self.modified_reading_states.remove(&fp);
         }
     }
 
@@ -810,7 +871,7 @@ impl Library {
                 Ok(reader_info) => {
                     println!("Reading state back for {}.", relat.display());
                     // If its file can't be moved back, it's written anew by the next flush.
-                    if !self.disk(DiskOp::Rename(orphan, self.reading_state_path(fp))) {
+                    if !self.disk(DiskOp::RenameState(orphan, self.reading_state_path(fp))) {
                         self.modified_reading_states.insert(fp);
                     }
                     self.restored.push(fp);
@@ -1361,8 +1422,15 @@ impl Library {
                 LibraryMode::Filesystem => Some(self.reading_states.contains_key(&fp)),
             };
             if known == Some(false) && !self.modified_reading_states.contains(&fp) {
-                // Not in memory, on disk all the same (an import that was cut short).
-                if let Some(saved) = self.saved_reader_info(fp) {
+                // Not in memory, on disk all the same (an import that was cut short): under
+                // the fingerprint the database has, or under the one the file has now (cut
+                // short after the state was moved there, before the database was saved).
+                let now = self.home.join(path.as_ref()).metadata().ok()
+                              .and_then(|md| md.fingerprint(self.fat32_epoch).ok())
+                              .filter(|now| *now != fp);
+                let saved = self.saved_reader_info(fp)
+                                .or_else(|| now.and_then(|now| self.saved_reader_info(now)));
+                if let Some(saved) = saved {
                     match self.mode {
                         LibraryMode::Database => self.db[&fp].reader = Some(saved),
                         LibraryMode::Filesystem => { self.reading_states.insert(fp, saved); },
@@ -2048,6 +2116,83 @@ mod tests {
             assert!(library.db[&new].reader.as_ref().is_some_and(|r| r.bookmarks.contains(&42)), "background: {}", background);
             fs::remove_dir_all(&home).ok();
         }
+    }
+
+    #[test]
+    fn a_reading_state_under_the_new_fingerprint_is_never_replaced_by_a_blank_one() {
+        use super::ImportOutcome;
+        // The reader is opened as the library tells it (`guarded`), or by any other way.
+        for (background, guarded) in [(false, false), (true, false), (false, true), (true, true)] {
+            let home = fresh_home("import-crash");
+            fs::write(home.join("a.epub"), "AAAA").unwrap();
+            let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+            library.import(&import_settings());
+            library.sync_reader_info("a.epub", &marked(42));
+            library.flush();
+            let old = library.paths[Path::new("a.epub")];
+            // An import cut short after its files, before its database.
+            fs::write(home.join("a.epub"), "AAAAAAAAAAAA").unwrap();
+            let new = {
+                use crate::helpers::Fingerprint;
+                home.join("a.epub").metadata().unwrap().fingerprint(library.fat32_epoch).unwrap()
+            };
+            let states = home.join(super::READING_STATES_DIRNAME);
+            fs::rename(states.join(format!("{}.json", old)), states.join(format!("{}.json", new))).unwrap();
+            // The next start: the book is opened and saved before the import is back.
+            let mut library = Library::new(&home, LibraryMode::Database).unwrap();
+            let job = library.import_job().unwrap();
+            if guarded {
+                library.note_open("a.epub", false);
+            }
+            library.store_reader_info("a.epub", &ReaderInfo::default());
+            library.flush();
+            assert_eq!(library.take_refused().is_some(), guarded);
+            if background {
+                let found = job.run(&import_settings(), &mut |_| ());
+                assert_eq!(library.finish_import(found), ImportOutcome::Merged);
+            } else {
+                library.import(&import_settings());
+            }
+            library.flush();
+            let case = format!("background: {}, guarded: {}", background, guarded);
+            assert!(library.db[&new].reader.as_ref().is_some_and(|r| r.bookmarks.contains(&42)), "{}", case);
+            let again = Library::new(&home, LibraryMode::Database).unwrap();
+            assert!(again.db[&new].reader.as_ref().is_some_and(|r| r.current_page == 42 && r.bookmarks.contains(&42)), "{}", case);
+            fs::remove_dir_all(&home).ok();
+        }
+    }
+
+    #[test]
+    fn of_two_reading_states_the_one_that_says_more_stays() {
+        let home = fresh_home("rename-state");
+        let (from, to) = (home.join("1.json"), home.join("2.json"));
+        let orphan = |name: &str| home.join(super::ORPHANS_DIRNAME).join(name);
+        use super::{load_json, save_json};
+        let page = |path: &Path| load_json::<ReaderInfo, _>(path).map(|r| r.current_page).ok();
+        let mut rich = marked(7);
+        rich.bookmarks.insert(8);
+        // Nothing there: moved.
+        save_json(&marked(1), &from).unwrap();
+        assert!(super::rename_state(&from, &to) && page(&to) == Some(1) && !from.exists());
+        // A blank one never replaces one with content, and goes.
+        save_json(&ReaderInfo::default(), &from).unwrap();
+        assert!(super::rename_state(&from, &to) && page(&to) == Some(1) && !from.exists());
+        // One with content replaces a blank one.
+        save_json(&ReaderInfo::default(), &to).unwrap();
+        save_json(&marked(2), &from).unwrap();
+        assert!(super::rename_state(&from, &to) && page(&to) == Some(2));
+        // Both have content: the one with more marks stays, the other is set aside.
+        save_json(&rich, &from).unwrap();
+        assert!(super::rename_state(&from, &to) && page(&to) == Some(7));
+        assert_eq!(page(&orphan("2.json")), Some(2));
+        save_json(&marked(3), &from).unwrap();
+        assert!(super::rename_state(&from, &to) && page(&to) == Some(7));
+        assert_eq!(page(&orphan("1.json")), Some(3));
+        // One that can't be read is kept aside too.
+        fs::write(&from, "{ cut sho").unwrap();
+        assert!(super::rename_state(&from, &to) && page(&to) == Some(7));
+        assert!(orphan("1.json").exists() && !from.exists());
+        fs::remove_dir_all(&home).ok();
     }
 
     #[test]
