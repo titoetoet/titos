@@ -607,7 +607,8 @@ enum Done {
     Read(Probe, u32, Box<Reading>),
     // `add_network`'s answer.
     Joined(String, Result<(), String>),
-    Wifi(WifiStatus),
+    /// What wifid settled on; after the switch was tapped, which tap (`wifi_switching`).
+    Wifi(WifiStatus, Option<u32>),
     Scan(WifiStatus, Vec<Network>, Vec<Profile>),
     Storage(Storage),
     Sizes(Vec<(u64, u64)>, u64),
@@ -670,6 +671,9 @@ struct Data {
     // The USB cable carries SSH, not the drive (Titos' usb-ssh.sh); switching it.
     usb_ssh: bool,
     usb_switching: bool,
+    /// Wi-Fi is being switched (the tap's `changes`): wifid may still say what it was, so
+    /// only what its watcher settles on is taken.
+    wifi_switching: Option<u32>,
     // Titos opens by itself when the Kindle starts.
     syncing: bool,
     connecting: Option<String>,
@@ -864,7 +868,7 @@ impl SettingsApp {
             Reading::Light(v) => put(&mut d.light, v),
             Reading::SleepTimeout(v) => put(&mut d.sleep_secs, v),
             Reading::Battery(v) => put(&mut d.battery, v),
-            Reading::Wifi(v) => put(&mut d.wifi, v),
+            Reading::Wifi(v) => d.wifi_switching.is_none() && put(&mut d.wifi, v),
             // While switching, the radio is neither on nor off yet.
             Reading::Bt(v) => d.bt_switching.is_none() && put(&mut d.bt, v),
             Reading::Paired(v) => d.bt_switching.is_none() && put(&mut d.bt_paired, v),
@@ -908,6 +912,7 @@ impl SettingsApp {
             return;
         }
         self.data.changes += 1;
+        self.data.wifi_switching = Some(self.data.changes);
         // Titos applies `wifi` from its settings when it starts again.
         self.conf.set_wifi(on);
         self.save_conf(hub);
@@ -962,6 +967,7 @@ impl SettingsApp {
     /// `on`: Wi-Fi just switched to that (`None`: joining `want`). Turned on, wifid may still
     /// say off at the first look: that isn't settled (the switch flipped back to Off).
     fn watch_wifi(&self, hub: &Hub, secs: u64, want: Option<String>, on: Option<bool>) {
+        let switch = on.and(self.data.wifi_switching);
         self.spawn(hub, move || {
             let start = Instant::now();
             loop {
@@ -976,7 +982,7 @@ impl SettingsApp {
                     if let Some(name) = want.filter(|_| !status.connected()) {
                         return Done::JoinFailed(format!("Couldn't connect to {}.", name));
                     }
-                    return Done::Wifi(status);
+                    return Done::Wifi(status, switch);
                 }
             }
         });
@@ -1026,7 +1032,9 @@ impl SettingsApp {
                     self.data.overview_at = Some(Instant::now());
                     self.data.battery = o.battery;
                     self.data.sleeps = o.sleeps;
-                    self.data.wifi = o.wifi;
+                    if self.data.wifi_switching.is_none() {
+                        self.data.wifi = o.wifi;
+                    }
                     if self.data.bt_switching.is_none() {
                         self.data.bt = o.bt;
                     }
@@ -1071,7 +1079,12 @@ impl SettingsApp {
                         },
                     }
                 },
-                Done::Wifi(status) => {
+                Done::Wifi(status, switch) => {
+                    // A later tap is still settling, or this is from an earlier one.
+                    if switch != self.data.wifi_switching {
+                        continue;
+                    }
+                    self.data.wifi_switching = None;
                     self.data.changes += 1;
                     self.data.known.insert(Probe::Wifi);
                     if let Some(name) = self.data.connecting.take() {
@@ -1090,7 +1103,9 @@ impl SettingsApp {
                 Done::Scan(status, networks, profiles) => {
                     self.data.known.extend([Probe::Wifi, Probe::Profiles]);
                     self.data.scanning = false;
-                    self.data.wifi = status;
+                    if self.data.wifi_switching.is_none() {
+                        self.data.wifi = status;
+                    }
                     self.data.networks = networks;
                     self.data.profiles = profiles;
                 },
@@ -2889,6 +2904,24 @@ mod tests {
         sys::set_fake_refuses(false);
         assert_eq!((app.data.wifi.clone(), app.data.sleep_secs, app.data.light), (wifi, sleep, light));
         assert_eq!(notices(&events).len(), 3);
+    }
+
+    #[test]
+    fn a_switching_wifi_keeps_what_was_tapped() {
+        let (mut app, hub, events, _device) = app();
+        app.data.wifi = sys::wifi_status();
+        app.data.known.insert(Probe::Wifi);
+        let before = app.data.wifi.clone();
+        app.toggle_wifi(&hub);
+        // wifid still says what it was: not taken while it switches.
+        assert!(!app.apply_reading(Probe::Wifi, Reading::Wifi(before)));
+        assert!(!app.data.wifi.enabled);
+        // The watcher of that tap settles it.
+        finish(&mut app, &hub, &events);
+        assert!(app.data.wifi_switching.is_none() && !app.data.wifi.enabled);
+        app.toggle_wifi(&hub);
+        finish(&mut app, &hub, &events);
+        assert!(app.data.wifi_switching.is_none() && app.data.wifi.enabled);
     }
 
     #[test]
