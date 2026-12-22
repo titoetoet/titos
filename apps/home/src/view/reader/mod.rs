@@ -154,6 +154,9 @@ pub struct Reader {
     epoch: usize,                                    // Titos: the layout's, new when the cache is cleared.
     chunks: Vec<RenderChunk>,                        // Chunks of pages being rendered.
     text: FxHashMap<usize, Vec<Word>>,               // Words of the current chunks.
+    // Titos: the same words as the vocabulary keeps them (`vocabulary::normalize`), made once
+    // per page (`load_text`): drawing the page looks each of them up in `vocabulary`.
+    text_keys: FxHashMap<usize, Vec<String>>,
     annotations: FxHashMap<usize, Vec<Annotation>>,  // Annotations for the current chunks.
     noninverted_regions: FxHashMap<usize, Vec<Boundary>>,
     focus: Option<ViewId>,
@@ -425,6 +428,7 @@ impl Reader {
                 epoch: next_id(),
                 chunks: Vec::new(),
                 text: FxHashMap::default(),
+                text_keys: FxHashMap::default(),
                 annotations: FxHashMap::default(),
                 noninverted_regions: FxHashMap::default(),
                 focus: None,
@@ -541,6 +545,7 @@ impl Reader {
             epoch: next_id(),
             chunks: Vec::new(),
             text: FxHashMap::default(),
+            text_keys: FxHashMap::default(),
             annotations: FxHashMap::default(),
             noninverted_regions: FxHashMap::default(),
             focus: None,
@@ -638,8 +643,8 @@ impl Reader {
             return;
         }
 
-        let mut doc = self.doc.lock().unwrap();
-        let words = doc.page_words(location);
+        let words = self.doc.lock().unwrap().page_words(location);
+        self.text_keys.insert(location, words.iter().map(|w| crate::vocabulary::normalize(&w.text)).collect());
         self.text.insert(location, words);
     }
 
@@ -1167,14 +1172,12 @@ impl Reader {
         let bookmark_here = here(&mut bookmarks.iter().map(|b| b.location));
         let note_here = here(&mut notes.iter().map(|n| n.selection[0]));
 
-        // The words looked up, in the order they were, with the start of their meaning.
+        // The words looked up, in the order they were. Their meanings are the popup's to look
+        // up, for the rows it shows (a dictionary lookup per word, here, for every tab and at
+        // each bookmark toggled).
         let words: Vec<WordItem> = self.vocabulary_key().map(|key| crate::vocabulary::words(&key)).unwrap_or_default()
-            .into_iter().map(|w| {
-                let meaning = crate::dictionary::lookup(&w.word).first()
-                    .map(|e| crate::dictionary::card_meaning(e).split_whitespace().collect::<Vec<_>>().join(" "))
-                    .unwrap_or_default();
-                WordItem { word: w.word, meaning, location: w.pos, carded: w.carded }
-            }).collect();
+            .into_iter().map(|w| WordItem { word: w.word, meaning: None, location: w.pos, carded: w.carded })
+            .collect();
 
         Contents {
             chapters,
@@ -1471,6 +1474,7 @@ impl Reader {
         // The words of the pages kept, no more: they'd pile up with every page read.
         let cache = &self.cache;
         self.text.retain(|location, _| cache.contains_key(location));
+        self.text_keys.retain(|location, _| cache.contains_key(location));
 
         self.update_annotations();
         self.update_noninverted_regions(context.fb.inverted());
@@ -4489,9 +4493,9 @@ impl View for Reader {
 
                 // Titos: the words looked up in the book, underlined with gray dots.
                 if !self.vocabulary.is_empty() {
-                    if let Some(text) = self.text.get(&chunk.location) {
+                    if let (Some(text), Some(keys)) = (self.text.get(&chunk.location), self.text_keys.get(&chunk.location)) {
                         let (dot, gap) = (px(4.0), px(5.0));
-                        for word in text.iter().filter(|w| self.vocabulary.contains(&crate::vocabulary::normalize(&w.text))) {
+                        for (word, _) in text.iter().zip(keys).filter(|(_, key)| self.vocabulary.contains(*key)) {
                             let rect = (word.rect * scale).to_rect() - chunk.frame.min + chunk.position;
                             let y = rect.max.y + px(2.0);
                             let mut x = rect.min.x;
