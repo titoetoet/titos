@@ -343,16 +343,25 @@ pub fn process_render_queue(view: &dyn View, rq: &mut RenderQueue, context: &mut
             eprintln!("      render pass {:?}: {} ms, {} rects", mode, started.elapsed().as_millis(), rects.len());
         }
 
-        for rect in rects {
-            let started = Instant::now();
-            let result = context.fb.update(&rect, mode);
-            if *TRACE {
-                eprintln!("      update {} {:?}: {} ms", rect, mode, started.elapsed().as_millis());
-            }
-            match result {
-                Ok(token) => { updating.push(UpdateData { token, rect, mode, time: Instant::now() }); },
-                Err(err) => { eprintln!("Can't update {}: {:#}.", rect, err); },
-            }
+        send_updates(context.fb.as_mut(), rects, mode, updating);
+    }
+}
+
+// Asks the screen to show `rects`, each cut to the screen: the driver refuses a region that
+// goes past an edge, and what was drawn of it on the screen would never show. One that is
+// wholly off the screen is not sent.
+fn send_updates(fb: &mut dyn Framebuffer, rects: Vec<Rectangle>, mode: UpdateMode, updating: &mut Vec<UpdateData>) {
+    let screen = fb.rect();
+    for rect in rects {
+        let Some(rect) = rect.intersection(&screen) else { continue };
+        let started = Instant::now();
+        let result = fb.update(&rect, mode);
+        if *TRACE {
+            eprintln!("      update {} {:?}: {} ms", rect, mode, started.elapsed().as_millis());
+        }
+        match result {
+            Ok(token) => { updating.push(UpdateData { token, rect, mode, time: Instant::now() }); },
+            Err(err) => { eprintln!("Can't update {}: {:#}.", rect, err); },
         }
     }
 }
@@ -497,6 +506,57 @@ mod tests {
         assert!(must_wait(true, true, Fast, Gui) && must_wait(true, true, FastMono, Partial) && must_wait(true, true, Fast, Full));
         assert!(!must_wait(true, true, Fast, FastMono) && !must_wait(true, true, FastMono, Fast));
         assert!(!must_wait(true, true, Gui, Gui) && !must_wait(true, true, Partial, Full) && !must_wait(true, true, Gui, Fast));
+    }
+
+    // A screen that refuses, as the EPDC does, a region that isn't wholly on it.
+    struct Strict {
+        dims: (u32, u32),
+        sent: Vec<Rectangle>,
+    }
+
+    impl Framebuffer for Strict {
+        fn set_pixel(&mut self, _: u32, _: u32, _: crate::color::Color) {}
+        fn set_blended_pixel(&mut self, _: u32, _: u32, _: crate::color::Color, _: f32) {}
+        fn invert_region(&mut self, _: &Rectangle) {}
+        fn shift_region(&mut self, _: &Rectangle, _: u8) {}
+        fn update(&mut self, rect: &Rectangle, _: UpdateMode) -> Result<u32, anyhow::Error> {
+            if rect.is_empty() || !self.rect().contains(rect) {
+                return Err(anyhow::format_err!("EINVAL"));
+            }
+            self.sent.push(*rect);
+            Ok(self.sent.len() as u32)
+        }
+        fn wait(&self, _: u32) -> Result<i32, anyhow::Error> { Ok(1) }
+        fn save(&self, _: &str) -> Result<(), anyhow::Error> { Ok(()) }
+        fn set_rotation(&mut self, _: i8) -> Result<(u32, u32), anyhow::Error> { Ok(self.dims) }
+        fn set_monochrome(&mut self, _: bool) {}
+        fn set_dithered(&mut self, _: bool) {}
+        fn set_inverted(&mut self, _: bool) {}
+        fn monochrome(&self) -> bool { false }
+        fn dithered(&self) -> bool { false }
+        fn inverted(&self) -> bool { false }
+        fn width(&self) -> u32 { self.dims.0 }
+        fn height(&self) -> u32 { self.dims.1 }
+    }
+
+    // A region partly off the screen is refreshed where it is on it, and tracked as such;
+    // one wholly off it is neither sent nor tracked.
+    #[test]
+    fn updates_are_cut_to_the_screen() {
+        let mut fb = Strict { dims: (1264, 1680), sent: Vec::new() };
+        let mut updating = Vec::new();
+        let rects = vec![rect![10, 20, 110, 220],
+                         rect![-30, 1600, 200, 1700],
+                         rect![1200, -5, 1300, 40],
+                         rect![1264, 0, 1400, 100],
+                         rect![0, -50, 100, 0],
+                         rect![0, 0, 1264, 1680]];
+        send_updates(&mut fb, rects, UpdateMode::Gui, &mut updating);
+        let expected = [rect![10, 20, 110, 220], rect![0, 1600, 200, 1680],
+                        rect![1200, 0, 1264, 40], rect![0, 0, 1264, 1680]];
+        assert_eq!(fb.sent, expected);
+        assert_eq!(updating.iter().map(|u| u.rect).collect::<Vec<Rectangle>>(), expected);
+        assert_eq!(updating.iter().map(|u| u.token).collect::<Vec<u32>>(), [1, 2, 3, 4]);
     }
 
     // An update waited for is done with; one drawn over without waiting stays in flight,

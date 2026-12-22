@@ -263,6 +263,12 @@ impl KindleFramebuffer {
 impl KindleFramebuffer {
     // Kindle Oasis 3 (Zelda EPDC). Modeled after FBInk's `refresh_kindle_zelda`.
     fn update_kindle_zelda(&mut self, rect: &Rectangle, mode: UpdateMode) -> Result<u32, Error> {
+        // The driver refuses a region that isn't wholly on the screen: its visible part.
+        let screen = self.visible();
+        let Some(rect) = rect.intersection(&screen) else {
+            return Err(anyhow::anyhow!("update region {} is off the screen {}", rect, screen));
+        };
+        let rect = &rect;
         let update_marker = self.token;
         let mut flags = self.flags;
         let monochrome = self.monochrome && mode != UpdateMode::Full;
@@ -374,6 +380,16 @@ mod tests {
         assert_eq!(mtk_region(&rect![0, 100, 1272, 101], &screen), Some(rect![0, 100, 1272, 102]));
         assert_eq!(mtk_region(&rect![1271, 0, 1272, 50], &screen), Some(rect![1270, 0, 1272, 50]));
         assert_eq!(mtk_region(&rect![2000, 0, 2100, 50], &screen), None);
+    }
+
+    #[test]
+    fn gray_samples_only_when_all_there() {
+        assert_eq!(gray_samples(&Pixmap::new(4, 3, 1)).map(|d| d.len()), Some(12));
+        assert!(gray_samples(&Pixmap::empty(4, 3, 1)).is_none());
+        assert!(gray_samples(&Pixmap::new(4, 3, 3)).is_none());
+        let mut short = Pixmap::new(4, 3, 1);
+        short.data.truncate(11);
+        assert!(gray_samples(&short).is_none());
     }
 }
 
@@ -579,6 +595,13 @@ impl KindleFramebuffer {
     }
 }
 
+// The samples of a gray `pixmap` when it has one for each of its pixels: `Pixmap::empty` (the
+// reader's placeholder for a page) has none, and indexing past the end aborts the app.
+fn gray_samples(pixmap: &Pixmap) -> Option<&[u8]> {
+    let len = pixmap.width as usize * pixmap.height as usize;
+    (pixmap.samples == 1 && pixmap.data.len() >= len).then_some(&pixmap.data[..])
+}
+
 /// The contrast curve (`Framebuffer::draw_framed_pixmap_contrast`) as a table.
 fn contrast_lut(exponent: f32, gray: f32) -> [u8; 256] {
     let rem_gray = 255.0 - gray;
@@ -624,19 +647,23 @@ impl Framebuffer for KindleFramebuffer {
         }
         for y in 0..height {
             for x in 0..width {
-                let alpha = mask[(y * width + x) as usize] as f32 / 255.0;
-                self.set_blended_pixel((pt.x + x as i32) as u32, (pt.y + y as i32) as u32, color, alpha);
+                // A mask shorter than its size covers nothing past its end.
+                let Some(&a) = mask.get(y as usize * width as usize + x as usize) else { return };
+                self.set_blended_pixel((pt.x + x as i32) as u32, (pt.y + y as i32) as u32, color, a as f32 / 255.0);
             }
         }
     }
 
     // Icons: black on white, drawn in `color`.
     fn draw_blended_pixmap(&mut self, pixmap: &Pixmap, pt: Point, color: Color) {
-        if self.is_plain_gray() && pixmap.samples == 1 {
-            let width = pixmap.width;
-            self.blend_gray(width, pixmap.height, pt, color, |x, y| 255 - pixmap.data[(y * width + x) as usize]);
-            return;
+        if self.is_plain_gray() {
+            if let Some(data) = gray_samples(pixmap) {
+                let width = pixmap.width;
+                self.blend_gray(width, pixmap.height, pt, color, |x, y| 255 - data[(y * width + x) as usize]);
+                return;
+            }
         }
+        // `get_pixel` is white (nothing drawn) where the pixmap has no data.
         for y in 0..pixmap.height {
             for x in 0..pixmap.width {
                 let alpha = (255.0 - pixmap.get_pixel(x, y).gray() as f32) / 255.0;

@@ -190,8 +190,9 @@ pub trait Framebuffer {
     fn draw_alpha_mask(&mut self, mask: &[u8], width: u32, height: u32, pt: Point, color: Color) {
         for y in 0..height {
             for x in 0..width {
-                let alpha = mask[(y * width + x) as usize] as f32 / 255.0;
-                self.set_blended_pixel((pt.x + x as i32) as u32, (pt.y + y as i32) as u32, color, alpha);
+                // A mask shorter than its size covers nothing past its end.
+                let Some(&a) = mask.get(y as usize * width as usize + x as usize) else { return };
+                self.set_blended_pixel((pt.x + x as i32) as u32, (pt.y + y as i32) as u32, color, a as f32 / 255.0);
             }
         }
     }
@@ -565,6 +566,56 @@ mod tests {
     use super::*;
     use crate::color::{Color, GRAY07};
     use crate::geom::surface_area;
+
+    // Reads past a pixmap's edges, or of one without data, are white, not another row's
+    // pixel or a panic (an abort in the apps).
+    #[test]
+    fn pixels_outside_a_pixmap_are_white() {
+        let mut gray = Pixmap::new(4, 3, 1);
+        gray.set_pixel(0, 1, BLACK);
+        gray.set_pixel(3, 2, BLACK);
+        assert_eq!(gray.get_pixel(0, 1), BLACK);
+        assert_eq!(gray.get_pixel(3, 2), BLACK);
+        // (4, 0) would be (0, 1) one row down.
+        assert_eq!(gray.get_pixel(4, 0), WHITE);
+        assert_eq!(gray.get_pixel(0, 3), WHITE);
+        assert_eq!(gray.get_pixel(u32::MAX, u32::MAX), WHITE);
+
+        let mut rgb = Pixmap::new(4, 3, 3);
+        rgb.set_pixel(3, 2, BLACK);
+        assert_eq!(rgb.get_pixel(3, 2).gray(), 0);
+        assert_eq!(rgb.get_pixel(4, 2), WHITE);
+        assert_eq!(rgb.get_pixel(3, 3), WHITE);
+
+        assert_eq!(Pixmap::empty(4, 3, 1).get_pixel(1, 1), WHITE);
+        gray.data.truncate(5);
+        assert_eq!(gray.get_pixel(0, 1), BLACK);
+        assert_eq!(gray.get_pixel(1, 1), WHITE);
+        rgb.data.truncate(35);
+        assert_eq!(rgb.get_pixel(3, 2), WHITE);
+    }
+
+    // A pixmap without data, or a mask shorter than its size, draws nothing and leaves the
+    // rest alone, through the trait's own loops and through Pixmap's.
+    #[test]
+    fn short_sources_draw_nothing() {
+        let blank = Pixmap::new(8, 8, 1);
+        for samples in [1, 3] {
+            let mut fb = Pixmap::new(8, 8, samples);
+            let before = fb.data.clone();
+            let empty = Pixmap::empty(4, 4, 1);
+            fb.draw_blended_pixmap(&empty, pt!(2, 2), BLACK);
+            fb.draw_pixmap(&empty, pt!(2, 2));
+            fb.draw_framed_pixmap(&blank, &rect![6, 6, 12, 12], pt!(0, 0));
+            assert_eq!(fb.data, before);
+
+            // 4 × 4 asked for, 6 values given: the first row and half of the second.
+            fb.draw_alpha_mask(&[255; 6], 4, 4, pt!(2, 2), BLACK);
+            let black: Vec<(u32, u32)> = (0..8).flat_map(|y| (0..8).map(move |x| (x, y)))
+                                               .filter(|&(x, y)| fb.get_pixel(x, y).gray() == 0).collect();
+            assert_eq!(black, [(2, 2), (3, 2), (4, 2), (5, 2), (2, 3), (3, 3)]);
+        }
+    }
 
     // The corners as they were drawn before the squared distances: every pixel of the
     // rectangle, an `atan2` and a `hypot` for each pixel of a corner, blended whatever the
