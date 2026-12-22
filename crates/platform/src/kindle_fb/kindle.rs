@@ -686,6 +686,11 @@ impl Framebuffer for KindleFramebuffer {
             self.set_pixel(x, y, color);
             return;
         }
+        // Nothing of `color`: the pixel stays (`transform` is the identity), without two
+        // calls through the pixel format's functions to read and write it back.
+        if alpha <= 0.0 {
+            return;
+        }
         let background = Color::from_rgb(&(self.get_pixel_rgb)(self, x, y));
         let interp = background.lerp(color, alpha);
         let c = (self.transform)(x, y, interp);
