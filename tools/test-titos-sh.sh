@@ -57,6 +57,17 @@ setup() {
 	fake /mnt/us/custom/custom-mode.sh custom-mode
 	fake "$WORK/bin/lipc-set-prop" lipc-set-prop
 	fake "$WORK/bin/reboot" reboot
+	# df: the real one, unless a scenario says how many KB are free in $WORK/df-free.
+	cat > "$WORK/bin/df" <<- EOF
+	#! /bin/sh
+	if [ -f "$WORK/df-free" ] ; then
+		echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+		echo "fake 200000 0 \$(cat "$WORK/df-free") 0% /var/local"
+	else
+		exec $(command -v df) "\$@"
+	fi
+	EOF
+	rm -f "$WORK/df-free"
 	cat > "$WORK/bin/lipc-get-prop" <<- 'EOF'
 	#! /bin/sh
 	case "$2" in
@@ -654,6 +665,73 @@ usb-ssh wait
 newtito
 newtito
 starts 2 0.2.0 2 new
+custom-mode off"
+
+# A nearly full /var/local: 5000 KB free, the update needs 2000 KB (+4096 KB kept free). The room
+# has to come from the version the last update kept (.prev), 1500 KB of it. $1 "linked": that
+# file is identical to the installed one, a hard link to it, and deleting it frees nothing.
+nearly_full() {
+	setup
+	package
+	dd if=/dev/zero of="$WORK/t/big" bs=1024 count=1500 2> /dev/null
+	mkdir "$WORK/t/.prev"
+	echo "o big" > "$WORK/t/.prev/.items"
+	if [ "$1" = linked ] ; then
+		ln "$WORK/t/big" "$WORK/t/.prev/big"
+	else
+		dd if=/dev/urandom of="$WORK/t/.prev/big" bs=1024 count=1500 2> /dev/null
+	fi
+	echo 5000 > "$WORK/df-free"
+	step titos.1 <<- 'EOF'
+		printf '/mnt/us/titos-update.tar.gz\n2000\n' > /tmp/titos_update
+	EOF
+}
+
+nearly_full linked
+step titos.2 <<- 'EOF'
+	echo "result $(cat /tmp/titos_update_result)" >> "$LOG"
+	echo "version $(cat VERSION)" >> "$LOG"
+	[ -e .prev/big ] && [ -e .prev/.items ] && echo "the kept version still there" >> "$LOG"
+EOF
+run
+expect "nearly full, the kept version all hard links: refused, the kept version not deleted" "titos
+titos
+result update-failed
+version 0.1.0 1 old
+the kept version still there
+custom-mode off"
+
+nearly_full
+step newtito.1 <<- 'EOF'
+	echo "result $(cat /tmp/titos_update_result)" >> "$LOG"
+	[ -e .prev/big ] || echo "the older kept version gone" >> "$LOG"
+	rm -f .update-pending
+EOF
+run
+STOPS_WANT="2 2"
+expect "nearly full, the kept version its own files: removed for the room, installed" "titos
+newtito
+result updated
+the older kept version gone
+custom-mode off"
+
+# Room beside the kept version, but the package doesn't unpack: the kept version stays (it
+# was deleted before unpacking).
+setup
+mkdir "$WORK/t/.prev"
+echo "o titos" > "$WORK/t/.prev/.items"
+cp "$WORK/t/titos" "$WORK/t/.prev/titos"
+echo "not a tarball" > /mnt/us/titos-update.tar.gz
+update_step
+step titos.2 <<- 'EOF'
+	echo "result $(cat /tmp/titos_update_result)" >> "$LOG"
+	[ -e .prev/titos ] && echo "the kept version still there" >> "$LOG"
+EOF
+run
+expect "broken update, room to spare: the kept version not deleted" "titos
+titos
+result update-failed
+the kept version still there
 custom-mode off"
 
 # --- Updates of the whole system: titos/ and the apps' folders (deploy/titos-release.sh).

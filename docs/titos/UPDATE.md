@@ -232,6 +232,12 @@ file mới thì `ln -f` sang file mới (cùng cách `kindle-dedupe.sh`). Font, 
 đổi ⇒ `.prev` thật sự chỉ tốn ~27 MB (`titos` + `titos-rescue`). Không đủ chỗ cho `.prev` ⇒ vẫn cài,
 không giữ bản cũ, ghi vào log (rollback tự động khi đó không có, chỉ còn rescue screen).
 
+(2026-12-22) `install-update.sh`: còn đủ chỗ mà không cần xoá `.prev` thì giải nén **trước**, giải nén
+xong mới xoá `.prev` cũ (gói hỏng ⇒ vẫn còn bản để quay lại). Chỉ khi thiếu chỗ mới tính tới `.prev`,
+và chỉ tính những file mà **mọi** hard link đều nằm trong `.prev` (`stat -c %h`, như `prev_kb` trong
+`update.rs`): `du -sk` đếm cả file hard link sang bản đang chạy, xoá chúng không giải phóng gì, nên
+trước đây máy gần đầy vẫn qua kiểm tra, mất `.prev` rồi giải nén thất bại.
+
 Cuối cùng chạy `kindle-dedupe.sh` như sau mỗi deploy (nó đi kèm trong `dist/scripts/`).
 
 **Chỗ đặt bản giải nén tạm**: `kindle-install.sh` giải nén vào `/var/tmp` (tmpfs), có thể không đủ
