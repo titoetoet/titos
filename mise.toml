@@ -158,8 +158,15 @@ description = "Kiểm tra, đóng gói và ký bản phát hành Titos + các ap
 # (titos:release-guard; TITOS_RELEASE_DIRTY=1 để thử).
 # Gói gồm Titos và mọi app trong apps/multicall (Settings, Notes…): một phiên bản cho cả máy.
 # CI làm cùng các bước nhưng ký ở một job riêng (.github/workflows/release.yml).
-depends = ["titos:release-guard", "titos:gate", "titos:dist", "apps:dist"]
-run = "deploy/titos-release.sh"
+depends = ["titos:release-guard"]
+# Lần lượt, không song song (depends chạy cùng lúc): titos:smoke đo thời gian giữa các lần chạm và
+# hỏng khi bản build chéo chạy bên cạnh. apps:dist tự chạy titos:dist trước.
+# Thử một bản (không gate, không build lại): mise x -- deploy/titos-release.sh
+run = [
+  "mise run titos:gate",
+  "mise run apps:dist",
+  "deploy/titos-release.sh",
+]
 
 [tasks."titos:package"]
 description = "Chỉ đóng gói (chưa ký, không cần khóa) vào target/titos-release/; không chạy titos:gate"

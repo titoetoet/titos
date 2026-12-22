@@ -32,6 +32,9 @@ gh, trong Environment `release`: bấm Approve **sau** khi build và test xong).
   `dist.sh`, `app-dist.sh`, `titos-package.sh`) lấy binary từ `<repo>/target` và từ chối khi
   `CARGO_TARGET_DIR` (hay `CARGO_BUILD_TARGET_DIR`) được đặt, hoặc khi `target` là symlink: cargo sẽ
   build ở chỗ khác và gói nhận binary cũ, hoặc binary của một worktree khác. Bỏ biến đó / xóa link.
+- `titos:release` chạy gate, rồi build, rồi đóng gói **lần lượt** (smoke hỏng khi bản build chéo chạy bên
+  cạnh). Tag của bản phát hành đặt vào đúng commit đã build (`commit` trong `titos-….json`), không phải
+  đầu `main` lúc đăng. `titos:deploy` (`deploy/titos-deploy.sh`) mở lại Titos dù bước nào hỏng.
 - **Đồ tải về** (thư viện dựng sẵn của Plato, nguồn FreeType/HarfBuzz/MuPDF, bộ cài mise, minisign) có
   sha256 ghi trong script dùng nó, kiểm tra cả khi lấy từ cache (`deploy/fetch.sh`). Action ghim theo
   commit, công cụ trong `mise.toml` theo phiên bản đầy đủ.
@@ -73,7 +76,7 @@ version 378 → 377 (~2 s); bản 379 cố tình crash (`titos` là script `exit
 377 (~4 s), build 379 vào `skip_build`. **Gói gộp** (Titos + 9 app, 30 MB, 55 MB giải nén): 378 → 380
 qua Settings (tải ~20 s, cài ~53 s: phần lớn là so từng file để hard link `.prev`), Previous version
 380 → 378 cả 10 thư mục (~7 s, lại 96 MB trống); bản 381 crash ⇒ tự về 378 cả 10 thư mục (~5 s). Bản thử: `TITOS_BUILD=N apps/home/dist.sh`, rồi
-`TITOS_RELEASE_DIRTY=1 TITOS_RELEASE_OUT=… mise run --skip-deps titos:release` (`TITOS_RELEASE_DIST` cho một dist sửa tay).
+`TITOS_RELEASE_DIRTY=1 TITOS_RELEASE_OUT=… mise x -- deploy/titos-release.sh` (`TITOS_RELEASE_DIST` cho một dist sửa tay).
 
 Khác với thiết kế bên dưới:
 
