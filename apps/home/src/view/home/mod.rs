@@ -174,6 +174,8 @@ pub enum Action {
     ArticleRead(String),
     /// Wi-Fi is on (the Kindle was started or woken): the feeds, if the last fetch is old.
     FeedsCheck,
+    /// From the thread `FeedsCheck` started: the feeds' store, read off the UI thread.
+    FeedsLoaded(Arc<Mutex<Option<FeedStore>>>),
     /// From the import thread (`import_in_background`): what it found, to be taken once.
     Imported(ImportResult),
 }
@@ -183,6 +185,21 @@ pub type ImportResult = Arc<Mutex<Option<Imported>>>;
 
 /// Feeds are fetched again when the tab is opened after this long, in seconds.
 const FEEDS_MAX_AGE: i64 = 30 * 60;
+/// And on their own (`Action::FeedsCheck`: a start, a wake-up, Wi-Fi back, with a book open
+/// or not) after this long: every wake-up half an hour after the last fetch was a download of
+/// every feed while a book was being read.
+const FEEDS_UNATTENDED_MAX_AGE: i64 = 4 * 3600;
+/// After a fetch where nothing came (Wi-Fi not quite back after a wake-up), not before this long.
+const FEEDS_RETRY_DELAY: i64 = 60;
+
+/// Whether the feeds are to be fetched at `now`: last fetched more than `max_age` ago (or
+/// never), and no failed fetch in the last minute.
+fn feeds_due(now: i64, fetched: Option<i64>, failed: Option<i64>, max_age: i64) -> bool {
+    if failed.is_some_and(|t| (0..FEEDS_RETRY_DELAY).contains(&(now - t))) {
+        return false;
+    }
+    fetched.is_none_or(|t| now - t > max_age)
+}
 /// The feed thread makes at most this many thumbnails per update.
 const MAX_THUMBS: usize = 60;
 /// Threads making the thumbnails.
@@ -415,6 +432,14 @@ pub struct Home {
     // The update was asked for (refresh button): failures are reported.
     feeds_manual: bool,
     feeds_last_fetch: Option<i64>,
+    /// When a fetch last brought nothing (offline).
+    feeds_last_failure: Option<i64>,
+    /// The fetch going on was started unattended, without the articles' texts.
+    feeds_unattended: bool,
+    /// The last fetch was: the articles' full texts are still to download, when the Feed is opened.
+    feeds_articles_due: bool,
+    /// The store is being read on a thread (`Action::FeedsLoaded`), for an unattended fetch.
+    feeds_loading: bool,
     feeds_status: String,
     /// The article whose page is being downloaded, to be opened when it's in.
     article_loading: Option<String>,
@@ -524,7 +549,11 @@ impl Home {
             feed_page: 0,
             feeds_fetching: false,
             feeds_manual: false,
-            feeds_last_fetch: remembered_feeds_fetch(),
+            feeds_last_fetch: None,
+            feeds_last_failure: None,
+            feeds_unattended: false,
+            feeds_articles_due: false,
+            feeds_loading: false,
             feeds_status: String::new(),
             article_loading: None,
             article_replace: false,
@@ -539,6 +568,11 @@ impl Home {
         let resume = Resume::take_from(Path::new(RESUME_FILE));
         if let Some(resume) = resume.filter(|_| !matches!(open_mode, Some(NAV_HOME) | Some(NAV_FEEDS))) {
             home.restore(resume, context);
+        }
+
+        if let Some((fetched, articles_due)) = remembered_feeds_fetch() {
+            home.feeds_last_fetch = Some(fetched);
+            home.feeds_articles_due = articles_due;
         }
 
         home.rebuild(hub, &mut RenderQueue::new(), context);
@@ -1867,16 +1901,64 @@ impl Home {
         }
     }
 
+    /// The Feed is open: its articles, if the last fetch is half an hour old; or the full
+    /// texts an unattended fetch left for now.
     fn fetch_feeds_if_stale(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
         let now = chrono::Utc::now().timestamp();
-        if self.feeds_last_fetch.is_none_or(|t| now - t > FEEDS_MAX_AGE) {
-            self.fetch_feeds(None, false, hub, rq, context);
+        if feeds_due(now, self.feeds_last_fetch, self.feeds_last_failure, FEEDS_MAX_AGE) {
+            self.fetch_feeds(None, false, true, hub, rq, context);
+        } else if self.feeds_articles_due && context.online && !self.feeds_fetching {
+            self.feeds_articles_due = false;
+            if let Some(fetched) = self.feeds_last_fetch {
+                remember_feeds_fetch(fetched, false);
+            }
+            let items = self.feed_store().items.clone();
+            let hub = hub.clone();
+            thread::spawn(move || {
+                let saved = prefetch_articles(items);
+                if saved > 0 {
+                    println!("Prefetched {} articles.", saved);
+                    hub.send(Event::Home(Action::ArticlesPrefetched)).ok();
+                }
+            });
         }
+    }
+
+    /// Nobody asked (`Action::FeedsCheck`: Titos started, the Kindle woke up or Wi-Fi came
+    /// back, maybe under a book): the feeds every few hours only, without the articles' full
+    /// texts, and not at all when `home.feeds-auto-refresh` is off. With the Feed open, as if
+    /// it had just been opened.
+    fn check_feeds(&mut self, hub: &Hub, rq: &mut RenderQueue, context: &mut Context) {
+        if !context.online {
+            return;
+        }
+        if self.mode == Mode::Feeds {
+            self.fetch_feeds_if_stale(hub, rq, context);
+            return;
+        }
+        let now = chrono::Utc::now().timestamp();
+        if !context.settings.home.feeds_auto_refresh || self.feeds_fetching ||
+           !feeds_due(now, self.feeds_last_fetch, self.feeds_last_failure, FEEDS_UNATTENDED_MAX_AGE) {
+            return;
+        }
+        // The store (every article's entry) is read on a thread: a page may be turning.
+        if self.feeds.is_none() {
+            if !std::mem::replace(&mut self.feeds_loading, true) {
+                let hub = hub.clone();
+                thread::spawn(move || {
+                    let store = FeedStore::load();
+                    hub.send(Event::Home(Action::FeedsLoaded(Arc::new(Mutex::new(Some(store)))))).ok();
+                });
+            }
+            return;
+        }
+        self.fetch_feeds(None, false, false, hub, rq, context);
     }
 
     /// Downloads the feeds (or only `only`) in the background. The results come back as
     /// `Action::FeedFetched`, then `Action::FeedsDone`, then `Action::FeedThumbs`.
-    fn fetch_feeds(&mut self, only: Option<Vec<String>>, manual: bool, hub: &Hub, rq: &mut RenderQueue, _context: &mut Context) {
+    /// `articles`: the articles' full texts too, once the lists are in.
+    fn fetch_feeds(&mut self, only: Option<Vec<String>>, manual: bool, articles: bool, hub: &Hub, rq: &mut RenderQueue, _context: &mut Context) {
         if self.feeds_fetching {
             return;
         }
@@ -1888,6 +1970,7 @@ impl Home {
         }
         self.feeds_fetching = true;
         self.feeds_manual = manual;
+        self.feeds_unattended = !articles;
         self.set_feeds_status("Updating…".to_string(), rq);
         let hub = hub.clone();
         thread::spawn(move || {
@@ -1962,7 +2045,11 @@ impl Home {
                 hub.send(Event::Home(Action::FeedThumbs)).ok();
             }
             // Full texts last: the list is complete by then, and articles open instantly
-            // (offline too) instead of showing the feed's summary.
+            // (offline too) instead of showing the feed's summary. Not for a fetch nobody
+            // asked for: up to 25 pages per site, while a book is being read.
+            if !articles {
+                return;
+            }
             let items: Vec<Item> = results.into_iter().filter_map(|r| r.items.ok()).flatten().collect();
             let saved = prefetch_articles(items);
             if saved > 0 {
@@ -2008,7 +2095,7 @@ impl Home {
                 }
             },
             FeedsAction::ItemMenu(id, rect) => self.toggle_article_menu(id, *rect, rq, context),
-            FeedsAction::Refresh => self.fetch_feeds(None, true, hub, rq, context),
+            FeedsAction::Refresh => self.fetch_feeds(None, true, true, hub, rq, context),
             FeedsAction::Search => self.toggle_search(None, hub, rq, context),
             FeedsAction::More(rect) => self.toggle_feeds_menu(*rect, rq, context),
         }
@@ -2141,6 +2228,10 @@ impl Home {
         if !feeds.is_empty() {
             entries.push(EntryKind::SubMenu("Remove Feed".to_string(), feeds));
         }
+        // Every few hours, when the Kindle wakes or Wi-Fi comes back; else only with the Feed open.
+        entries.push(EntryKind::Separator);
+        entries.push(EntryKind::CheckBox("Update in Background".to_string(), EntryId::FeedToggleAuto,
+                                         context.settings.home.feeds_auto_refresh));
         let menu = Menu::new(rect, ViewId::FeedsMenu, MenuKind::DropDown, entries, context);
         rq.add(RenderData::new(menu.id(), *menu.rect(), UpdateMode::Gui));
         self.children.push(Box::new(menu) as Box<dyn View>);
@@ -2541,9 +2632,14 @@ impl View for Home {
                         self.feeds_fetching = false;
                         let now = chrono::Utc::now().timestamp();
                         // Nothing came (Wi-Fi not quite back after a wake): try again in a minute.
-                        self.feeds_last_fetch = Some(if *failed == *total { now - FEEDS_MAX_AGE + 60 } else { now });
-                        if *failed != *total {
-                            remember_feeds_fetch(now);
+                        if *failed == *total {
+                            self.feeds_last_failure = Some(now);
+                        } else {
+                            self.feeds_last_fetch = Some(now);
+                            self.feeds_last_failure = None;
+                            // Without the articles' texts: they're fetched when the Feed is opened.
+                            self.feeds_articles_due = self.feeds_unattended;
+                            remember_feeds_fetch(now, self.feeds_articles_due);
                         }
                         self.feed_store().save_items();
                         let status = if *failed == *total { "Offline".to_string() } else { updated_label(now, &context.settings.time_format) };
@@ -2566,8 +2662,15 @@ impl View for Home {
                             self.refresh_feeds(false, rq);
                         }
                     },
-                    Action::FeedsCheck => if context.online {
-                        self.fetch_feeds_if_stale(hub, rq, context);
+                    Action::FeedsCheck => self.check_feeds(hub, rq, context),
+                    Action::FeedsLoaded(store) => {
+                        self.feeds_loading = false;
+                        let store = store.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        // Unless the Feed was opened meanwhile, and read it itself.
+                        if self.feeds.is_none() {
+                            self.feeds = store;
+                        }
+                        self.check_feeds(hub, rq, context);
                     },
                     // New books, or books gone: everything that shows the library.
                     Action::Imported(result) => if finish_import(result, hub, context) {
@@ -2691,6 +2794,11 @@ impl View for Home {
                 self.open_full_page(id, hub, rq);
                 true
             },
+            Event::Select(EntryId::FeedToggleAuto) => {
+                // Saved with the settings, at the next sleep or quit.
+                context.settings.home.feeds_auto_refresh = !context.settings.home.feeds_auto_refresh;
+                true
+            },
             Event::Select(EntryId::FeedMarkAllRead) => {
                 self.confirm("Mark every article as read?".to_string(), EntryId::FeedMarkAllRead, rq, context);
                 true
@@ -2718,7 +2826,7 @@ impl View for Home {
                     Ok(()) => {
                         let url = self.feed_store().feeds.last().map(|f| vec![f.url.clone()]);
                         self.refresh_feeds(false, rq);
-                        self.fetch_feeds(url, true, hub, rq, context);
+                        self.fetch_feeds(url, true, true, hub, rq, context);
                     },
                     Err(e) => self.notify(format!("Can't add the feed: {}.", e), hub, rq, context),
                 }
@@ -2728,7 +2836,7 @@ impl View for Home {
                 let added = self.feed_store().add_category(name);
                 if !added.is_empty() {
                     self.refresh_feeds(false, rq);
-                    self.fetch_feeds(Some(added), true, hub, rq, context);
+                    self.fetch_feeds(Some(added), true, true, hub, rq, context);
                 }
                 true
             },
@@ -2966,34 +3074,73 @@ impl View for Home {
 
 /// When the feeds were last fetched, kept across Titos' restarts (it starts again after every
 /// app): without it, each return from Notes or the Calendar downloaded all the feeds again.
+/// And whether that fetch left the articles' full texts for later (an unattended one).
 /// In `/tmp`: gone with a reboot, and no write to the flash.
 #[cfg(not(feature = "emulator"))]
 const FEEDS_FETCHED_FILE: &str = "/tmp/titos_feeds_fetched";
+#[cfg_attr(feature = "emulator", allow(dead_code))]
+const ARTICLES_DUE: &str = "articles-due";
 
-#[cfg(not(feature = "emulator"))]
-fn remembered_feeds_fetch() -> Option<i64> {
-    let then: i64 = std::fs::read_to_string(FEEDS_FETCHED_FILE).ok()?.trim().parse().ok()?;
+/// `<seconds>` or `<seconds> articles-due`, as `remember_feeds_fetch` writes it.
+#[cfg_attr(feature = "emulator", allow(dead_code))]
+fn parse_feeds_fetch(text: &str, now: i64) -> Option<(i64, bool)> {
+    let mut words = text.split_whitespace();
+    let then: i64 = words.next()?.parse().ok()?;
     // Not from a clock that has since been set back.
-    (then <= chrono::Utc::now().timestamp()).then_some(then)
+    (then <= now).then_some((then, words.next() == Some(ARTICLES_DUE)))
 }
 
 #[cfg(not(feature = "emulator"))]
-fn remember_feeds_fetch(now: i64) {
-    std::fs::write(FEEDS_FETCHED_FILE, now.to_string()).ok();
+fn remembered_feeds_fetch() -> Option<(i64, bool)> {
+    parse_feeds_fetch(&std::fs::read_to_string(FEEDS_FETCHED_FILE).ok()?, chrono::Utc::now().timestamp())
+}
+
+#[cfg(not(feature = "emulator"))]
+fn remember_feeds_fetch(now: i64, articles_due: bool) {
+    let text = if articles_due { format!("{} {}", now, ARTICLES_DUE) } else { now.to_string() };
+    std::fs::write(FEEDS_FETCHED_FILE, text).ok();
 }
 
 #[cfg(feature = "emulator")]
-fn remembered_feeds_fetch() -> Option<i64> {
+fn remembered_feeds_fetch() -> Option<(i64, bool)> {
     None
 }
 
 #[cfg(feature = "emulator")]
-fn remember_feeds_fetch(_now: i64) {
+fn remember_feeds_fetch(_now: i64, _articles_due: bool) {
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unattended_fetches_are_hours_apart() {
+        let now = 1_800_000_000;
+        // Never fetched (a reboot): due, whoever asks.
+        assert!(feeds_due(now, None, None, FEEDS_MAX_AGE));
+        assert!(feeds_due(now, None, None, FEEDS_UNATTENDED_MAX_AGE));
+        // Fetched 45 minutes ago: for the open Feed, not for a wake-up.
+        let fetched = Some(now - 45 * 60);
+        assert!(feeds_due(now, fetched, None, FEEDS_MAX_AGE));
+        assert!(!feeds_due(now, fetched, None, FEEDS_UNATTENDED_MAX_AGE));
+        assert!(feeds_due(now, Some(now - 5 * 3600), None, FEEDS_UNATTENDED_MAX_AGE));
+        // Nothing came a moment ago (offline): not again within the minute, then again.
+        assert!(!feeds_due(now, None, Some(now - 10), FEEDS_MAX_AGE));
+        assert!(feeds_due(now, None, Some(now - 61), FEEDS_UNATTENDED_MAX_AGE));
+        // A failure from a clock since set back doesn't hold the feeds for ever.
+        assert!(feeds_due(now, None, Some(now + 3600), FEEDS_MAX_AGE));
+    }
+
+    #[test]
+    fn the_last_fetch_is_remembered_with_its_articles_due() {
+        let now = 1_800_000_000;
+        assert_eq!(parse_feeds_fetch("1799999000", now), Some((1_799_999_000, false)));
+        assert_eq!(parse_feeds_fetch("1799999000 articles-due\n", now), Some((1_799_999_000, true)));
+        assert_eq!(parse_feeds_fetch("1800000500", now), None);
+        assert_eq!(parse_feeds_fetch("", now), None);
+        assert_eq!(parse_feeds_fetch("soon", now), None);
+    }
 
     #[test]
     fn where_home_was_is_read_once() {

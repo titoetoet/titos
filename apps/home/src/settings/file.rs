@@ -149,6 +149,8 @@ pub struct Home {
     pub library: usize,
     /// The Library screen: "covers" or "list" (its own switch writes it).
     pub library_style: LibraryStyle,
+    /// Fetch the feeds every few hours without being asked (the Feed's menu has the switch).
+    pub feeds_auto_refresh: bool,
     /// In bytes.
     pub trash_size_limit: u64,
     /// The Kindle's name, on the Wibu banner in place of "Titos"; empty: "Titos".
@@ -237,6 +239,7 @@ impl From<Settings> for TitosToml {
                 date_format: s.date_format,
                 library: s.selected_library,
                 library_style: s.home.library_style,
+                feeds_auto_refresh: s.home.feeds_auto_refresh,
                 trash_size_limit: s.home.max_trash_size,
                 name: s.home.name,
                 libraries: s.libraries,
@@ -271,7 +274,8 @@ impl From<TitosToml> for Settings {
                 frontlight_levels: LightLevels { intensity: p.intensity, warmth: p.warmth },
             }).collect(),
             home: HomeSettings { layout: t.home.layout, picture: ui::titos_file::moved_picture(&t.home.picture), max_trash_size: t.home.trash_size_limit,
-                                 name: t.home.name.trim().to_string(), library_style: t.home.library_style },
+                                 name: t.home.name.trim().to_string(), library_style: t.home.library_style,
+                                 feeds_auto_refresh: t.home.feeds_auto_refresh },
             reader: ReaderSettings {
                 finished: r.finished,
                 bottom_right_gesture: r.touch.bottom_right_gesture,

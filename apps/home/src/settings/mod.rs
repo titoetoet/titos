@@ -345,6 +345,10 @@ pub struct HomeSettings {
     pub name: String,
     /// How the Library screen shows the books (`home.library-style`), as last chosen there.
     pub library_style: LibraryStyle,
+    /// The feeds are fetched on their own every few hours when Titos starts, the Kindle wakes
+    /// or Wi-Fi comes back (`home.feeds-auto-refresh`). Off: only with the Feed open, or its
+    /// refresh button.
+    pub feeds_auto_refresh: bool,
 }
 
 /// The Library screen's books: their covers, or a list.
@@ -562,6 +566,7 @@ impl Default for HomeSettings {
             max_trash_size: 32 * (1 << 20),
             name: String::new(),
             library_style: LibraryStyle::Covers,
+            feeds_auto_refresh: true,
         }
     }
 }

@@ -133,6 +133,10 @@ date-format = "%A, %B %-d, %Y"
 library = 0
 # The Library screen's books: "covers" or "list" (its own switch writes it).
 library-style = "covers"
+# Fetch the feeds every few hours on their own, when Titos starts, the Kindle wakes or Wi-Fi
+# comes back (without the articles' full texts: those come when the Feed is opened).
+# false: only with the Feed open, or its refresh button.
+feeds-auto-refresh = true
 # The trash's size limit, in bytes: past it, the oldest books in it are deleted.
 trash-size-limit = 33_554_432
 

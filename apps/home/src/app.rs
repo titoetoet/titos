@@ -908,7 +908,8 @@ pub fn run() -> Result<(), Error> {
             Event::Home(HomeAction::Feeds(FeedsAction::Next(..)) | HomeAction::ArticleFetched(..) |
                         HomeAction::FeedFetched(..) | HomeAction::FeedsDone { .. } |
                         HomeAction::FeedThumbs | HomeAction::ArticlesPrefetched |
-                        HomeAction::ArticleRead(..) | HomeAction::FeedsCheck) if !view.is::<Home>() => {
+                        HomeAction::ArticleRead(..) | HomeAction::FeedsCheck |
+                        HomeAction::FeedsLoaded(..)) if !view.is::<Home>() => {
                 if let Some(entry) = history.get_mut(0).filter(|entry| entry.view.is::<Home>()) {
                     entry.view.handle_event(&evt, &tx, &mut VecDeque::new(), &mut RenderQueue::new(), &mut context);
                 } else if let Event::Home(HomeAction::ArticleRead(ref id)) = evt {

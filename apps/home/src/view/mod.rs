@@ -689,6 +689,8 @@ pub enum EntryId {
     // Feeds (home screen).
     FeedToggleSaved(String),
     FeedToggleRead(String),
+    /// The Feed's menu: fetch the feeds without being asked, or not (`home.feeds-auto-refresh`).
+    FeedToggleAuto,
     // The article's web page, whole, in the reader.
     FeedFullPage(String),
     // The reader's More: the page shown, the other way (`Full page` / `Reader view`).
