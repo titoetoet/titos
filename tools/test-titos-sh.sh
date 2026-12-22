@@ -1178,4 +1178,33 @@ boot_job
 [ -e "$VARTMP/titos-autostarted" ] && echo "boot mark left" >> "$WORK/got"
 expect "upstart job: /mnt/us never readable: Titos not started" "job ended"
 
+# --- scripts/usb-ssh.sh keeps its log small (it grew for ever on /var/local). A command it
+# doesn't know: the log is seen to, then only the usage.
+
+usb_log() {
+	USB_LOG=$WORK/usb-ssh.log
+	i=0
+	while [ $i -lt "$1" ] ; do
+		echo "Tue Dec 22 08:00:00 +07 2026 line $i of the log, as long as a real one is, more or less"
+		i=$((i + 1))
+	done > "$USB_LOG"
+	USB_SSH_LOG=$USB_LOG sh "$ROOT/system/scripts/usb-ssh.sh" "${2:-nothing}" > /dev/null 2>&1 || true
+}
+usb_check() {
+	if eval "$2" ; then
+		echo "ok   $1"
+	else
+		echo "FAIL $1"
+		FAILED=1
+	fi
+}
+setup
+usb_log 2000
+usb_check "usb-ssh.log over 64 KB: its last 32 KB, whole lines, the last one kept" \
+	'[ "$(stat -c %s "$USB_LOG")" -le 32768 ] && [ "$(stat -c %s "$USB_LOG")" -gt 30000 ] && head -n 1 "$USB_LOG" | grep -q "^Tue Dec 22 .* more or less$" && tail -n 1 "$USB_LOG" | grep -q "line 1999 "'
+usb_log 300
+usb_check "usb-ssh.log under 64 KB: left as it is" '[ "$(wc -l < "$USB_LOG")" = 300 ]'
+usb_log 2000 cable
+usb_check "usb-ssh.sh cable (asked every few seconds): the log not looked at" '[ "$(wc -l < "$USB_LOG")" = 2000 ]'
+
 exit $FAILED
