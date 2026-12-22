@@ -271,6 +271,12 @@ rm "$F"
 expect "download with another sha256: refused" 1 "Not used" deploy/fetch.sh "file://$WORK/up.txt" "$F" "$GOOD"
 expect "… nothing left of it" 0 "" is ""
 expect "download that fails: refused" 1 "Can't download" deploy/fetch.sh "file://$WORK/none" "$F" "$GOOD"
+echo poisoned > "$F"
+expect "another file in the cache, and the download fails: refused" 1 "Can't download" deploy/fetch.sh "file://$WORK/none" "$F" "$GOOD"
+expect "… the other file is gone" 1 "" test -e "$F"
+echo poisoned > "$F"
+expect "another file in the cache, and the download is wrong too: refused" 1 "Not used" deploy/fetch.sh "file://$WORK/up.txt" "$F" "$GOOD"
+expect "… nothing left" 0 "" is ""
 
 # ------------------------------------------------------------------ titos-start.sh (with a fake Kindle)
 

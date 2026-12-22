@@ -3,7 +3,7 @@
 # what comes in here ends up in the signed package, run as root on the Kindles.
 #   deploy/fetch.sh <url> <file> <sha256>
 # A <file> that is there already (an earlier run, the CI cache) is checked the same way, and
-# downloaded again when it's another one. <file> only ever appears whole and checked.
+# removed and downloaded again when it's another one. <file> only ever appears whole and checked.
 # A new version: read its hash from upstream's release page, not only from the error below.
 set -e
 [ $# = 3 ] || { echo "Usage: $0 <url> <file> <sha256>" >&2; exit 2; }
@@ -13,7 +13,9 @@ sum() { sha256sum < "$1" | cut -d ' ' -f 1; }
 
 if [ -e "$FILE" ]; then
 	[ "$(sum "$FILE")" = "$WANT" ] && exit 0
-	echo "$FILE isn't the one expected ($WANT): downloading it again." >&2
+	echo "$FILE isn't the one expected ($WANT): removed, downloading it again." >&2
+	# Now, not after the download: if that fails, nothing is left for a script to pick up unchecked.
+	rm -f "$FILE"
 fi
 echo "Downloading $URL"
 trap 'rm -f "$FILE.part"' EXIT
