@@ -1420,6 +1420,28 @@ custom-mode off
 file gone
 said"
 
+# A request that can't be taken away (a folder with something in it; a read-only drive):
+# answered once, not at every start.
+setup
+fake "$WORK/t/scripts/autostart.sh" autostart
+mkdir /mnt/us/TITOS_AUTOSTART_ON
+echo x > /mnt/us/TITOS_AUTOSTART_ON/file
+run
+run
+run
+[ -e /mnt/us/TITOS_AUTOSTART_ON ] && echo "still there" >> "$WORK/got"
+STOPS_WANT="3 3"
+expect "TITOS_AUTOSTART_ON that can't be removed: autostart.sh on once, not at every start" "autostart on
+titos
+custom-mode off
+custom-mode on
+titos
+custom-mode off
+custom-mode on
+titos
+custom-mode off
+still there"
+
 # Nothing asked: autostart.sh isn't run.
 setup
 fake "$WORK/t/scripts/autostart.sh" autostart

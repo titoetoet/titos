@@ -233,7 +233,8 @@ fi
 # (scripts/autostart.sh). The way to turn it on on the Paperwhite 12, where the installer leaves
 # it off (it writes the root file system once there, docs/pw12/PORT.md §8), and on any Kindle
 # without going through Settings. The file goes once it's done, also when it failed; it stays
-# only when the Kindle has to be on its charger first (exit status 3), for the next start. How
+# only when the Kindle has to be on its charger first (exit status 3), for the next start; one
+# that can't be removed is answered once (.autostart-asked). How
 # it went: info.log, and "Titos - open at startup" in the Library.
 AUTOSTART_NOTE="/mnt/us/documents/Titos - open at startup.txt"
 autostart_asked() {
@@ -244,6 +245,11 @@ autostart_asked() {
 			*) asked=/mnt/us/TITOS_AUTOSTART_OFF ;;
 		esac
 		[ -e "$asked" ] || continue
+		# Answered already at an earlier start, and it couldn't be taken away (a folder with
+		# something in it, the drive read-only): not again at every start, each of which could
+		# write the root file system on a Paperwhite 12. The same name made anew is another.
+		id="$want $(stat -c %Y "$asked" 2> /dev/null)"
+		[ "$(cat .autostart-asked 2> /dev/null)" = "$id" ] && return 0
 		sh scripts/autostart.sh $want >> info.log 2>&1
 		status=$?
 		echo "--- $asked: autostart.sh $want, exit status $status $(date)" >> info.log
@@ -257,6 +263,12 @@ autostart_asked() {
 		[ $status = 3 ] || rm -f "$asked" 2> /dev/null || rmdir "$asked" 2> /dev/null
 		# One at a time: with both, off, and "on" goes unanswered.
 		[ $want = off ] && { rm -f /mnt/us/TITOS_AUTOSTART_ON 2> /dev/null || rmdir /mnt/us/TITOS_AUTOSTART_ON 2> /dev/null ; }
+		if [ $status != 3 ] && [ -e "$asked" ] ; then
+			echo "--- $asked can't be removed: answered once, left where it is" >> info.log
+			echo "$id" > .autostart-asked
+		else
+			rm -f .autostart-asked
+		fi
 		return 0
 	done
 }
