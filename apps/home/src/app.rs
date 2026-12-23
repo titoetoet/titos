@@ -138,6 +138,16 @@ fn power_off(view: &mut dyn View, history: &mut Vec<HistoryItem>, updating: &mut
     context.fb.update(interm.rect(), UpdateMode::Full).ok();
 }
 
+/// Asks for the screen the other way up when the device is `held` upside down for it (within the
+/// rotation lock: `DeviceEvent::RotateScreen`). Never from portrait to landscape or back: it may
+/// have been turned by hand, or by the book.
+fn turn_over(context: &Context, held: Option<i8>, tx: &mpsc::Sender<Event>) {
+    let rotation = context.display.rotation;
+    if let Some(n) = held.filter(|&n| n != rotation && CURRENT_DEVICE.orientation(n) == CURRENT_DEVICE.orientation(rotation)) {
+        tx.send(Event::Device(DeviceEvent::RotateScreen(n))).ok();
+    }
+}
+
 // Set when Wi-Fi is turned on from Titos: the next connection is announced. Reconnections
 // on their own (after sleep…) aren't.
 static ANNOUNCE_NET_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -310,13 +320,16 @@ pub fn run() -> Result<(), Error> {
     let accelerometer = inputs.accelerometer;
 
     let (raw_sender, raw_receiver) = raw_events(paths);
-    if let Some(path) = accelerometer {
-        kindle::accelerometer_events(path, raw_sender.clone());
-    }
     let touch_screen = gesture_events(device_events(raw_receiver, context.display, context.settings.button_scheme));
     let system = kindle::system_events();
 
     let (tx, rx) = mpsc::channel();
+if let Some(path) = accelerometer {
+        let tx = tx.clone();
+        kindle::accelerometer_events(path, raw_sender.clone(), move |n| {
+            tx.send(Event::Device(DeviceEvent::HeldAtStart(n))).ok();
+        });
+    }
     let tx2 = tx.clone();
 
     thread::spawn(move || {
@@ -437,6 +450,8 @@ pub fn run() -> Result<(), Error> {
     // turned, and the messages nobody could read.
     let mut turned: Option<i8> = None;
     let mut unread: Vec<String> = Vec::new();
+    // Turned while a view that doesn't turn was open (a search in a book): for when it can.
+    let mut missed: Option<i8> = None;
 
     // A move held back by `next_event`, while it took the ones before it as one.
     let mut held = None;
@@ -664,6 +679,7 @@ pub fn run() -> Result<(), Error> {
                                       BATTERY_REFRESH_INTERVAL, &tx, &mut tasks);
                         tx.send(Event::BatteryTick).ok();
                     },
+                    DeviceEvent::HeldAtStart(n) => turn_over(&context, Some(n), &tx),
                     DeviceEvent::RotateScreen(n) => {
                         // Asleep: the sleep screen stays as it was drawn. Turning the screen
                         // would draw the book or Home again over it, as if the Kindle had
@@ -680,6 +696,12 @@ pub fn run() -> Result<(), Error> {
                                 continue;
                             }
                         }
+
+                        if !view.might_rotate() {
+                            missed = Some(n);
+                            continue;
+                        }
+                        missed = None;
 
                         tx.send(Event::Select(EntryId::Rotate(n))).ok();
                     },
@@ -765,7 +787,7 @@ pub fn run() -> Result<(), Error> {
                 let rotation = context.display.rotation;
                 let dithered = context.fb.dithered();
                 if let Some(reader_info) = info.reader.as_ref() {
-                    if let Some(n) = reader_info.rotation.map(|n| CURRENT_DEVICE.from_canonical(n)) {
+                    if let Some(n) = reader_info.rotation.map(|n| kindle::upright(CURRENT_DEVICE.from_canonical(n))) {
                         if CURRENT_DEVICE.orientation(n) != CURRENT_DEVICE.orientation(rotation) {
                             wait_for_all(&mut updating, &mut context);
                             if let Ok(dims) = context.fb.set_rotation(n) {
@@ -804,6 +826,7 @@ pub fn run() -> Result<(), Error> {
                         dithered,
                     });
                     view = next_view;
+                    turn_over(&context, kindle::held_rotation(), &tx);
                 } else {
                     if context.display.rotation != rotation {
                         if let Ok(dims) = context.fb.set_rotation(rotation) {
@@ -958,14 +981,16 @@ pub fn run() -> Result<(), Error> {
                     }
                     if CURRENT_DEVICE.orientation(item.rotation) != CURRENT_DEVICE.orientation(context.display.rotation) {
                         wait_for_all(&mut updating, &mut context);
-                        if let Ok(dims) = context.fb.set_rotation(item.rotation) {
-                            raw_sender.send(display_rotate_event(item.rotation)).ok();
-                            context.display.rotation = item.rotation;
+                        let n = kindle::upright(item.rotation);
+                        if let Ok(dims) = context.fb.set_rotation(n) {
+                            raw_sender.send(display_rotate_event(n)).ok();
+                            context.display.rotation = n;
                             context.display.dims = dims;
                         }
                     }
                     reader::follow_dark(view.as_ref(), &mut rq, &mut context);
                     view.handle_event(&Event::Reseed, &tx, &mut bus, &mut rq, &mut context);
+                    turn_over(&context, kindle::held_rotation(), &tx);
                 } else if !view.is::<Home>() {
                     break;
                 }
@@ -1042,8 +1067,12 @@ pub fn run() -> Result<(), Error> {
                 }
             },
             Event::Select(EntryId::SetRotationLock(rotation_lock)) => {
+                let locked = context.settings.rotation_lock.is_some();
                 context.settings.rotation_lock = rotation_lock;
-
+                // Unlocked: the way the device was turned meanwhile, now.
+                if let Some(n) = kindle::held_rotation().filter(|_| locked && rotation_lock.is_none()) {
+                    tx.send(Event::Device(DeviceEvent::RotateScreen(n))).ok();
+                }
             },
             Event::Select(EntryId::SetButtonScheme(button_scheme)) => {
                 context.settings.button_scheme = button_scheme;
@@ -1175,6 +1204,12 @@ pub fn run() -> Result<(), Error> {
 
         while let Some(ce) = bus.pop_front() {
             tx.send(ce).ok();
+        }
+
+        if missed.is_some() && view.might_rotate() {
+            if let Some(n) = missed.take() {
+                tx.send(Event::Device(DeviceEvent::RotateScreen(n))).ok();
+            }
         }
     }
 

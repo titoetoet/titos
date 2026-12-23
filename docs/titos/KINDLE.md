@@ -27,7 +27,7 @@ Tra cứu ngày 2026-12-03.
 | Chờ refresh | `_IOWR('F', 0x2F, {marker, collision_test})` | `wait_for_update` |
 | Touch | Multi-touch kiểu B. Fallback `/dev/input/by-path/platform-30a30000.i2c-event` | Quét capability (`ABS_MT_POSITION_X`) trong `kindle::scan_inputs` |
 | Nút lật trang | 104 (trên = tới), 109 (dưới = lùi). Kernel **không** tự đảo khi xoay | Map trong `ButtonCode::from_raw`. Đảo ở rotation 2 và 3, khớp với KOReader |
-| Gia tốc kế | `EV_ABS:ABS_PRESSURE`, giá trị 15 (UR), 16 (UD), 17 (landscape left), 18 (landscape right) | `kindle::accelerometer_events` đổi sang sự kiện xoay: 15→0, 18→1, 16→2, 17→3 (rotation 1 = đỉnh màn hình ở cạnh phải của máy dọc) |
+| Gia tốc kế | `EV_ABS:ABS_PRESSURE`, giá trị 15 (UR), 16 (UD), 17 (landscape left), 18 (landscape right) | `kindle::accelerometer_events` đổi sang sự kiện xoay: 15→0, 18→1, 16→2, 17→3 (rotation 1 = đỉnh màn hình ở cạnh phải của máy dọc). Chỉ gửi khi máy được xoay: hướng đang cầm đọc lúc khởi động bằng `EVIOCGABS` và được nhớ (`kindle::held_rotation`), để sách mở ngang, Rotate và Bilingual không bị ngược |
 | Đèn nền / ấm | `lm3697-bl1` (trắng), `lm3697-bl0` (cam), mức 0–24 | `lipc-set-prop com.lab126.powerd flIntensity / currentAmberLevel`. Tắt `flAuto` khi chạy |
 | Cảm biến ánh sáng | 2 × MAX44009 (I²C 2-004a, 2-004b) | `KindleLightSensor`: `alsLux` qua lipc, sysfs làm dự phòng |
 | Pin | `max77796-battery/capacity`, `max77796-charger/status` | `KindleBattery` |

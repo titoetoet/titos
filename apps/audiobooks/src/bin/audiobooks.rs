@@ -117,15 +117,18 @@ pub fn main() -> Result<(), Error> {
     paths.extend(inputs.touch);
     paths.extend(inputs.buttons);
     let (raw_sender, raw_receiver) = raw_events(paths);
-    // Turned upside down, the screen follows (`RotateScreen` below), as in the other apps.
-    if let Some(path) = inputs.accelerometer {
-        kindle::accelerometer_events(path, raw_sender.clone());
-    }
     let touch_screen = gesture_events(device_events(raw_receiver, context.display, context.button_scheme));
     let system = kindle::system_events();
     println!("[{:7.1} ms] input and system event threads", ms(start));
 
     let (tx, rx) = mpsc::channel();
+    // Turned upside down, the screen follows (`RotateScreen` below), as in the other apps.
+if let Some(path) = inputs.accelerometer {
+        let tx = tx.clone();
+        kindle::accelerometer_events(path, raw_sender.clone(), move |n| {
+            tx.send(Event::Device(DeviceEvent::HeldAtStart(n))).ok();
+        });
+    }
     let tx2 = tx.clone();
     thread::spawn(move || {
         while let Ok(evt) = touch_screen.recv() {
@@ -215,7 +218,12 @@ pub fn main() -> Result<(), Error> {
             Event::Gesture(_) | Event::Back | Event::Notify(_) if background => (),
             Event::Device(DeviceEvent::Finger { .. } | DeviceEvent::Button { .. }) if background => (),
             // Titos has the screen: it turns it.
-            Event::Device(DeviceEvent::RotateScreen(_)) if background => (),
+            Event::Device(DeviceEvent::RotateScreen(_) | DeviceEvent::HeldAtStart(_)) if background => (),
+            Event::Device(DeviceEvent::HeldAtStart(n)) => {
+                if n != context.display.rotation && n % 2 == context.display.rotation % 2 {
+                    tx.send(Event::Device(DeviceEvent::RotateScreen(n))).ok();
+                }
+            },
             Event::Device(DeviceEvent::RotateScreen(n)) if asleep => turned = Some(n),
             Event::Device(DeviceEvent::RotateScreen(n)) => {
                 if n != context.display.rotation && app::may_turn(n, app.might_rotate()) {

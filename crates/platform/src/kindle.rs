@@ -12,9 +12,10 @@ use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::slice;
+use std::sync::atomic::{AtomicI8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use nix::{ioctl_read_buf, ioctl_write_int};
+use nix::{ioctl_read, ioctl_read_buf, ioctl_write_int};
 use crate::device::CURRENT_DEVICE;
 use crate::input::{InputEvent, DeviceEvent, PowerSource, GYROSCOPE_ROTATIONS};
 use crate::input::{EV_ABS, EV_MSC, MSC_RAW, ABS_PRESSURE, ABS_MT_POSITION_X};
@@ -218,6 +219,8 @@ const BTN_TOOL_PEN: usize = 0x140;
 
 ioctl_read_buf!(eviocgbit_key, b'E', 0x21, u8);
 ioctl_read_buf!(eviocgbit_abs, b'E', 0x23, u8);
+// EVIOCGABS(ABS_PRESSURE): the accelerometer's last value (it only sends its changes).
+ioctl_read!(eviocgabs_pressure, b'E', 0x40 + ABS_PRESSURE as u8, InputAbsinfo);
 // EVIOCGRAB: while set, the events of the device only go to this file.
 ioctl_write_int!(eviocgrab, b'E', 0x90);
 
@@ -232,6 +235,18 @@ pub fn is_touchscreen(file: &File) -> bool {
 /// grab ends when the file is closed (Titos or the app quits).
 pub fn grab(file: &File) -> Result<(), nix::Error> {
     unsafe { eviocgrab(file.as_raw_fd(), 1) }.map(|_| ())
+}
+
+/// `struct input_absinfo` (linux/input.h).
+#[repr(C)]
+#[derive(Debug, Default)]
+pub struct InputAbsinfo {
+    value: i32,
+    minimum: i32,
+    maximum: i32,
+    fuzz: i32,
+    flat: i32,
+    resolution: i32,
 }
 
 #[derive(Debug, Default)]
@@ -390,13 +405,61 @@ fn accelerometer_rotation(value: i32) -> Option<usize> {
     }
 }
 
+/// The way the device is held (a rotation, 0 to 3), and the way it was last held in portrait;
+/// -1: not known. The accelerometer only tells when it's turned, and what it tells may be left
+/// aside (locked rotation, a search open): kept here for the screen turned by hand, or by a book.
+static HELD: AtomicI8 = AtomicI8::new(-1);
+static HELD_PORTRAIT: AtomicI8 = AtomicI8::new(-1);
+
+fn known(held: &AtomicI8) -> Option<i8> {
+    Some(held.load(Ordering::Relaxed)).filter(|n| (0..4).contains(n))
+}
+
+fn set_held(n: i8) {
+    HELD.store(n, Ordering::Relaxed);
+    if n % 2 == 0 {
+        HELD_PORTRAIT.store(n, Ordering::Relaxed);
+    }
+}
+
+/// The rotation the device is held in, once the accelerometer told it.
+pub fn held_rotation() -> Option<i8> {
+    known(&HELD)
+}
+
+/// The rotation for a screen meant to be turned as `n`, the right way up for the way the device
+/// is held: the two landscapes are each other upside down, and so are the two portraits.
+pub fn upright(n: i8) -> i8 {
+    upright_for(n, held_rotation())
+}
+
+fn upright_for(n: i8, held: Option<i8>) -> i8 {
+    held.filter(|h| h % 2 == n % 2).unwrap_or(n)
+}
+
+/// The rotation a quarter turn away from `n` (portrait ↔ landscape), the right way up.
+pub fn quarter_turn(n: i8) -> i8 {
+    quarter_turn_for(n, held_rotation(), known(&HELD_PORTRAIT))
+}
+
+fn quarter_turn_for(n: i8, held: Option<i8>, held_portrait: Option<i8>) -> i8 {
+    if n % 2 == 0 {
+        upright_for((n + 1) % 4, held)
+    } else {
+        held_portrait.unwrap_or(0)
+    }
+}
+
 /// The accelerometer flips between orientations when the device is held at an angle or
 /// moved around: an orientation must hold this long before the screen turns.
 const ROTATION_SETTLE: std::time::Duration = std::time::Duration::from_millis(1200);
 
 // Read the accelerometer and forward its orientation changes as
 // the Kobo style EV_MSC:MSC_RAW events understood by `parse_device_events`.
-pub fn accelerometer_events(path: String, raw_sender: crate::input::RawSender) {
+// `started` is told the way the device is held now, if the accelerometer knows it: on its thread,
+// opening an input device is slow.
+pub fn accelerometer_events<F>(path: String, raw_sender: crate::input::RawSender, started: F)
+    where F: FnOnce(i8) + Send + 'static {
     // Debouncing: the last orientation is sent once it held for `ROTATION_SETTLE`.
     let (settle_tx, settle_rx) = mpsc::channel::<(usize, libc::timeval)>();
     thread::spawn(move || {
@@ -412,12 +475,22 @@ pub fn accelerometer_events(path: String, raw_sender: crate::input::RawSender) {
             // parser takes one for the user doing something (`DeviceEvent::UserActivity`), and
             // a Kindle carried in a bag would keep pushing its sleep back.
             let (index, time) = pending;
+            set_held(index as i8);
             raw_sender.send(InputEvent { time, kind: EV_MSC, code: MSC_RAW, value: GYROSCOPE_ROTATIONS[index] }).ok();
         }
     });
     thread::spawn(move || {
         let Ok(mut file) = File::open(&path)
                                 .map_err(|e| eprintln!("Can't open accelerometer {}: {:#}.", path, e)) else { return };
+        let mut now = InputAbsinfo::default();
+        match unsafe { eviocgabs_pressure(file.as_raw_fd(), &mut now) } {
+            // Nothing sent since the Kindle started: 0, none of the orientations.
+            Ok(_) => if let Some(index) = accelerometer_rotation(now.value) {
+                set_held(index as i8);
+                started(index as i8);
+            },
+            Err(e) => eprintln!("Can't read the accelerometer: {}.", e),
+        }
         loop {
             let mut evt = MaybeUninit::<InputEvent>::uninit();
             let evt = unsafe {
@@ -585,6 +658,26 @@ pub fn termination_events() -> Receiver<DeviceEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_way_up() {
+        // Not known: as asked, landscape is rotation 1 and portrait is upright.
+        assert_eq!(upright_for(3, None), 3);
+        assert_eq!(quarter_turn_for(0, None, None), 1);
+        assert_eq!(quarter_turn_for(3, None, None), 0);
+        // A book left in landscape, the device now held in the other one.
+        assert_eq!(upright_for(1, Some(3)), 3);
+        assert_eq!(upright_for(3, Some(1)), 1);
+        assert_eq!(upright_for(0, Some(2)), 2);
+        // Held the other way (portrait, landscape): the orientation asked for stays.
+        assert_eq!(upright_for(3, Some(0)), 3);
+        assert_eq!(upright_for(0, Some(1)), 0);
+        // Turned by hand, and back to the portrait it was held in.
+        assert_eq!(quarter_turn_for(0, Some(3), Some(0)), 3);
+        assert_eq!(quarter_turn_for(2, Some(2), Some(2)), 3);
+        assert_eq!(quarter_turn_for(3, Some(3), Some(0)), 0);
+        assert_eq!(quarter_turn_for(3, Some(3), Some(2)), 2);
+    }
 
     #[test]
     fn accelerometer_mapping() {

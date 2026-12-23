@@ -488,7 +488,7 @@ impl Reader {
                 progress_line: context.settings.reader.progress_line,
                 edge_light: Default::default(),
                 bilingual_rotation: (bilingual.is_some() && context.display.dims.0 > context.display.dims.1)
-                    .then_some((context.display.rotation + 3) % 4),
+                    .then_some(crate::kindle::quarter_turn(context.display.rotation)),
                 bilingual,
                 vocabulary,
             };
@@ -970,10 +970,7 @@ impl Reader {
             dithered: context.fb.dithered(),
             bilingual: self.bilingual.is_some(),
             // A quarter turn, and back.
-            rotate_to: {
-                let rotation = context.display.rotation;
-                if self.rect.width() < self.rect.height() { (rotation + 1) % 4 } else { (rotation + 3) % 4 }
-            },
+            rotate_to: crate::kindle::quarter_turn(context.display.rotation),
             can_save: self.ephemeral,
         }
     }
@@ -2358,12 +2355,12 @@ impl Reader {
         if on && self.rect.width() < self.rect.height() {
             if self.might_rotate() {
                 self.bilingual_rotation = Some(context.display.rotation);
-                hub.send(Event::Select(EntryId::Rotate((context.display.rotation + 1) % 4))).ok();
+                hub.send(Event::Select(EntryId::Rotate(crate::kindle::quarter_turn(context.display.rotation)))).ok();
             }
             return;
         }
         // Off: back to the way the screen was before Bilingual mode turned it.
-        if let Some(n) = self.bilingual_rotation.take().filter(|_| !on) {
+        if let Some(n) = self.bilingual_rotation.take().filter(|_| !on).map(crate::kindle::upright) {
             if self.rect.width() > self.rect.height() && n != context.display.rotation && self.might_rotate() {
                 hub.send(Event::Select(EntryId::Rotate(n))).ok();
                 return;

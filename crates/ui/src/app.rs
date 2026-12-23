@@ -324,11 +324,14 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
     paths.extend(inputs.touch);
     paths.extend(inputs.buttons);
     let (raw_sender, raw_receiver) = raw_events(paths);
-    // Turned upside down, the screen follows (`Event::Device(RotateScreen)` below).
-    if let Some(path) = inputs.accelerometer {
-        kindle::accelerometer_events(path, raw_sender.clone());
-    }
     let (tx, rx) = mpsc::channel();
+    // Turned upside down, the screen follows (`Event::Device(RotateScreen)` below).
+if let Some(path) = inputs.accelerometer {
+        let tx = tx.clone();
+        kindle::accelerometer_events(path, raw_sender.clone(), move |n| {
+            tx.send(Event::Device(DeviceEvent::HeldAtStart(n))).ok();
+        });
+    }
     // The gestures' thread sends straight into the hub.
     gesture_events_into(device_events(raw_receiver, context.display, context.button_scheme), tx.clone());
     forward(kindle::system_events(), &tx, Event::Device);
@@ -415,6 +418,11 @@ where A: App, F: FnOnce(&mut Context, &Hub) -> Result<A, Error> {
             Event::Device(DeviceEvent::UserActivity) => {
                 if !asleep {
                     kindle::reset_screensaver_timer();
+                }
+            },
+            Event::Device(DeviceEvent::HeldAtStart(n)) => {
+                if n != context.display.rotation && n % 2 == context.display.rotation % 2 {
+                    tx.send(Event::Device(DeviceEvent::RotateScreen(n))).ok();
                 }
             },
             // Portrait upside down and back: same size, the app is drawn again; landscape,

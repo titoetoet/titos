@@ -1046,8 +1046,12 @@ impl QuickPanelView {
                     } else {
                         widgets::set_titos_settings(&[(&["reading", "rotation-lock"], toml::Value::String("current".to_string()))])
                     };
-                    if let Err(e) = saved {
-                        hub.send(Event::Notify(e)).ok();
+                    match saved {
+                        Err(e) => { hub.send(Event::Notify(e)).ok(); },
+                        // The way the device was turned while locked, now.
+                        Ok(_) => if let Some(n) = crate::kindle::held_rotation().filter(|_| auto) {
+                            hub.send(Event::Device(crate::input::DeviceEvent::RotateScreen(n))).ok();
+                        },
                     }
                     self.settings_changed = true;
                 },

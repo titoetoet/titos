@@ -222,6 +222,9 @@ pub enum DeviceEvent {
     Plug(PowerSource),
     Unplug(PowerSource),
     RotateScreen(i8),
+    /// The way the device was held when the accelerometer was first read: nobody turned it, it
+    /// only puts right a screen that's upside down.
+    HeldAtStart(i8),
     // Titos: the contact `id` turned out to be a palm (see `is_palm`): its `Up` follows at
     // once, so that nothing stays pressed, but it isn't a tap or a swipe. The gesture
     // recognizer takes it (it never reaches the views).
